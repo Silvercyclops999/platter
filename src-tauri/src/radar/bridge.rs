@@ -38,7 +38,8 @@ const LINKS_KEY: &str = "radar.bridgeLinks";
 const MADE_KEY: &str = "radar.bridgeMade";
 /// Requests sent back to devices: the newest this many, from this long.
 pub const KEEP_MADE: usize = 100;
-pub const MADE_FOR_S: i64 = 14 * 24 * 3600;
+/// Longer than a request may wait for Lidarr's catalog, so one sent late still goes back.
+pub const MADE_FOR_S: i64 = 35 * 24 * 3600;
 
 /// One followed artist whose new albums are got.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1102,6 +1102,28 @@ async fn an_auto_request_waits_out_lidarrs_metadata_service_being_down_without_u
 }
 
 #[tokio::test]
+async fn asking_by_hand_for_a_release_waiting_on_the_catalog_tries_it_now() {
+    let r = rig();
+    r.web.st.lock().lookup_empty = true;
+    let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    assert!(rec.wait_until.is_some());
+    // Still not listed: the user hears why, and it goes back to waiting.
+    let e = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap_err();
+    assert!(e.to_string().contains("Lidarr doesn't know this album"), "{e}");
+    let list = r.lidarr.requests();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].state, RequestState::Queued);
+    assert!(list[0].wait_until.is_some());
+    // Listed now: sent at once, the same request.
+    r.web.st.lock().lookup_empty = false;
+    let sent = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap();
+    assert_eq!(sent.id, rec.id);
+    assert_eq!(sent.state, RequestState::Searching);
+    assert_eq!(r.lidarr.requests().len(), 1);
+    assert_only_allowed_writes(&r.web);
+}
+
+#[tokio::test]
 async fn an_auto_request_the_catalog_never_lists_fails_after_a_month() {
     use super::request::{CATALOG_GIVE_UP, CATALOG_WAIT};
     let r = rig();

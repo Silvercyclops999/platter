@@ -684,7 +684,23 @@ impl Lidarr {
         }
         let rgid = input.release_group_id.trim().to_ascii_lowercase();
         if let Some(r) = self.records().into_iter().find(|r| r.release_group_id == rgid && r.state != RequestState::Failed) {
-            return Ok(r);
+            if !waits_for_catalog(&r) {
+                return Ok(r);
+            }
+            // A followed artist's release waiting for Lidarr's catalog, asked
+            // for now: tried now, and back to waiting if it's still not listed.
+            let rec = RequestRecord { quick: speed == Speed::Quick, wait_until: None, ..r };
+            return match self.send_to(rec.clone(), &Dest::Library, speed).await {
+                Ok(out) => {
+                    self.upsert(&out)?;
+                    Ok(out)
+                }
+                Err(e) if e.kind() == "network" => Ok(rec),
+                Err(e) => {
+                    self.upsert(&self.after_send_error(rec, &e))?;
+                    Err(e)
+                }
+            };
         }
         let rec = RequestRecord { quick: speed == Speed::Quick, ..self.new_record(&input, rgid, false) };
         let out = match self.send_to(rec.clone(), &Dest::Library, speed).await {
@@ -1549,6 +1565,11 @@ fn followed(r: &RequestRecord) -> bool {
 fn catalog_lag(e: &AppError) -> bool {
     let msg = e.to_string();
     [NOT_IN_CATALOG, ARTIST_NOT_IN_CATALOG, super::api::METADATA_DOWN].iter().any(|m| msg.contains(m))
+}
+
+/// An automatic request waiting for Lidarr's catalog to list its album.
+fn waits_for_catalog(r: &RequestRecord) -> bool {
+    r.auto && r.state == RequestState::Queued && r.wait_until.is_some()
 }
 
 /// An automatic request waits for Lidarr's catalog: tried again in
