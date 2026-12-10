@@ -605,3 +605,46 @@ async fn without_lidarr_ready_a_later_reads_albums_wait() {
     w.bring.pass().await;
     assert_eq!(queued(&w), ["Shoreline", "Static", "Ember"]);
 }
+
+/// A list read in as another source, brought over (as a second app would be).
+fn read_as(w: &World, id: &'static str, body: &str) {
+    let input = super::files::read_input(&w.file("other.csv", body.as_bytes())).unwrap();
+    let (_, parsed) = super::sources::detect(&input).unwrap();
+    let prepared = w.db.read(|c| super::store::prepare(c, id, parsed, w.db.source_ranks())).unwrap();
+    w.db.write(|c| super::store::write(c, id, Some("other.csv"), prepared, false, 3_000_000)).unwrap();
+    w.db.write(|c| bring::mark_brought(c, id, 3_000_000)).unwrap();
+}
+
+#[tokio::test]
+async fn a_source_brought_over_after_get_all_waits_for_its_own_get() {
+    let w = world();
+    w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
+    picks_for_all(&w);
+    w.bring.get(None).await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Static"]);
+    read_as(&w, "transfer", &format!("Track name,Artist name,Album,Playlist name\n{EMBER}"));
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Static"], "a new source shows on the page first");
+    w.bring.get(None).await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Static", "Ember"]);
+}
+
+#[tokio::test]
+async fn an_album_that_arrived_since_the_last_look_is_never_asked_for() {
+    let w = world();
+    w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
+    picks_for_all(&w);
+    w.bring.get(None).await.unwrap();
+    // Shoreline is new to the list (as from a later read), and lands in the
+    // library before the next look.
+    w.db.write(|c| {
+        c.execute("DELETE FROM import_bring_albums WHERE album = 'Shoreline'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    shoreline_arrives(&w.db);
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"]);
+}

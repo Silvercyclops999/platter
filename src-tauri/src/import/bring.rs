@@ -55,8 +55,9 @@ const PICKS_PER_PASS: usize = crate::lidarr::waves::PICKS_PER_LOOK;
 /// Set when a send didn't get everything to the server; the next look
 /// sends again.
 const UNSENT: &str = "bring.unsent";
-/// Set once the user pressed Get for every album: later reads' new albums
-/// are got by themselves (setting `bringGetNew`).
+/// The sources brought over when the user pressed Get for every album
+/// (JSON list): their later reads' new albums are got by themselves
+/// (setting `bringGetNew`). A source brought over later waits for its own Get.
 const GOT_ALL: &str = "bring.gotAll";
 
 /// Where an imported list's liked songs go.
@@ -778,6 +779,32 @@ pub fn progress(list: &[BringAlbum]) -> Progress {
 /// Put albums on the list to pick: those named (any not here yet, so a
 /// not-found one can be tried again), or with None every one not asked for.
 /// Most loved first. Returns how many.
+/// The sources Get was pressed for all of (see [`GOT_ALL`]).
+fn got_all(c: &Connection) -> AppResult<Vec<String>> {
+    Ok(crate::db::store::kv_get(c, GOT_ALL)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
+}
+
+/// The album keys these sources' missing songs and saved albums want.
+fn album_keys_of(c: &Connection, sources: &[String]) -> AppResult<HashSet<String>> {
+    let mut out = HashSet::new();
+    let mut songs = c.prepare_cached(&format!(
+        "SELECT s.artist, s.album FROM import_songs s
+         WHERE s.source = ?1 AND s.status = 'missing' AND trim(coalesce(s.album, '')) <> '' AND {WANTED}"
+    ))?;
+    let mut saved = c.prepare_cached("SELECT artist, album FROM import_albums WHERE source = ?1 AND found = 0")?;
+    for src in sources {
+        for r in songs.query_map([src], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (artist, album) = r?;
+            out.insert(album_key(&artist, &album));
+        }
+        for r in saved.query_map([src], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (artist, album) = r?;
+            out.insert(album_key(&artist, &album));
+        }
+    }
+    Ok(out)
+}
+
 pub fn mark_wanted(c: &mut Connection, keys: Option<&[String]>, now_ms: i64) -> AppResult<usize> {
     let list = albums(c)?;
     let tx = c.transaction()?;
@@ -1020,15 +1047,6 @@ impl Bring {
         }
     }
 
-    /// Sends again what an earlier send didn't get to the server.
-    pub async fn send_unsent(&self) -> AppResult<Option<Sent>> {
-        let unsent = self.db().read_async(|c| crate::db::store::kv_get(c, UNSENT)).await?;
-        match unsent {
-            Some(_) => self.send().await.map(Some),
-            None => Ok(None),
-        }
-    }
-
     /// Step 3: get albums (all not asked for yet, or those named).
     pub async fn get(&self, keys: Option<Vec<String>>) -> AppResult<BringStatus> {
         if !self.inner.getter.ready() {
@@ -1040,7 +1058,12 @@ impl Bring {
             .write_async(move |c| {
                 mark_wanted(c, keys.as_deref(), now)?;
                 if all {
-                    crate::db::store::kv_set(c, GOT_ALL, "1")?;
+                    let mut got = got_all(c)?;
+                    got.extend(brought(c)?);
+                    got.sort();
+                    got.dedup();
+                    let json = serde_json::to_string(&got).map_err(|e| AppError::Internal(e.to_string()))?;
+                    crate::db::store::kv_set(c, GOT_ALL, &json)?;
                 }
                 Ok(())
             })
@@ -1059,10 +1082,16 @@ impl Bring {
         let n = self
             .db()
             .write_async(move |c| {
-                if crate::db::store::kv_get(c, GOT_ALL)?.is_none() {
+                let got = got_all(c)?;
+                if got.is_empty() {
                     return Ok(0);
                 }
-                mark_wanted(c, None, now)
+                let mine = album_keys_of(c, &got)?;
+                let keys: Vec<String> = albums(c)?.into_iter().filter(|a| a.state == AlbumState::Missing && mine.contains(&a.key)).map(|a| a.key).collect();
+                if keys.is_empty() {
+                    return Ok(0);
+                }
+                mark_wanted(c, Some(&keys), now)
             })
             .await?;
         if n > 0 {
@@ -1154,18 +1183,19 @@ impl Bring {
         self.wake.notify_one();
     }
 
-    /// One look: get albums a later read added, pick what's waiting, catch
-    /// up with the library, and send what's found and not sent yet (a later
+    /// One look: catch up with the library, get albums a later read added,
+    /// pick what's waiting, and send what's found and not sent yet (a later
     /// read's new songs, and what an earlier send didn't get to the server).
     pub async fn pass(&self) {
+        // The library first, so an album that just arrived is never asked for.
+        if let Err(e) = self.catch_up().await {
+            tracing::warn!("bring over: catching up: {e}");
+        }
         if let Err(e) = self.get_new().await {
             tracing::warn!("bring over: new albums: {e}");
         }
         if let Err(e) = self.pick_pending().await {
             tracing::warn!("bring over: picking: {e}");
-        }
-        if let Err(e) = self.catch_up().await {
-            tracing::warn!("bring over: catching up: {e}");
         }
         if let Err(e) = self.send().await {
             tracing::warn!("bring over: sending: {e}");
