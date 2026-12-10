@@ -1140,6 +1140,7 @@ async fn the_bridge_gets_the_followed_artists_sealed_and_its_requests_show_on_th
         practiced_clears: Vec::new(),
         clear_fails: 0,
         clear_after: None,
+        wait_until: None,
     };
     let json = serde_json::to_string(&vec![asked.clone()]).unwrap();
     b.db.write(|c| crate::db::store::kv_set(c, "lidarr.requests", &json)).unwrap();

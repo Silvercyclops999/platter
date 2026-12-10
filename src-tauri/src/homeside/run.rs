@@ -426,6 +426,17 @@ impl Bridge {
         if !self.lidarr_on() {
             return;
         }
+        // Requests an older Bridge gave up on while Lidarr's catalog caught
+        // up wait again, and the devices hear of them once they're sent.
+        match self.p.lidarr.wake_catalog_waits().await {
+            Ok(woke) if !woke.is_empty() => {
+                if let Err(e) = crate::radar::bridge::note_made(&self.p.db, &woke, self.now_s()) {
+                    tracing::warn!("Couldn't keep what the daily look asked for: {e}");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => tracing::info!("Requests waiting for Lidarr's catalog: {e}"),
+        }
         // A request that waited for Lidarr goes now, as an open device would
         // send it (no device may be open).
         if self.p.lidarr.requests().iter().any(|q| q.state == crate::lidarr::status::RequestState::Queued)

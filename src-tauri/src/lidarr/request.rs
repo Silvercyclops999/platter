@@ -50,6 +50,14 @@ pub const MAX_RESEARCH_PER_LOOK: usize = 3;
 pub const MAX_ATTEMPTS: u32 = 12;
 /// How often the background retry runs.
 pub const RETRY_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Lidarr's catalog (its metadata service) doesn't list the album, or its artist, yet.
+pub const NOT_IN_CATALOG: &str = "Lidarr doesn't know this album. Its metadata may catch up later; try again in a day or two.";
+pub const ARTIST_NOT_IN_CATALOG: &str = "Lidarr doesn't know who made this album. Try again later.";
+/// An automatic request waiting for Lidarr's catalog is tried again this often.
+pub const CATALOG_WAIT: i64 = 6 * 3600;
+/// An automatic request still not in Lidarr's catalog this long after it was made fails.
+pub const CATALOG_GIVE_UP: i64 = 30 * DAY;
+pub const CATALOG_NOTE: &str = "Lidarr's catalog doesn't list this one yet. New releases can take a few days to show up there, so Platter tries again every few hours.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,6 +129,10 @@ pub struct RequestRecord {
     pub clear_fails: u32,
     #[serde(default)]
     pub clear_after: Option<i64>,
+    /// A waiting automatic request isn't tried before this (Lidarr's catalog
+    /// doesn't list its album yet).
+    #[serde(default)]
+    pub wait_until: Option<i64>,
 }
 
 /// A request that left the list, remembered so it's never asked for again.
@@ -563,10 +575,10 @@ impl Lidarr {
             .find(|a| a.foreign_album_id.eq_ignore_ascii_case(&rgid))
             .or(found.first())
             .cloned()
-            .ok_or_else(|| AppError::NotFound("Lidarr doesn't know this album. Its metadata may catch up later; try again in a day or two.".into()))?;
+            .ok_or_else(|| AppError::NotFound(NOT_IN_CATALOG.into()))?;
         let looked = album.artist.clone().unwrap_or_default();
         if looked.foreign_artist_id.trim().is_empty() {
-            return Err(AppError::NotFound("Lidarr doesn't know who made this album. Try again later.".into()));
+            return Err(AppError::NotFound(ARTIST_NOT_IN_CATALOG.into()));
         }
         let have = c.snap.artists.iter().find(|x| x.foreign_artist_id.eq_ignore_ascii_case(&looked.foreign_artist_id)).cloned();
         let (artist, in_lidarr) = match have {
@@ -735,6 +747,7 @@ impl Lidarr {
             practiced_clears: Vec::new(),
             clear_fails: 0,
             clear_after: None,
+            wait_until: None,
         }
     }
 
@@ -764,6 +777,8 @@ impl Lidarr {
     /// of it) is never asked for again. Anything refused stays in the list
     /// as failed, with why; a red setup check or an unreachable Lidarr
     /// keeps it waiting, and the background retry checks everything again.
+    /// An album Lidarr's catalog doesn't list yet waits for it, tried every
+    /// [`CATALOG_WAIT`] for up to [`CATALOG_GIVE_UP`].
     pub async fn request_auto(&self, input: RequestInput) -> AppResult<RequestRecord> {
         let _one = self.lock.lock().await;
         let rgid = input.release_group_id.trim().to_ascii_lowercase();
@@ -794,6 +809,11 @@ impl Lidarr {
     pub(super) fn after_send_error(&self, rec: RequestRecord, e: &AppError) -> RequestRecord {
         let now = (self.inner.clock)();
         let msg = e.to_string();
+        // A new release often reaches Lidarr's catalog days after MusicBrainz
+        // lists it: an automatic request waits for it instead of failing.
+        if rec.auto && catalog_lag(e) {
+            return wait_for_catalog(rec, now);
+        }
         match e.kind() {
             "network" => RequestRecord { state: RequestState::Queued, message: Some(QUEUED_NOTE.into()), updated_at: now, ..rec },
             _ if msg.contains("red items") => RequestRecord { state: RequestState::Queued, message: Some(msg), updated_at: now, ..rec },
@@ -1152,19 +1172,22 @@ impl Lidarr {
     /// The lock is taken for one request at a time, so a status look or a
     /// cancel isn't held up behind the whole list.
     pub async fn retry_queued(&self) -> AppResult<usize> {
-        let waiting: Vec<String> = self.records().into_iter().filter(|r| r.state == RequestState::Queued).map(|r| r.id).collect();
+        let now = (self.inner.clock)();
+        let due = |r: &RequestRecord| r.state == RequestState::Queued && r.wait_until.is_none_or(|t| t <= now);
+        let waiting: Vec<String> = self.records().into_iter().filter(due).map(|r| r.id).collect();
         let mut sent = 0;
         for id in waiting {
             let _one = self.lock.lock().await;
-            let Some(rec) = self.records().into_iter().find(|r| r.id == id && r.state == RequestState::Queued) else { continue };
+            let Some(rec) = self.records().into_iter().find(|r| r.id == id && due(r)) else { continue };
             let speed = if rec.quick { Speed::Quick } else { Speed::Usual };
             let next = match self.send_to(rec.clone(), &Dest::Library, speed).await {
                 Ok(r) if r.state == RequestState::Queued => {
                     let why = r.message.clone().unwrap_or_default();
                     self.another_try(r, why)
                 }
-                Ok(r) => {
+                Ok(mut r) => {
                     sent += 1;
+                    r.wait_until = None;
                     r
                 }
                 Err(e) => self.after_send_error(rec, &e),
@@ -1172,6 +1195,34 @@ impl Lidarr {
             self.upsert(&next)?;
         }
         Ok(sent)
+    }
+
+    /// Automatic requests an older build marked failed because Lidarr's
+    /// catalog didn't list their album yet (or its metadata service wasn't
+    /// answering) wait for it again, when made less than
+    /// [`CATALOG_GIVE_UP`] ago. Returns them.
+    pub async fn wake_catalog_waits(&self) -> AppResult<Vec<RequestRecord>> {
+        let _one = self.lock.lock().await;
+        let now = (self.inner.clock)();
+        let mut list = self.records();
+        let mut woke = Vec::new();
+        for r in list.iter_mut() {
+            let msg = r.message.as_deref().unwrap_or_default();
+            let lag = [NOT_IN_CATALOG, ARTIST_NOT_IN_CATALOG, super::api::METADATA_DOWN].iter().any(|m| msg.contains(m));
+            if r.auto && r.state == RequestState::Failed && lag && now - r.created_at < CATALOG_GIVE_UP {
+                r.state = RequestState::Queued;
+                r.message = Some(CATALOG_NOTE.into());
+                r.attempts = 0;
+                r.wait_until = None;
+                r.updated_at = now;
+                woke.push(r.clone());
+            }
+        }
+        if !woke.is_empty() {
+            tracing::info!(n = woke.len(), "lidarr requests: waiting for Lidarr's catalog again");
+            self.save_records(&list)?;
+        }
+        Ok(woke)
     }
 
     /// Update sent requests from Lidarr's albums, queue and history (reads),
@@ -1493,6 +1544,24 @@ fn followed(r: &RequestRecord) -> bool {
     r.lidarr_album_id.is_some() && r.state != RequestState::Queued && (!r.state.settled() || r.state == RequestState::NotFound)
 }
 
+/// Lidarr's catalog doesn't list the album or its artist yet, or its
+/// metadata service isn't answering: something time fixes.
+fn catalog_lag(e: &AppError) -> bool {
+    let msg = e.to_string();
+    [NOT_IN_CATALOG, ARTIST_NOT_IN_CATALOG, super::api::METADATA_DOWN].iter().any(|m| msg.contains(m))
+}
+
+/// An automatic request waits for Lidarr's catalog: tried again in
+/// [`CATALOG_WAIT`], failed once [`CATALOG_GIVE_UP`] has passed since it was made.
+fn wait_for_catalog(rec: RequestRecord, now: i64) -> RequestRecord {
+    if now - rec.created_at >= CATALOG_GIVE_UP {
+        tracing::info!(title = %rec.title, "lidarr request: Lidarr's catalog never listed it");
+        let message = Some("Lidarr's catalog still didn't list it a month after it came out. Get it again to try once more.".into());
+        return RequestRecord { state: RequestState::Failed, message, wait_until: None, updated_at: now, ..rec };
+    }
+    RequestRecord { state: RequestState::Queued, message: Some(CATALOG_NOTE.into()), wait_until: Some(now + CATALOG_WAIT), updated_at: now, ..rec }
+}
+
 /// How often requests in flight are followed in Lidarr's queue and history.
 pub const FOLLOW_EVERY: Duration = Duration::from_secs(15);
 
@@ -1522,6 +1591,9 @@ pub fn notices(before: &[RequestRecord], after: &[RequestRecord]) -> Vec<(String
 /// through `notifier`.
 pub async fn watch(l: Lidarr, notifier: std::sync::Arc<dyn crate::social::Notifier>) {
     tokio::time::sleep(Duration::from_secs(30)).await;
+    if let Err(e) = l.wake_catalog_waits().await {
+        tracing::debug!("lidarr requests: {e}");
+    }
     let mut last_slow: Option<tokio::time::Instant> = None;
     loop {
         let list = l.requests();

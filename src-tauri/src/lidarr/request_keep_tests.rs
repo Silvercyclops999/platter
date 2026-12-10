@@ -187,8 +187,9 @@ fn requests_saved_by_an_older_version_still_read() {
 #[tokio::test]
 async fn a_passing_server_error_keeps_an_automatic_request_waiting_then_gives_up() {
     let r = rig();
-    // Lidarr's metadata answers with a server error.
-    r.web.st.lock().lookup_down = true;
+    // Lidarr answers with a server error. (Its metadata service being down
+    // is waited out instead: request_tests.)
+    r.web.st.lock().fail_album = Some(RG_SECOND.into());
     let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
     assert_eq!(rec.state, RequestState::Queued, "{:?}", rec.message);
     assert_eq!(rec.attempts, 1);
@@ -207,9 +208,9 @@ async fn a_passing_server_error_keeps_an_automatic_request_waiting_then_gives_up
 #[tokio::test]
 async fn a_server_error_that_clears_sends_the_waiting_request() {
     let r = rig();
-    r.web.st.lock().lookup_down = true;
+    r.web.st.lock().fail_album = Some(RG_EP.into());
     r.lidarr.request_auto(input(RG_EP, "Small Hours", None)).await.unwrap();
-    r.web.st.lock().lookup_down = false;
+    r.web.st.lock().fail_album = None;
     assert_eq!(r.lidarr.retry_queued().await.unwrap(), 1);
     assert_eq!(r.lidarr.requests()[0].state, RequestState::Searching);
 }

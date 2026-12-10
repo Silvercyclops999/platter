@@ -1060,6 +1060,117 @@ async fn a_red_check_or_no_lidarr_keeps_an_auto_request_waiting() {
 }
 
 #[tokio::test]
+async fn an_auto_request_waits_for_lidarrs_catalog_to_list_a_new_release() {
+    use super::request::{CATALOG_NOTE, CATALOG_WAIT};
+    let r = rig();
+    r.web.st.lock().lookup_empty = true;
+    let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    assert_eq!(rec.state, RequestState::Queued, "waits instead of failing");
+    assert_eq!(rec.message.as_deref(), Some(CATALOG_NOTE));
+    let start = *r.now.lock();
+    assert_eq!(rec.wait_until, Some(start + CATALOG_WAIT));
+    assert!(r.web.writes().is_empty());
+    // Not tried again before its time, even by the five-minute retry.
+    r.web.st.lock().lookup_empty = false;
+    let looks = r.web.log.lock().len();
+    *r.now.lock() += CATALOG_WAIT - 60;
+    assert_eq!(r.lidarr.retry_queued().await.unwrap(), 0);
+    assert_eq!(r.web.log.lock().len(), looks, "Lidarr wasn't asked");
+    // The catalog caught up: it goes the usual way.
+    *r.now.lock() += 120;
+    assert_eq!(r.lidarr.retry_queued().await.unwrap(), 1);
+    let now = r.lidarr.requests().into_iter().find(|x| x.id == rec.id).unwrap();
+    assert_eq!(now.state, RequestState::Searching);
+    assert_eq!(now.wait_until, None);
+    assert_only_allowed_writes(&r.web);
+}
+
+#[tokio::test]
+async fn an_auto_request_waits_out_lidarrs_metadata_service_being_down_without_using_up_its_tries() {
+    use super::request::{CATALOG_WAIT, MAX_ATTEMPTS};
+    let r = rig();
+    r.web.st.lock().lookup_down = true;
+    let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    assert_eq!(rec.state, RequestState::Queued);
+    for _ in 0..MAX_ATTEMPTS + 2 {
+        *r.now.lock() += CATALOG_WAIT;
+        r.lidarr.retry_queued().await.unwrap();
+    }
+    let now = r.lidarr.requests().into_iter().find(|x| x.id == rec.id).unwrap();
+    assert_eq!(now.state, RequestState::Queued, "still waiting after more tries than a passing error gets");
+    assert_eq!(now.attempts, 0);
+}
+
+#[tokio::test]
+async fn an_auto_request_the_catalog_never_lists_fails_after_a_month() {
+    use super::request::{CATALOG_GIVE_UP, CATALOG_WAIT};
+    let r = rig();
+    r.web.st.lock().lookup_empty = true;
+    let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    *r.now.lock() += CATALOG_GIVE_UP - CATALOG_WAIT;
+    r.lidarr.retry_queued().await.unwrap();
+    assert_eq!(r.lidarr.requests()[0].state, RequestState::Queued);
+    *r.now.lock() += CATALOG_WAIT;
+    r.lidarr.retry_queued().await.unwrap();
+    let now = r.lidarr.requests().into_iter().find(|x| x.id == rec.id).unwrap();
+    assert_eq!(now.state, RequestState::Failed);
+    assert!(now.message.as_deref().unwrap().contains("a month"), "{:?}", now.message);
+    assert!(r.web.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_request_by_hand_still_says_at_once_that_lidarr_doesnt_know_the_album() {
+    let r = rig();
+    r.web.st.lock().lookup_empty = true;
+    let e = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap_err();
+    assert!(e.to_string().contains("Lidarr doesn't know this album"), "{e}");
+    assert!(r.lidarr.requests().is_empty());
+}
+
+#[tokio::test]
+async fn auto_requests_an_older_build_failed_for_the_catalog_wait_again() {
+    use super::request::{CATALOG_GIVE_UP, CATALOG_NOTE, NOT_IN_CATALOG};
+    let r = rig();
+    let now = *r.now.lock();
+    let failed = |id: &str, rgid: &str, auto: bool, msg: &str, age: i64| {
+        let mut rec = r.lidarr.new_record(&input(rgid, "Second Wind", None), rgid.into(), auto);
+        rec.id = id.into();
+        rec.state = RequestState::Failed;
+        rec.message = Some(msg.into());
+        rec.created_at = now - age;
+        rec
+    };
+    let metadata = format!("Platter tried 12 times and gave up. The last try said: {} Get it again to try once more.", super::api::METADATA_DOWN);
+    let list = vec![
+        failed("lag", RG_SECOND, true, NOT_IN_CATALOG, 3 * 24 * 3600),
+        failed("down", RG_EP, true, &metadata, 24 * 3600),
+        failed("old", "10000000-0000-0000-0000-000000000001", true, NOT_IN_CATALOG, CATALOG_GIVE_UP + 60),
+        failed("hand", "20000000-0000-0000-0000-000000000002", false, NOT_IN_CATALOG, 3600),
+        failed("bootleg", RG_BOOT, true, "Only a bootleg or promo release exists.", 3600),
+    ];
+    r.lidarr.save_records(&list).unwrap();
+    let woke = r.lidarr.wake_catalog_waits().await.unwrap();
+    let mut ids: Vec<&str> = woke.iter().map(|w| w.id.as_str()).collect();
+    ids.sort();
+    assert_eq!(ids, ["down", "lag"]);
+    let after = r.lidarr.requests();
+    for x in &after {
+        let waits = x.id == "lag" || x.id == "down";
+        assert_eq!(x.state == RequestState::Queued, waits, "{}", x.id);
+        if waits {
+            assert_eq!(x.message.as_deref(), Some(CATALOG_NOTE));
+            assert_eq!(x.attempts, 0);
+        }
+    }
+    assert!(r.lidarr.wake_catalog_waits().await.unwrap().is_empty(), "once");
+    // They go on the next retry.
+    r.lidarr.retry_queued().await.unwrap();
+    let after = r.lidarr.requests();
+    assert!(after.iter().filter(|x| x.id == "lag" || x.id == "down").all(|x| x.state == RequestState::Searching));
+    assert_only_allowed_writes(&r.web);
+}
+
+#[tokio::test]
 async fn picking_for_a_song_uses_musicbrainz_only() {
     let r = rig();
     let p = r.lidarr.pick("Northlight", Some("ar1"), "Breathe In", true, None).await.unwrap();
