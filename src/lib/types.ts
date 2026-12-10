@@ -1445,6 +1445,8 @@ export interface Settings {
   bringLikeArrivals: boolean;
   /** Bringing music over: add a playlist's missing songs as their albums arrive. */
   bringFillPlaylists: boolean;
+  /** Bringing music over: once Get was pressed, albums later reads find missing are got by themselves. Synced. */
+  bringGetNew: boolean;
   /** Folder names on a song's path that hint it's unreleased (they only add weight). */
   archiveFolderKeywords: string[];
   /** The tag a file's release status is read from: "" for Auto (ARCHIVE_VERSION, STATUS, RELEASESTATUS, RELEASETYPE), else a tag name. */
@@ -2031,6 +2033,7 @@ export const DEFAULT_SETTINGS: Settings = {
   bringInMaxQueue: 20,
   bringLikeArrivals: true,
   bringFillPlaylists: true,
+  bringGetNew: true,
   archiveFolderKeywords: ["Unreleased", "Leaks", "Demos", "Sessions", "Snippets"],
   releaseStatusTag: "",
   releaseStatusValues: [],

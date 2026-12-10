@@ -55,6 +55,9 @@ const PICKS_PER_PASS: usize = crate::lidarr::waves::PICKS_PER_LOOK;
 /// Set when a send didn't get everything to the server; the next look
 /// sends again.
 const UNSENT: &str = "bring.unsent";
+/// Set once the user pressed Get for every album: later reads' new albums
+/// are got by themselves (setting `bringGetNew`).
+const GOT_ALL: &str = "bring.gotAll";
 
 /// Where an imported list's liked songs go.
 pub fn liked_target(source: &str) -> String {
@@ -1032,9 +1035,40 @@ impl Bring {
             return Err(AppError::Invalid("Set up Lidarr first.".into()));
         }
         let now = self.now();
-        self.db().write_async(move |c| mark_wanted(c, keys.as_deref(), now)).await?;
+        let all = keys.is_none();
+        self.db()
+            .write_async(move |c| {
+                mark_wanted(c, keys.as_deref(), now)?;
+                if all {
+                    crate::db::store::kv_set(c, GOT_ALL, "1")?;
+                }
+                Ok(())
+            })
+            .await?;
         self.poke();
         self.status().await
+    }
+
+    /// Albums a later read found missing, got like the rest once the user
+    /// pressed Get for all of them (and `bringGetNew` is on). Returns how many.
+    pub async fn get_new(&self) -> AppResult<usize> {
+        if !crate::settings::load(self.db()).bring_get_new || !self.inner.getter.ready() {
+            return Ok(0);
+        }
+        let now = self.now();
+        let n = self
+            .db()
+            .write_async(move |c| {
+                if crate::db::store::kv_get(c, GOT_ALL)?.is_none() {
+                    return Ok(0);
+                }
+                mark_wanted(c, None, now)
+            })
+            .await?;
+        if n > 0 {
+            tracing::info!(albums = n, "bring over: new albums from a later read are on their way");
+        }
+        Ok(n)
     }
 
     /// Picks the albums waiting for MusicBrainz and queues them. Stops when
@@ -1120,17 +1154,21 @@ impl Bring {
         self.wake.notify_one();
     }
 
-    /// One look: pick what's waiting, catch up with the library, and send
-    /// what an earlier send didn't get to the server.
+    /// One look: get albums a later read added, pick what's waiting, catch
+    /// up with the library, and send what's found and not sent yet (a later
+    /// read's new songs, and what an earlier send didn't get to the server).
     pub async fn pass(&self) {
+        if let Err(e) = self.get_new().await {
+            tracing::warn!("bring over: new albums: {e}");
+        }
         if let Err(e) = self.pick_pending().await {
             tracing::warn!("bring over: picking: {e}");
         }
         if let Err(e) = self.catch_up().await {
             tracing::warn!("bring over: catching up: {e}");
         }
-        if let Err(e) = self.send_unsent().await {
-            tracing::warn!("bring over: sending again: {e}");
+        if let Err(e) = self.send().await {
+            tracing::warn!("bring over: sending: {e}");
         }
     }
 }

@@ -506,3 +506,102 @@ fn the_request_pages_open_and_nothing_else_new_does() {
     assert!(!link_allowed("https://takeout.google.com.evil.example/"));
     assert!(!link_allowed("http://takeout.google.com/"));
 }
+
+// ------------------------------------------------------------------ staying in sync
+
+/// A later read that isn't sent by itself (the connected account's daily
+/// read): the newer list is imported, nothing goes to the server yet.
+fn later_read(w: &World, body: &str) {
+    bring::read(&w.db, &w.file("later.csv", body.as_bytes()), 2_000_000).unwrap();
+}
+
+#[tokio::test]
+async fn a_later_reads_new_songs_go_to_the_server_on_the_next_look_once() {
+    let w = world();
+    w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
+    assert!(w.server.added.lock().is_empty());
+    later_read(&w, &format!("{EXPORT}Bloom,The Paper Kites,Lights Out,Road Trip\n"));
+    assert!(w.server.added.lock().is_empty(), "not sent by the read itself");
+    w.bring.pass().await;
+    assert_eq!(*w.server.added.lock(), [("pl1".to_string(), vec![tid("2")])]);
+    w.bring.pass().await;
+    assert_eq!(w.server.added.lock().len(), 1, "once");
+    assert_eq!(w.server.made.lock().len(), 1);
+}
+
+const EMBER: &str = "Spark,Nova,Ember,Road Trip\n";
+
+fn picks_for_all(w: &World) {
+    let mut p = w.getter.picks.lock();
+    p.insert("Shoreline".into(), Picked::Group("11111111-1111-1111-1111-111111111111".into(), "Shoreline".into()));
+    p.insert("Static".into(), Picked::Group("22222222-2222-2222-2222-222222222222".into(), "Static".into()));
+    p.insert("Ember".into(), Picked::Group("33333333-3333-3333-3333-333333333333".into(), "Ember".into()));
+}
+
+fn queued(w: &World) -> Vec<String> {
+    w.getter.queued.lock().iter().map(|q| q.title.clone()).collect()
+}
+
+#[tokio::test]
+async fn after_get_all_a_later_reads_new_albums_are_got_by_themselves() {
+    let w = world();
+    w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
+    picks_for_all(&w);
+    w.bring.get(None).await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Static"]);
+    later_read(&w, &format!("{EXPORT}{EMBER}"));
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Static", "Ember"]);
+    w.bring.pass().await;
+    assert_eq!(queued(&w).len(), 3, "nothing twice");
+}
+
+#[tokio::test]
+async fn a_later_reads_new_albums_wait_before_any_get_or_with_the_setting_off() {
+    // Before Get was ever pressed.
+    let w = world();
+    w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
+    picks_for_all(&w);
+    later_read(&w, &format!("{EXPORT}{EMBER}"));
+    w.bring.pass().await;
+    assert!(queued(&w).is_empty());
+    // Get pressed for one album only: the rest still wait.
+    let st = w.bring.status().await.unwrap();
+    let key = st.albums.iter().find(|a| a.album == "Shoreline").unwrap().key.clone();
+    w.bring.get(Some(vec![key])).await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline"]);
+
+    // Get all pressed, then the setting turned off.
+    let w = world();
+    w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
+    picks_for_all(&w);
+    w.bring.get(None).await.unwrap();
+    w.bring.pass().await;
+    let mut s = crate::settings::load(&w.db);
+    s.bring_get_new = false;
+    crate::settings::save(&w.db, &s).unwrap();
+    later_read(&w, &format!("{EXPORT}{EMBER}"));
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Static"]);
+    let st = w.bring.status().await.unwrap();
+    assert_eq!(st.albums.iter().find(|a| a.album == "Ember").unwrap().state, AlbumState::Missing, "waits for the Get button");
+}
+
+#[tokio::test]
+async fn without_lidarr_ready_a_later_reads_albums_wait() {
+    let w = world();
+    w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
+    picks_for_all(&w);
+    w.bring.get(None).await.unwrap();
+    w.bring.pass().await;
+    *w.getter.ready.lock() = false;
+    later_read(&w, &format!("{EXPORT}{EMBER}"));
+    w.bring.pass().await;
+    *w.getter.ready.lock() = true;
+    let st = w.bring.status().await.unwrap();
+    assert_eq!(st.albums.iter().find(|a| a.album == "Ember").unwrap().state, AlbumState::Missing);
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Static", "Ember"]);
+}

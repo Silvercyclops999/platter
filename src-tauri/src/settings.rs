@@ -954,6 +954,9 @@ pub struct Settings {
     pub bring_like_arrivals: bool,
     /// Bringing music over: add a playlist's missing songs as their albums arrive.
     pub bring_fill_playlists: bool,
+    /// Bringing music over: once Get was pressed, albums later reads find
+    /// missing are got by themselves.
+    pub bring_get_new: bool,
     /// Folder names on a song's path that hint it's unreleased. They only
     /// add weight to "Why?", never decide on their own.
     pub archive_folder_keywords: Vec<String>,
@@ -1433,6 +1436,7 @@ impl Default for Settings {
             bring_in_max_queue: crate::lidarr::waves::DEFAULT_MAX_QUEUE,
             bring_like_arrivals: true,
             bring_fill_playlists: true,
+            bring_get_new: true,
             archive_folder_keywords: crate::db::release::default_folder_keywords(),
             release_status_tag: String::new(),
             release_status_values: Vec::new(),
@@ -1682,6 +1686,7 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "bringInMaxQueue",
     "bringLikeArrivals",
     "bringFillPlaylists",
+    "bringGetNew",
     "archiveFolderKeywords",
     "releaseStatusTag",
     "releaseStatusValues",
@@ -2114,6 +2119,7 @@ pub struct SettingsPatch {
     pub bring_in_max_queue: Option<u32>,
     pub bring_like_arrivals: Option<bool>,
     pub bring_fill_playlists: Option<bool>,
+    pub bring_get_new: Option<bool>,
     pub archive_folder_keywords: Option<Vec<String>>,
     pub release_status_tag: Option<String>,
     pub release_status_values: Option<Vec<crate::tags::provenance::ValueMap>>,
@@ -2743,6 +2749,7 @@ impl Settings {
         set(&mut self.bring_in_max_queue, p.bring_in_max_queue);
         set(&mut self.bring_like_arrivals, p.bring_like_arrivals);
         set(&mut self.bring_fill_playlists, p.bring_fill_playlists);
+        set(&mut self.bring_get_new, p.bring_get_new);
         eqprofile::apply_patch(self, p)?;
         self.clamp();
         Ok(())

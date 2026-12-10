@@ -202,6 +202,7 @@ export const ADVANCED: ReadonlySet<string> = new Set([
   // Library import: what bringing music over does as albums arrive, and its pace.
   "bringLikeArrivals",
   "bringFillPlaylists",
+  "bringGetNew",
   "bringInPerDay",
   // Account and servers: only matter with Subsonic, a Plex Home or a picture to hide.
   "subsonicCheckMinutes",
