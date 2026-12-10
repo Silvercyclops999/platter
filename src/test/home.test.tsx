@@ -68,7 +68,9 @@ function data(over: Partial<HomeData> = {}): HomeData {
 }
 
 // Explore at the foot is a list of ways in, not a shelf.
-const shelfTitles = () => screen.queryAllByRole("heading", { level: 2 }).map((h) => h.textContent).filter((t) => t !== "Explore");
+// The Top Songs promo shows only from December to mid January, so shelves are counted without it.
+const notPromo = (h: HTMLElement) => !h.closest("[data-testid='top-songs-promo']");
+const shelfTitles = () => screen.queryAllByRole("heading", { level: 2 }).filter(notPromo).map((h) => h.textContent).filter((t) => t !== "Explore");
 const tiles = () => {
   const grid = screen.queryByRole("list", { name: "Shortcuts" });
   return grid ? within(grid).getAllByRole("listitem") : [];
