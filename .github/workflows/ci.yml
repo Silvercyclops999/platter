@@ -172,8 +172,12 @@ jobs:
       # (through burn for audio splitting), which reads model files by name and
       # never extracts or streams. Platter's own code is on zip 9.0.5, which has all of them fixed.
       # Drop these once candle-core moves to zip 9.
+      # RUSTSEC-2026-0620 is a wrong result in curve25519-dalek's AVX-512 backend.
+      # Version 4.1.3 (through spake2, for pairing codes) only uses that backend when
+      # built with nightly Rust, and every Platter build uses stable. Drop it once
+      # spake2 has a release on curve25519-dalek 5.1.
       - name: cargo audit
-        run: cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369 --ignore RUSTSEC-2026-0381 --ignore RUSTSEC-2026-0429 --ignore RUSTSEC-2026-0545 --ignore RUSTSEC-2026-0546 --ignore RUSTSEC-2026-0547 --ignore RUSTSEC-2026-0548
+        run: cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369 --ignore RUSTSEC-2026-0381 --ignore RUSTSEC-2026-0429 --ignore RUSTSEC-2026-0545 --ignore RUSTSEC-2026-0546 --ignore RUSTSEC-2026-0547 --ignore RUSTSEC-2026-0548 --ignore RUSTSEC-2026-0620
       - uses: actions/setup-node@v4
         with:
           node-version: 22
