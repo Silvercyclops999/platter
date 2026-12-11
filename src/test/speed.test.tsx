@@ -49,9 +49,9 @@ describe("the words", () => {
     const line = { typicalMs: 450, slowMs: 1180, count: 20 };
     const quick = { typicalMs: 150, slowMs: 210, count: 8 };
     expect(speedText({ firstSound: line, albumOpen: quick })).toBe(
-      "Songs start in 0.5 s and albums open in 0.2 s, most times. One in ten takes over 1.2 s and 0.2 s.",
+      "Songs start in about 0.5 s (slow ones 1.2 s). Albums open in about 0.2 s (slow ones 0.2 s).",
     );
-    expect(speedText({ firstSound: null, albumOpen: quick })).toBe("Albums open in 0.2 s, most times. One in ten takes over 0.2 s.");
+    expect(speedText({ firstSound: null, albumOpen: quick })).toBe("Albums open in about 0.2 s (slow ones 0.2 s).");
     expect(speedText({ firstSound: null, albumOpen: null })).toBeNull();
     expect(speedText(null)).toBeNull();
   });
@@ -101,7 +101,7 @@ describe("Settings", () => {
   it("shows Speed on this device once there are times", async () => {
     render(<SettingsPage />);
     expect(await screen.findByText("Speed on this device")).toBeInTheDocument();
-    expect(screen.getByText(/^Songs start in 0\.5 s and albums open in 0\.2 s, most times\./)).toBeInTheDocument();
+    expect(screen.getByText(/^Songs start in about 0\.5 s \(slow ones 1\.2 s\)\./)).toBeInTheDocument();
   });
 
   it("leaves the row out before there are any", async () => {

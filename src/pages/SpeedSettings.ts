@@ -14,11 +14,8 @@ export function seconds(ms: number): string {
 /** The row's line, or null until there's something to say. */
 export function speedText(r: SpeedReport | null): string | null {
   if (!r) return null;
-  const parts: [string, SpeedLine][] = [];
-  if (r.firstSound) parts.push(["Songs start", r.firstSound]);
-  if (r.albumOpen) parts.push([parts.length ? "albums open" : "Albums open", r.albumOpen]);
-  if (!parts.length) return null;
-  const usual = parts.map(([what, l]) => `${what} in ${seconds(l.typicalMs)}`).join(" and ");
-  const slow = parts.map(([, l]) => seconds(l.slowMs)).join(" and ");
-  return `${usual}, most times. One in ten takes over ${slow}.`;
+  const part = (what: string, l: SpeedLine | null) =>
+    l ? `${what} in about ${seconds(l.typicalMs)} (slow ones ${seconds(l.slowMs)}).` : null;
+  const parts = [part("Songs start", r.firstSound), part("Albums open", r.albumOpen)].filter(Boolean);
+  return parts.length ? parts.join(" ") : null;
 }
