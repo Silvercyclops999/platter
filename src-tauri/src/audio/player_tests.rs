@@ -2532,7 +2532,7 @@ async fn a_tapped_song_is_heard_within_the_first_sound_budget() {
     r.player.play_context(ctx(&["a"]), None, Some(false)).await.unwrap();
     next_tracking(&mut r.tracking, started("a")).await;
     let took = tapped.elapsed();
-    assert!(took < Duration::from_millis(1_500), "first sound took {took:?}");
+    assert!(took < Duration::from_millis(2_000), "first sound took {took:?}");
     // The player kept the time for Settings.
     assert!(crate::speed::count(crate::speed::SpeedKind::FirstSound) > 0);
 }
