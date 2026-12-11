@@ -106,6 +106,9 @@ describe("the album page", () => {
     expect(container.querySelector(".ph-album")).not.toHaveClass("ph-cover-page");
     expect(screen.queryByRole("heading", { level: 2, name: /^Side / })).toBeNull();
     expect(sides).not.toHaveBeenCalled();
+    // The songs and length stay at the foot, as before.
+    expect(container.querySelector(".ph-foot")).not.toBeNull();
+    expect(container.querySelector(".ph-album__facts")?.textContent).not.toMatch(/songs/);
   });
 });
 

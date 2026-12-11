@@ -114,8 +114,9 @@ export function PhoneAlbum({ id }: { id: string }) {
   const facts = [
     releaseTypeLabel(album),
     album.year ? String(album.year) : null,
-    countLine(tracks.length, "song"),
-    data.totalDurationMs > 0 ? formatLongDuration(data.totalDurationMs) : null,
+    // The shelf look's one catalogue line also has the songs and the length (the plain page keeps them at its foot).
+    shelf ? countLine(tracks.length, "song") : null,
+    shelf && data.totalDurationMs > 0 ? formatLongDuration(data.totalDurationMs) : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -196,6 +197,11 @@ export function PhoneAlbum({ id }: { id: string }) {
           </section>
         ))}
       </ListDownloadingFor>
+      {!shelf && (
+        <p className="ph-foot tabular">
+          {countLine(tracks.length, "song")}, {formatLongDuration(data.totalDurationMs)}
+        </p>
+      )}
       <SleeveCard track={{ albumId: album.id, albumTitle: album.title, artistTitle: album.artistTitle, thumb: album.thumb }} link={false} level={2} />
       <AlbumPeople albumId={album.id} />
       {data.moreByArtist.length > 0 && (
