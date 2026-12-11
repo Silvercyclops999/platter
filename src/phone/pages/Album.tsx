@@ -13,6 +13,7 @@ import { ListDownloadingFor } from "../DownloadMark";
 import { backend } from "../../lib/backend";
 import { formatLongDuration, releaseTypeLabel } from "../../lib/format";
 import { useLoad } from "../../lib/useLoad";
+import { useOpenSpeed } from "../../lib/useOpenSpeed";
 import { useArtColours } from "../../lib/useTint";
 import { player, usePlayer } from "../../stores/player";
 import { nav } from "../../stores/router";
@@ -83,6 +84,7 @@ export function PhoneAlbum({ id }: { id: string }) {
   const colours = useArtColours(data?.album.tint, data?.album.thumb);
   // Lidarr: a better copy of this record, offered when one is known.
   const upgrade = useAlbumUpgrade(data ? id : null);
+  useOpenSpeed("albumOpen", id, !!data);
   if (error && !data) return <PageFailed what="this album" retry={retry} framed />;
   if (!data) return <PageLoading />;
   const { album, tracks } = data;

@@ -278,6 +278,8 @@ import type {
   PlexLibraryCheck,
   TagCheckReport,
   TagCheckScope,
+  SpeedKind,
+  SpeedReport,
   TagEditorData,
   TagFixKind,
   TagFixPreview,
@@ -496,6 +498,10 @@ export interface Backend {
   tagEditUndo(id: string): Promise<TagSaveResult>;
   /** The last 20 edits, newest first. */
   tagEditHistory(): Promise<TagUndoInfo[]>;
+  /** How fast songs start and albums open on this device (Settings). */
+  speedReport(): Promise<SpeedReport>;
+  /** An album page took `ms` to show its songs. */
+  speedMark(kind: SpeedKind, ms: number): Promise<void>;
   tagEditCheck(scope: TagCheckScope): Promise<TagCheckReport>;
   /** "This is fine" on a finding (false brings it back). */
   tagEditCheckFine(id: string, fine: boolean): Promise<void>;
@@ -1544,6 +1550,8 @@ export function createTauriBackend(): Backend {
     tagEditSave: (request) => call("tagedit_save", { request }),
     tagEditUndo: (id) => call("tagedit_undo", { id }),
     tagEditHistory: () => call("tagedit_history"),
+    speedReport: () => call("speed_report"),
+    speedMark: (kind, ms) => call("speed_mark", { kind, ms }),
     tagEditCheck: (scope) => call("tagedit_check", { scope }),
     tagEditCheckFine: (id, fine) => call("tagedit_check_fine", { id, fine }),
     tagEditFixPreview: (kind, albumId) => call("tagedit_fix_preview", { kind, albumId }),

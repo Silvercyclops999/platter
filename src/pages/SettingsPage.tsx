@@ -21,6 +21,7 @@ import type {
   AppError,
   DiscordStatus,
   AppInfo,
+  SpeedReport,
   ArtCacheInfo,
   ConnectionKind,
   DownloadQuality,
@@ -45,6 +46,7 @@ import { nav, useCurrentEntry, useRouter } from "../stores/router";
 import { ComputerNameSetting } from "./DeviceSettings";
 import { INVITE_HOURS, ListenTextSetting } from "./ListenSettings";
 import { DeletedPlaylists, PlaylistNameSetting } from "./PlaylistSettings";
+import { speedText } from "./SpeedSettings";
 import { loadDeletedPlaylists, useDeletedPlaylists } from "../stores/playlists";
 import { safetyLine, useLibrarySafety } from "../stores/safety";
 import { loadTagEditHistory, useTagEditHistory } from "../stores/tagEdit";
@@ -936,6 +938,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
   };
   const [art, setArt] = useState<ArtCacheInfo | null>(null);
   const [info, setInfo] = useState<AppInfo | null>(null);
+  const [speed, setSpeed] = useState<SpeedReport | null>(null);
   const [update, setUpdate] = useState<UpdateState>({ kind: "idle" });
   const [dialog, setDialog] = useState<"signOut" | "server" | "notices" | null>(null);
   const home = useHomeUsers(true);
@@ -973,6 +976,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
   }, [artMb]);
   useEffect(() => {
     backend.appInfo().then(setInfo, () => {});
+    backend.speedReport().then(setSpeed, () => {});
     void loadDeletedPlaylists();
     void loadTagEditHistory();
   }, []);
@@ -2281,6 +2285,18 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
         </>
       ),
     },
+    ...(speedText(speed)
+      ? [
+          {
+            key: "speed",
+            section: "App" as const,
+            title: "Speed on this device",
+            description: speedText(speed) ?? "",
+            more: "How long a song you tap takes to start, and an album to show its songs, on this device over the last 50 times each. Away from home, or through the relay, songs take longer to start.",
+            control: () => null,
+          },
+        ]
+      : []),
     // Library: playlists
     {
       key: "playlistAskDuplicates",

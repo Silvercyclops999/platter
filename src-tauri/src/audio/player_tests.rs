@@ -2521,3 +2521,18 @@ async fn a_short_song_always_starts_from_the_top() {
     assert!(s.position_ms < 30_000, "{}", s.position_ms);
     assert_eq!(s.resumed_at_ms, None);
 }
+
+/// Speed gate: a tapped song is heard quickly when the server answers at once.
+/// Real devices keep their own times (Settings > Speed on this device); this
+/// catches the start path itself getting slower.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tapped_song_is_heard_within_the_first_sound_budget() {
+    let mut r = rig(&["a"], 2.0, true, PlayerConfig::default()).await;
+    let tapped = Instant::now();
+    r.player.play_context(ctx(&["a"]), None, Some(false)).await.unwrap();
+    next_tracking(&mut r.tracking, started("a")).await;
+    let took = tapped.elapsed();
+    assert!(took < Duration::from_millis(1_500), "first sound took {took:?}");
+    // The player kept the time for Settings.
+    assert!(crate::speed::count(crate::speed::SpeedKind::FirstSound) > 0);
+}

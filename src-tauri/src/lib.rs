@@ -57,6 +57,7 @@ pub mod smart;
 pub mod soundmap;
 pub mod social;
 pub mod soundid;
+pub mod speed;
 pub mod subsonic;
 pub mod stats;
 pub mod sync;
@@ -512,6 +513,7 @@ pub fn run() {
                 Arc::new(plex::home::KeyringProfiles),
             ));
             let (db, recovered) = DbHandle::open_or_recover(data_dir.join("library.sqlite"))?;
+            speed::attach(db.clone());
             if let Some(r) = recovered {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -2135,6 +2137,8 @@ pub fn run() {
             hidden::hidden_list,
             hidden::hidden_set,
             bookmarks::bookmarks_list,
+            speed::speed_report,
+            speed::speed_mark,
             bookmarks::bookmark_add,
             bookmarks::bookmark_remove,
             bookmarks::bookmark_open,

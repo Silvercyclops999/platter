@@ -27,6 +27,7 @@ import type { AlbumArchive, AlbumCredits } from "../lib/types";
 import { formatArchiveDate } from "./era";
 import { useAlbumCredits } from "../lib/useAlbumCredits";
 import { useLoad } from "../lib/useLoad";
+import { useOpenSpeed } from "../lib/useOpenSpeed";
 import { useArtTint } from "../lib/useTint";
 import { usePins } from "../stores/pins";
 import { player, usePlayer } from "../stores/player";
@@ -75,6 +76,7 @@ export function AlbumPage({ id, catalogue, tab }: { id: string; catalogue?: bool
 function LibraryAlbumView({ id, tab }: { id: string; tab?: "sleeve" }) {
   const { data, error, retry } = useLoad(() => backend.albumPage(id), [id]);
   const album = data?.album;
+  useOpenSpeed("albumOpen", id, !!data);
   useArtTint(album?.tint, album?.thumb);
   const nowTrackId = usePlayer((s) => s.state?.track?.id);
   const status = usePlayer((s) => s.state?.status);

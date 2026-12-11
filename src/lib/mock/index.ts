@@ -43,6 +43,7 @@ import type {
   IsrcRelease,
   MiniplayerGo,
   TagCheckScope,
+  SpeedKind,
   TagFixKind,
   TagSaveRequest,
   SetOwned,
@@ -213,6 +214,7 @@ import { MockSharing } from "./sharing";
 import { MockBookmarks, MockHidden, MockScrobble, MockSmart } from "./curate";
 import { MockPlexEdit } from "./plexEdit";
 import { MockTagEdit } from "./tagEdit";
+import { MockSpeed } from "./speed";
 import { MockLidarr, isLidarrDemo, type LidarrDemo } from "./lidarr";
 import { MockBring } from "./bring";
 import { MockPlayHistory } from "./playhistory";
@@ -457,6 +459,8 @@ export class MockBackend implements Backend {
   /** Edit in Plex (test hooks: shared, failNext). */
   readonly plexEdit: MockPlexEdit;
   readonly tagEdit: MockTagEdit;
+  /** Speed on this device (test hook: times). */
+  readonly speed = new MockSpeed();
   /** The library doctor's findings (test hooks: ignored, fixed, running, reset). */
   readonly doctor: MockDoctor;
   /** Mixes and radio, made from the fixtures. */
@@ -1695,6 +1699,12 @@ export class MockBackend implements Backend {
   }
   tagEditHistory() {
     return this.delay(() => this.tagEdit.history());
+  }
+  speedReport() {
+    return this.delay(() => this.speed.report());
+  }
+  speedMark(kind: SpeedKind, ms: number) {
+    return this.delay(() => this.speed.mark(kind, ms));
   }
   tagEditCheck(scope: TagCheckScope) {
     return this.delay(() => this.tagEdit.check(scope));

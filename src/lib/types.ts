@@ -5379,6 +5379,24 @@ export interface TagSaveResult {
   rescanError: string | null;
 }
 
+/** What's measured for Settings > Speed on this device. */
+export type SpeedKind = "firstSound" | "albumOpen";
+
+/** One kind's last times on this device, summed up. */
+export interface SpeedLine {
+  /** Half the times are quicker (the median). */
+  typicalMs: number;
+  /** One time in ten is slower. */
+  slowMs: number;
+  count: number;
+}
+
+/** Null until there are a few times. */
+export interface SpeedReport {
+  firstSound: SpeedLine | null;
+  albumOpen: SpeedLine | null;
+}
+
 export interface TagUndoInfo {
   id: string;
   at: number;

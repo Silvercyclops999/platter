@@ -117,6 +117,10 @@ interface RouterState {
 }
 
 let seq = 1;
+/** When the last page change was asked for (performance.now()), for speed. */
+let navAt = -Infinity;
+/** When the last page change (go, back or forward) was asked for. */
+export const lastNavAt = () => navAt;
 const entry = (route: Route): HistoryEntry => ({ key: seq++, route });
 
 export function sameRoute(a: Route, b: Route): boolean {
@@ -133,6 +137,7 @@ export const useRouter = create<RouterState>()((set, get) => ({
   index: 0,
   navigate: (route) => {
     if (route.name === "lyrics") return fullWindow.open("lyrics");
+    navAt = performance.now();
     leaveExpanded();
     const { entries, index } = get();
     if (sameRoute(entries[index].route, route)) return;
@@ -150,11 +155,13 @@ export const useRouter = create<RouterState>()((set, get) => ({
     set({ entries: next });
   },
   back: () => {
+    navAt = performance.now();
     leaveExpanded();
     const { index } = get();
     if (index > 0) set({ index: index - 1 });
   },
   forward: () => {
+    navAt = performance.now();
     leaveExpanded();
     const { index, entries } = get();
     if (index < entries.length - 1) set({ index: index + 1 });

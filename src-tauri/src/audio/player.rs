@@ -461,6 +461,7 @@ impl PlayerHandle {
             volume,
             muted,
             cur_key: None,
+            first_sound_from: None,
             cur_started: false,
             cur_ended: false,
             next_key: None,
@@ -1034,6 +1035,8 @@ struct Actor {
     muted: bool,
     /// Engine key of the current queue entry (None = nothing loaded).
     cur_key: Option<u64>,
+    /// When a song that was asked to play was loaded, until it's heard (speed).
+    first_sound_from: Option<(u64, std::time::Instant)>,
     cur_started: bool,
     cur_ended: bool,
     next_key: Option<u64>,
@@ -1856,6 +1859,7 @@ impl Actor {
         {
             Ok(key) => {
                 self.cur_key = Some(key);
+                self.first_sound_from = play.then(|| (key, std::time::Instant::now()));
                 // A loop survives reloading its own track, nothing else.
                 match self.current_loop() {
                     Some(l) => {
@@ -2423,6 +2427,8 @@ impl Actor {
     /// The output is gone or wouldn't open: pause where we are.
     fn pause_for_output(&mut self) {
         self.engine.pause();
+        // A pause before the first sound isn't a slow start.
+        self.first_sound_from = None;
         if self.is_active() {
             self.status = PlayerStatus::Paused;
             if let Some(t) = self.current_track() {
@@ -2459,6 +2465,7 @@ impl Actor {
             return Ok(());
         }
         self.engine.pause();
+        self.first_sound_from = None;
         self.status = PlayerStatus::Paused;
         if let Some(t) = self.current_track() {
             self.track_event(TrackingEvent::Paused {
@@ -2762,6 +2769,12 @@ impl Actor {
         match ev {
             EngineEvent::Started { key, tag } => {
                 if Some(key) == self.cur_key {
+                    if let Some((k, at)) = self.first_sound_from.take()
+                        && k == key
+                    {
+                        let ms = at.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                        crate::speed::record(crate::speed::SpeedKind::FirstSound, ms);
+                    }
                     self.on_track_audible();
                 } else if Some(key) == self.next_key {
                     // Gapless transition.
