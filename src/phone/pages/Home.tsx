@@ -5,9 +5,13 @@
  * tab (playlists in Library, what you played in Stats). A type picked shows
  * every shelf of that type. While only music on the phone can play, an "On
  * this phone" shelf of what's downloaded follows the grid.
+ *
+ * In the shelf look the page takes the colour of the record you were in the
+ * middle of, which leads the page on its platter, and the grid becomes your
+ * shelf: the same places as spines.
  */
 import { UserRound } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { Art } from "../../components/Art";
 import { backend } from "../../lib/backend";
 import { useLoad } from "../../lib/useLoad";
@@ -26,6 +30,9 @@ import { useLibraryLoader } from "../../shell/useLibrary";
 import { nav } from "../../stores/router";
 import { phone } from "../phoneUi";
 import { Carousel, PageFailed, PageLoading, ShelfCard, itemInfo } from "./common";
+import { OnThePlatter, ShelfSpines, recordColour } from "./HomePlatter";
+import { useShelfLook } from "../PlatterTable";
+import { useRecordHome } from "../../pages/RecordHome";
 import { HomeExplore, HomeMixes } from "./HomeExtras";
 
 /** The shelves All shows, besides Made for you and Explore. */
@@ -38,14 +45,19 @@ export function PhoneHome() {
   const playingCtx = usePlayer((s) => s.state?.queue.context ?? null);
   const likedCount = useLikes((s) => s.ids.size);
   const showGrid = useSettings((s) => s.settings?.homeShortcuts !== false);
+  const shelf = useShelfLook();
+  const records = useRecordHome(shelf);
   if (error && !data) return <PageFailed what="Home" retry={retry} framed />;
   if (!data) return <PageLoading />;
   // Liked Songs leads the grid, as on the computer, and takes one of its places.
   const liked = showsLikedTile(filter, likedCount, showGrid);
   const grid = gridItems(data, filter, showGrid, liked);
   const shelves = visibleShelves(data, filter).filter((s) => filter !== "all" || PHONE_HOME_SHELVES.includes(s.id));
+  const hero = shelf && filter === "all" ? (records?.resume ?? null) : null;
+  const spines = shelf && filter === "all";
+  const tint = hero ? ({ "--ph-tint": recordColour(hero.album.tint, hero.album.title) } as CSSProperties) : undefined;
   return (
-    <div className="ph-page ph-home">
+    <div className={`ph-page ph-home ${shelf ? "ph-cover-page" : ""}`} style={tint}>
       <div className="ph-home__top">
         <button type="button" className="ph-avatar" aria-label="You" onClick={() => phone.tab("you")}>
           {avatar ? <Art path={avatar} size={32} round kind="artist" /> : <UserRound size={20} aria-hidden="true" />}
@@ -58,7 +70,9 @@ export function PhoneHome() {
           ))}
         </div>
       </div>
-      {(grid.length > 0 || liked) && (
+      {hero && <OnThePlatter progress={hero} />}
+      {spines && <ShelfSpines items={grid} liked={liked} playingKey={playingCtx ? (playingCtx.kind === "liked" ? "liked" : `${playingCtx.kind}:${playingCtx.id}`) : null} />}
+      {!spines && (grid.length > 0 || liked) && (
         <ul className="ph-shortcuts" aria-label="Recent and pinned">
           {liked && (
             <li key="liked">
