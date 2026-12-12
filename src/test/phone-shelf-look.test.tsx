@@ -16,7 +16,7 @@ import { usePhoneForm } from "../phone/form";
 import { ARM_REST_DEG, armTurnForRadius, tableArm } from "../phone/PlatterTable";
 import { PhoneAlbum, sidePlace } from "../phone/pages/Album";
 import { PhoneHome } from "../phone/pages/Home";
-import { platterLine, spineHeight, spinesOf } from "../phone/pages/HomePlatter";
+import { platterLine, spineHeight, spineWear, spineWidth, spinesOf } from "../phone/pages/HomePlatter";
 import { phoneRows } from "../phone/phoneSettings";
 import shelfCss from "../phone/shelf-look.css?raw";
 import { usePlayer } from "../stores/player";
@@ -172,8 +172,8 @@ describe("now playing's turntable", () => {
   it("turns with one CSS animation that reduced motion stops", () => {
     expect(shelfCss).toMatch(/\.ph-table__record \{[^}]*animation: ph-table-spin 1\.8s linear infinite paused/);
     expect(shelfCss).toMatch(/\.ph-table__record\.is-spinning \{ animation-play-state: running; \}/);
-    expect(shelfCss).toMatch(/:root\[data-reduced-motion="true"\] \.ph-table__record \{ animation: none; \}/);
-    expect(shelfCss).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.ph-table__record, \.ph-platter__disc \{ animation: none; \}/);
+    expect(shelfCss).toMatch(/:root\[data-reduced-motion="true"\] :is\(\.ph-table__record, \.ph-table__mat\) \{ animation: none; \}/);
+    expect(shelfCss).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.ph-table__record, \.ph-table__mat, \.ph-platter__disc \{ animation: none; \}/);
   });
 });
 
@@ -211,6 +211,17 @@ describe("Home on the shelf", () => {
     expect(spines[1].colour).toMatch(/^#|rgb/);
     expect(spineHeight("album:x")).toBe(spineHeight("album:x"));
     for (const k of ["a", "b", "c", "d"]) expect(spineHeight(k)).toBeGreaterThanOrEqual(140);
+  });
+
+  it("makes a long record's spine thicker, never under a finger's width, and a much played one worn", () => {
+    expect(spineWidth(4)).toBe(44);
+    expect(spineWidth(14)).toBeGreaterThan(spineWidth(8));
+    expect(spineWidth(80)).toBe(56);
+    expect(spineWear(0)).toBe(0);
+    expect(spineWear(30)).toBeCloseTo(0.5);
+    expect(spineWear(500)).toBe(1);
+    const [s] = spinesOf([{ kind: "album", album: { ...mock.fx.albums[0], year: 2010 } }], false);
+    expect(s.year).toBe(2010);
   });
 
   it("says what the record is and where you left it", () => {

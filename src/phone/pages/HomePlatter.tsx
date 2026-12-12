@@ -2,10 +2,12 @@
  * Home in the shelf look: the record you were in the middle of, on the
  * platter (its sleeve with the record half out, a catalogue line and a
  * way back in), then your shelf: what you play most lately as spines in
- * their covers' colours, with Liked Songs first. A spine opens what it is.
+ * their covers' colours, with Liked Songs first. A long record has a thicker
+ * spine, a record played a lot a worn one, and an album's year is printed at
+ * its foot. A spine opens what it is.
  */
 import { Heart } from "lucide-react";
-import { useId } from "react";
+import { useId, type CSSProperties } from "react";
 import { Art } from "../../components/Art";
 import { RecordDisc } from "../../components/Record";
 import { headerColorsFromServer } from "../../lib/color";
@@ -71,6 +73,22 @@ interface Spine {
   colour: string;
   route: Route;
   liked?: boolean;
+  /** Printed at the foot of an album's spine. */
+  year?: number | null;
+  /** Songs on it: a long record has a thicker spine. */
+  songs: number;
+  /** Plays: a record played a lot has a worn spine. */
+  plays: number;
+}
+
+/** A spine's width in px: thicker the more songs, never under a finger's width. */
+export function spineWidth(songs: number): number {
+  return Math.round(Math.min(56, Math.max(44, 38 + songs)));
+}
+
+/** How worn a spine looks, 0 to 1, from its plays. */
+export function spineWear(plays: number): number {
+  return Math.round(Math.min(1, Math.max(0, plays) / 60) * 100) / 100;
 }
 
 /** A spine's height in px, from its key: a shelf of records is never quite even. */
@@ -79,10 +97,13 @@ export function spineHeight(key: string): number {
 }
 
 export function spinesOf(items: HomeItem[], liked: boolean): Spine[] {
-  const out: Spine[] = liked ? [{ key: "liked", title: "Liked Songs", sub: "", colour: "#e9e3d6", route: { name: "liked" }, liked: true }] : [];
+  const out: Spine[] = liked ? [{ key: "liked", title: "Liked Songs", sub: "", colour: "#e9e3d6", route: { name: "liked" }, liked: true, songs: 0, plays: 0 }] : [];
   for (const i of items) {
     const info = itemInfo(i);
-    out.push({ key: info.key, title: info.title, sub: info.sub, colour: recordColour(info.tint, info.title), route: info.route });
+    const songs = i.kind === "album" ? i.album.trackCount : i.kind === "playlist" ? i.playlist.trackCount : 10;
+    const plays = i.kind === "album" ? i.album.viewCount : i.kind === "artist" ? i.artist.viewCount : 0;
+    const year = i.kind === "album" ? i.album.year : null;
+    out.push({ key: info.key, title: info.title, sub: info.sub, colour: recordColour(info.tint, info.title), route: info.route, songs, plays, year });
   }
   return out;
 }
@@ -101,12 +122,28 @@ export function ShelfSpines({ items, liked, playingKey }: { items: HomeItem[]; l
               <button
                 type="button"
                 className={`ph-spine ${playingKey === s.key ? "is-out" : ""}`}
-                style={{ height: spineHeight(s.key), background: s.colour, color: dark ? "#f6f1e7" : "#1c1713" }}
+                style={
+                  {
+                    height: spineHeight(s.key),
+                    width: spineWidth(s.songs),
+                    "--spine": s.colour,
+                    "--wear": spineWear(s.plays),
+                    color: dark ? "#f6f1e7" : "#1c1713",
+                  } as CSSProperties
+                }
                 aria-label={s.sub ? `${s.title}, ${s.sub}` : s.title}
                 onClick={() => nav.go(s.route)}
               >
                 <span className="ph-spine__title">{s.title}</span>
-                {s.liked ? <Heart size={12} fill="currentColor" aria-hidden="true" className="ph-spine__mark" /> : <span className="ph-spine__hole" aria-hidden="true" />}
+                {s.liked ? (
+                  <Heart size={12} fill="currentColor" aria-hidden="true" className="ph-spine__mark" />
+                ) : s.year ? (
+                  <span className="ph-spine__year tabular" aria-hidden="true">
+                    {String(s.year).slice(-2).padStart(3, "’")}
+                  </span>
+                ) : (
+                  <span className="ph-spine__hole" aria-hidden="true" />
+                )}
               </button>
             </li>
           );
