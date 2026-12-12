@@ -1215,6 +1215,8 @@ export interface Settings {
   phoneMobileQuality: MobileQuality;
   /** Phone: a light tap of feedback on the player's controls. This device only. */
   phoneHaptics: boolean;
+  /** Phone: pages take the cover's colour, albums list their sides, the song plays on a turntable. This device only. */
+  phoneShelfLook: boolean;
   /** CarPlay: play on where you left off when the car connects. This device only. */
   carplayResume: boolean;
   /** CarPlay: with no signal, lists show only what's downloaded. This device only. */
@@ -1915,6 +1917,7 @@ export const DEFAULT_SETTINGS: Settings = {
   phoneKeepRecent: 50,
   phoneMobileQuality: "auto",
   phoneHaptics: true,
+  phoneShelfLook: true,
   carplayResume: true,
   carplayOfflineDownloads: true,
   siriDislikeHides: true,

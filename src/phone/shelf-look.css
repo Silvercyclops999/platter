@@ -1,0 +1,304 @@
+/*
+ * The shelf look on the phone: a page that takes its record's colour, small
+ * catalogue lines in the readout face, sleeve-back song lists, spines.
+ */
+
+/* A page in its record's colour. --ph-tint is the cover's vivid colour; the
+   page is that colour taken down far enough that light text always reads.
+   The page's own surfaces and text follow, whatever the app's theme. */
+.ph-cover-page {
+  --ph-page: color-mix(in oklab, var(--ph-tint, #3a332c) 44%, #0c0a09);
+  --color-bg-base: var(--ph-page);
+  --color-bg-raised: color-mix(in oklab, var(--ph-page) 88%, #fff);
+  --color-bg-raised2: color-mix(in oklab, var(--ph-page) 82%, #fff);
+  --color-bg-overlay: color-mix(in oklab, var(--ph-page) 76%, #fff);
+  --color-border: color-mix(in oklab, var(--ph-page) 78%, #fff);
+  --ph-line: color-mix(in oklab, var(--ph-page) 80%, #fff);
+  --color-text-primary: #f6f1e7;
+  --color-text-secondary: color-mix(in oklab, #f6f1e7 76%, var(--ph-page));
+  --color-text-muted: color-mix(in oklab, #f6f1e7 58%, var(--ph-page));
+  --color-accent: #f6f1e7;
+  --color-accent-hover: #fffdf8;
+  --color-accent-pressed: #e4dccb;
+  --color-text-on-accent: var(--ph-page);
+  --color-state-hover: rgba(255, 250, 240, 0.07);
+  --color-state-pressed: rgba(255, 250, 240, 0.12);
+  color-scheme: dark;
+  background: var(--ph-page);
+  color: var(--color-text-primary);
+  transition: background-color 420ms var(--ph-ease, ease);
+}
+
+/* Catalogue lines: small, spaced capitals in the readout face. */
+.ph-catline {
+  font-family: var(--font-readout, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+}
+
+/* ---------------------------------------------------------------- album */
+.ph-cover-page.ph-album .ph-album__head { align-items: flex-start; text-align: left; padding-top: 10px; }
+.ph-cover-page.ph-album .ph-album__sleeve { width: 64%; max-width: 300px; }
+.ph-cover-page.ph-album .ph-album__cover { border-radius: 2px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45); }
+.ph-cover-page.ph-album .ph-album__title { margin: 22px 0 4px; font-size: 34px; line-height: 1.02; letter-spacing: -0.015em; }
+.ph-cover-page.ph-album .ph-album__artist { min-height: 44px; margin: -6px 0; font-size: 16px; font-weight: 500; text-align: left !important; color: var(--color-text-primary); }
+.ph-cover-page.ph-album .ph-album__facts { margin: 2px 0 0; }
+.ph-cover-page.ph-album .ph-album__facts .tabular { font-family: var(--font-readout, ui-monospace, monospace); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; }
+.ph-cover-page.ph-album .ph-album__era { margin-left: 0; }
+
+/* Songs read like the back of a sleeve. */
+.ph-side-head {
+  margin: 18px 0 0;
+  padding: 0 0 8px;
+  border-bottom: 1px solid var(--ph-line);
+  font-family: var(--font-readout, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+}
+.ph-cover-page .ph-song__num {
+  min-width: 28px;
+  text-align: left;
+  font-family: var(--font-readout, ui-monospace, monospace);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+.ph-cover-page .ph-song + .ph-song { box-shadow: inset 0 1px 0 color-mix(in oklab, var(--ph-line) 70%, transparent); }
+
+/* ---------------------------------------------------------------- now playing */
+/* The record on its turntable, running off the left edge, with the tonearm
+   over it from the right and the sleeve leaning in the corner. Sizes are in
+   record diameters (--d) so the arm meets the grooves on any screen. The
+   record is as big as the cover was: most of the width, less on a short screen. */
+.ph-np__art.is-table {
+  --d: min(92vw, 440px, max(240px, calc(100dvh - var(--ph-safe-top) - var(--ph-safe-bottom) - 420px)));
+  position: relative;
+  min-height: calc(var(--d) * 1.04);
+  align-items: stretch;
+}
+.ph-table {
+  --cx: calc(var(--d) * 0.14);
+  --paper: #f6f1e7;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.ph-table__mat,
+.ph-table__record,
+.ph-table::after {
+  position: absolute;
+  left: calc(var(--cx) - var(--d) / 2);
+  top: calc(50% - var(--d) / 2);
+  width: var(--d);
+  height: var(--d);
+  border-radius: 50%;
+}
+.ph-table__mat {
+  --m: calc(var(--d) * 1.08);
+  left: calc(var(--cx) - var(--m) / 2);
+  top: calc(50% - var(--m) / 2);
+  width: var(--m);
+  height: var(--m);
+  /* A machined platter: brushed metal at the rim with a ring of strobe dots, a rubber mat inside. */
+  background:
+    radial-gradient(circle closest-side, #18181a 0 91%, transparent 91.4%),
+    repeating-conic-gradient(rgba(255, 255, 255, 0.7) 0 0.9deg, transparent 0.9deg 3.6deg),
+    conic-gradient(from 20deg, #8e9297, #e9eaea 12%, #7b7f84 30%, #cfd1d3 52%, #6f7378 70%, #e2e3e4 86%, #8e9297);
+  -webkit-mask-image: radial-gradient(circle closest-side, #000 99%, transparent 100%);
+  mask-image: radial-gradient(circle closest-side, #000 99%, transparent 100%);
+  box-shadow: 0 24px 48px -16px rgba(0, 0, 0, 0.5);
+  animation: ph-table-spin 1.8s linear infinite paused;
+}
+.ph-table__mat::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  /* The dots only on the outer band: the band between them is plain metal. */
+  background: radial-gradient(circle closest-side, transparent 0 95.6%, rgba(130, 134, 139, 0.9) 95.8% 100%);
+}
+.ph-table__mat.is-spinning { animation-play-state: running; }
+.ph-table__record { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); will-change: transform; animation: ph-table-spin 1.8s linear infinite paused; }
+.ph-table__record.is-spinning { animation-play-state: running; }
+.ph-table__record .record-disc { display: block; width: 100%; height: 100%; }
+/* The lamp's light across the grooves: it stays put while the record turns under it. */
+.ph-table::after {
+  content: "";
+  background: conic-gradient(from -52deg, rgba(255, 255, 255, 0.07) 0deg, rgba(255, 255, 255, 0.03) 14deg, transparent 48deg 132deg, rgba(255, 255, 255, 0.05) 180deg, transparent 228deg 312deg, rgba(255, 255, 255, 0.07) 360deg);
+  -webkit-mask-image: radial-gradient(circle closest-side, transparent 34%, #000 40%, #000 99%, transparent 100%);
+  mask-image: radial-gradient(circle closest-side, transparent 34%, #000 40%, #000 99%, transparent 100%);
+}
+@keyframes ph-table-spin { to { transform: rotate(360deg); } }
+:root[data-reduced-motion="true"] :is(.ph-table__record, .ph-table__mat) { animation: none; }
+/* The arm hangs from its pivot and turns about it (the turn is set inline).
+   It stands above the sleeve, as it would on a real table. The drawing has
+   the counterweight above the pivot: 12 of its 92 units. */
+.ph-table__arm {
+  position: absolute;
+  z-index: 3;
+  left: calc(var(--cx) + var(--d) * 0.74 - var(--d) * 0.08);
+  top: calc(50% - var(--d) * 0.45 - var(--d) * 0.12);
+  width: calc(var(--d) * 0.16);
+  height: calc(var(--d) * 0.92);
+  transform-origin: 50% calc(var(--d) * 0.12);
+  filter: drop-shadow(3px 7px 4px rgba(0, 0, 0, 0.35));
+  transition: transform 1100ms var(--ph-ease, ease), filter 300ms var(--ph-ease, ease);
+}
+.ph-table__arm-art { display: block; width: 100%; height: 100%; overflow: visible; }
+/* Paused, the arm lifts where it is: its shadow falls further off. */
+.ph-table__arm.is-lifted { filter: drop-shadow(9px 16px 6px rgba(0, 0, 0, 0.28)); }
+/* The arm's base: a turned metal collar on a plinth. */
+.ph-table__base {
+  position: absolute;
+  z-index: 3;
+  left: calc(var(--cx) + var(--d) * 0.74);
+  top: calc(50% - var(--d) * 0.45);
+  width: calc(var(--d) * 0.13);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  translate: -50% -50%;
+  background:
+    radial-gradient(circle, #1f2022 0 22%, transparent 23%),
+    radial-gradient(circle at 38% 34%, #fbfbf9 0, #c9cbcd 30%, #7c8085 62%, #3b3d40 100%);
+  box-shadow: 0 0 0 calc(var(--d) * 0.012) color-mix(in oklab, var(--ph-page) 60%, #000), 0 6px 14px rgba(0, 0, 0, 0.45);
+}
+/* The spindle stays still while the record turns round it. */
+.ph-table__spindle {
+  position: absolute;
+  z-index: 1;
+  left: var(--cx);
+  top: 50%;
+  width: calc(var(--d) * 0.024);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  translate: -50% -50%;
+  background: radial-gradient(circle at 35% 30%, #ffffff, #b8bbbe 45%, #55585c);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+:root[data-reduced-motion="true"] .ph-table__arm { transition: none; }
+/* The covers are sleeves in the corner, leaning on the table. */
+.ph-np__art.is-table .ph-np__deck-row { z-index: 2; align-self: stretch; }
+.ph-np__art.is-table .ph-np__slide { align-items: flex-end; justify-content: flex-end; height: 100%; }
+.ph-np__art.is-table .ph-np__cover {
+  width: calc(var(--d) * 0.38);
+  margin: 0 2px 2px 0;
+  border-radius: 1px;
+  box-shadow: 0 0 0 3px #efe7da, 0 16px 26px -8px rgba(0, 0, 0, 0.6);
+  transform: rotate(4deg) scale(0.96);
+}
+.ph-np__art.is-table .ph-np__cover.is-playing { transform: rotate(4deg); }
+/* The whole screen is the record's colour, not a wash of it. */
+.ph-np.ph-cover-page { background: var(--ph-page); }
+.ph-np.ph-cover-page.is-scrolled .ph-np__top { background: var(--ph-page); }
+.ph-np.ph-cover-page .ph-seek .slider__fill { background: var(--color-text-primary); }
+
+/* ---------------------------------------------------------------- home */
+/* The record you were in the middle of, on the platter: its sleeve with the
+   record half out (as on its album page, smaller), then its title. */
+.ph-platter { display: flex; flex-direction: column; align-items: flex-start; margin: 4px 0 26px; }
+.ph-platter__eyebrow { margin: 0 0 12px; }
+.ph-platter__sleeve { position: relative; isolation: isolate; display: block; width: 44%; max-width: 200px; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; }
+.ph-platter__cover { position: relative; z-index: 1; display: block; border-radius: 2px; overflow: hidden; box-shadow: 0 14px 30px rgba(0, 0, 0, 0.4); }
+.ph-platter__cover .art { width: 100%; height: auto; aspect-ratio: 1; }
+.ph-platter__disc { position: absolute; z-index: 0; top: 1.9%; left: 1.9%; width: 96.2%; aspect-ratio: 1; border-radius: 50%; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42); translate: 46% 0; animation: ph-disc-out 760ms var(--ph-ease) 140ms both; }
+.ph-platter__disc .record-disc { display: block; width: 100%; height: 100%; }
+:root[data-reduced-motion="true"] .ph-platter__disc { animation: none; }
+.ph-platter__title { margin: 18px 0 2px; font-family: var(--ph-title-font); font-size: 30px; font-weight: 600; line-height: 1.04; letter-spacing: -0.015em; text-wrap: balance; }
+.ph-platter__artist { min-height: 44px; margin: -6px 0; padding: 0; border: 0; background: none; color: var(--color-text-primary); font-size: 15px; font-weight: 500; text-align: left; }
+.ph-platter__line { margin: 2px 0 0; }
+.ph-platter__actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.ph-platter__actions .ph-pill:not(.is-primary) { box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--color-text-primary) 40%, transparent); }
+
+/* Your shelf: spines standing on a ledge, each in its cover's colour, the
+   title running up the spine. What's playing is pulled out a little. */
+.ph-spines { margin: 0 0 24px; }
+.ph-spines__head { margin: 0 0 12px; font-weight: 400; }
+.ph-spines__row { display: flex; align-items: flex-end; gap: 3px; margin: 0 calc(-1 * var(--ph-gutter)); padding: 14px var(--ph-gutter) 0; overflow-x: auto; scrollbar-width: none; list-style: none; }
+.ph-spines__row::-webkit-scrollbar { display: none; }
+.ph-spines__row > li { flex: none; }
+.ph-spine {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 44px;
+  padding: 10px 0 9px;
+  border: 0;
+  border-radius: 2px 2px 0 0;
+  overflow: hidden;
+  /* Printed board: the colour, light from above, the rounded edges of the
+     spine and a fine grain. Played a lot, it fades and scuffs (--wear). */
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, calc(0.1 + var(--wear, 0) * 0.08)) 0, transparent 22%),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.22) 0, transparent 14%, transparent 80%, rgba(0, 0, 0, 0.26) 100%),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.025) 0 1px, transparent 1px 3px),
+    var(--spine, #3a332c);
+  filter: saturate(calc(1 - var(--wear, 0) * 0.3));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  cursor: pointer;
+  transition: translate var(--ph-quick, 160ms) var(--ph-ease, ease);
+}
+/* Shelf wear: the edges rubbed pale where fingers pull it out. */
+.ph-spine::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--wear, 0);
+  background:
+    radial-gradient(60% 18px at 50% 0, rgba(255, 255, 255, 0.22), transparent),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.16) 0, transparent 8%, transparent 92%, rgba(255, 255, 255, 0.16) 100%);
+}
+.ph-spine:active { translate: 0 -6px; }
+.ph-spine.is-out { translate: 0 -12px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 14px rgba(0, 0, 0, 0.35); }
+.ph-spine__title {
+  min-height: 0;
+  overflow: hidden;
+  writing-mode: vertical-rl;
+  rotate: 180deg;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ph-spine__hole { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid currentColor; opacity: 0.7; background: radial-gradient(circle, currentColor 0 1.5px, transparent 2px); }
+.ph-spine__mark { flex: none; opacity: 0.85; }
+.ph-spine__year { flex: none; font-family: var(--font-readout, ui-monospace, monospace); font-size: 9.5px; letter-spacing: 0.02em; opacity: 0.8; }
+.ph-spines__ledge { height: 8px; margin: 0 calc(-1 * var(--ph-gutter)); background: color-mix(in oklab, var(--ph-page) 70%, #000); box-shadow: 0 6px 12px rgba(0, 0, 0, 0.3); }
+@media (prefers-reduced-motion: reduce) {
+  .ph-table__record, .ph-table__mat, .ph-platter__disc { animation: none; }
+  .ph-table__arm { transition: none; }
+}
+
+/* A sleeve that has held its record a while: a pale ring where the record
+   presses through, and the paper's edges a little rubbed. */
+:is(.ph-np__art.is-table .ph-np__cover, .ph-platter__cover, .ph-cover-page.ph-album .ph-album__cover)::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 4.5%;
+  border-radius: 50%;
+  pointer-events: none;
+  box-shadow: 0 0 0 1px rgba(255, 252, 245, 0.035);
+  background: radial-gradient(circle closest-side, transparent 95%, rgba(255, 252, 245, 0.045) 98.5%, transparent 100%);
+  mix-blend-mode: screen;
+}
+:is(.ph-np__art.is-table .ph-np__cover, .ph-platter__cover, .ph-cover-page.ph-album .ph-album__cover)::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 252, 245, 0.12), inset 0 0 10px rgba(255, 252, 245, 0.08);
+  background: repeating-linear-gradient(115deg, rgba(255, 255, 255, 0.018) 0 2px, transparent 2px 5px);
+}
+.ph-cover-page.ph-album .ph-album__cover { position: relative; }

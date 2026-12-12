@@ -9,6 +9,7 @@ import { CircleUserRound, Home, Library, Search } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { backend } from "../lib/backend";
 import { afterFirstPaint } from "../lib/idle";
+import { loadReadoutFace } from "../design/looks/fonts";
 import { SettingsPage } from "../shell/lazyPages";
 import { ShellHosts } from "../shell/ShellHosts";
 import { startLyricsTrust } from "../shell/lyrics";
@@ -44,6 +45,7 @@ import { PhoneRoutePage } from "./routes";
 import { SheetHost } from "./Sheets";
 import { useCarPlaylistOrder } from "./carOrder";
 import "./phone.css";
+import "./shelf-look.css";
 
 
 const TAB_ICON: Record<PhoneTab, typeof Home> = { home: Home, search: Search, library: Library, you: CircleUserRound };
@@ -113,6 +115,8 @@ export function PhoneShell() {
   useEffect(() => void loadOwnLyricsIds(), []);
   useEffect(() => void startDownloads(), []);
   useEffect(() => void followSleep(), []);
+  // The shelf look's catalogue lines use the readout face.
+  useEffect(() => afterFirstPaint(() => void loadReadoutFace()), []);
   useEffect(() => afterFirstPaint(() => void startLyricsTrust()), []);
   useEffect(() => followStatusBar(), []);
   // A page reached from elsewhere (a link in a sheet) lights its own tab.

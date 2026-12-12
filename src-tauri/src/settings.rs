@@ -699,6 +699,9 @@ pub struct Settings {
     pub phone_mobile_quality: MobileQuality,
     /// Phone: a light tap of feedback on the player's controls (this device only).
     pub phone_haptics: bool,
+    /// Phone: pages take the cover's colour, albums list their sides and
+    /// the song plays on a turntable (this device only).
+    pub phone_shelf_look: bool,
     /// CarPlay: play on where you left off when the car connects (this device only).
     pub carplay_resume: bool,
     /// CarPlay: with no signal, lists show only what's downloaded (this device only).
@@ -1331,6 +1334,7 @@ impl Default for Settings {
             phone_keep_recent: 50,
             phone_mobile_quality: MobileQuality::Auto,
             phone_haptics: true,
+            phone_shelf_look: true,
             carplay_resume: true,
             carplay_offline_downloads: true,
             siri_dislike_hides: true,
@@ -1830,6 +1834,7 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "phoneKeepRecent",
     "phoneMobileQuality",
     "phoneHaptics",
+    "phoneShelfLook",
     "carplayResume",
     "carplayOfflineDownloads",
     "notifyNewReleases",
@@ -2013,6 +2018,7 @@ pub struct SettingsPatch {
     pub phone_keep_recent: Option<u32>,
     pub phone_mobile_quality: Option<MobileQuality>,
     pub phone_haptics: Option<bool>,
+    pub phone_shelf_look: Option<bool>,
     pub carplay_resume: Option<bool>,
     pub carplay_offline_downloads: Option<bool>,
     pub siri_dislike_hides: Option<bool>,
@@ -2409,6 +2415,7 @@ impl Settings {
         set(&mut self.phone_mobile_downloads, p.phone_mobile_downloads);
         set(&mut self.phone_mobile_quality, p.phone_mobile_quality);
         set(&mut self.phone_haptics, p.phone_haptics);
+        set(&mut self.phone_shelf_look, p.phone_shelf_look);
         set(&mut self.carplay_resume, p.carplay_resume);
         set(&mut self.carplay_offline_downloads, p.carplay_offline_downloads);
         set(&mut self.siri_dislike_hides, p.siri_dislike_hides);
@@ -5885,9 +5892,12 @@ mod tests {
     #[test]
     fn phone_settings_default_save_and_stay_on_this_device() {
         let d = Settings::default();
-        assert!(!d.phone_mobile_downloads && d.phone_haptics);
+        assert!(!d.phone_mobile_downloads && d.phone_haptics && d.phone_shelf_look);
         assert_eq!((d.phone_keep_recent, d.phone_mobile_quality), (50, MobileQuality::Auto));
-        for k in ["phoneMobileDownloads", "phoneKeepRecent", "phoneMobileQuality", "phoneHaptics"] {
+        // Saved before the shelf look existed: it's on.
+        let old: Settings = serde_json::from_str(r#"{"phoneHaptics":false}"#).unwrap();
+        assert!(old.phone_shelf_look);
+        for k in ["phoneMobileDownloads", "phoneKeepRecent", "phoneMobileQuality", "phoneHaptics", "phoneShelfLook"] {
             assert!(DEVICE_SETTINGS.contains(&k) && !SYNCED_SETTINGS.contains(&k), "{k} is this device only");
         }
         let mut s = Settings::default();
