@@ -636,6 +636,12 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
   animation: ph-fade var(--ph-slide) var(--ph-ease);
 }
+.ph-lyrics__timing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 20px 0; }
+.ph-lyrics__timing .ph-pill { margin-left: auto; }
+.ph-lyrics__offset { min-width: 64px; padding: 8px 10px; border: 0; border-radius: 999px; background: color-mix(in srgb, currentColor 10%, transparent); color: inherit; font: inherit; font-size: 15px; text-align: center; }
+.ph-lyrics__timing-note { flex-basis: 100%; order: 9; font-size: 13px; color: var(--color-text-secondary); }
+.ph-lyric__extra { display: block; margin-top: 4px; font-size: 0.62em; font-weight: 500; line-height: 1.35; opacity: 0.8; }
+.ph-lyric__extra--trans { font-style: italic; }
 .ph-lyrics__bottom { display: flex; align-items: center; gap: 16px; padding: 8px 20px calc(16px + var(--ph-safe-bottom)); }
 .ph-lyrics__bottom .ph-seek { flex: 1; margin: 0; }
 .ph-lyrics .ph-scrub .slider__track { background: rgba(255, 250, 240, 0.28); }

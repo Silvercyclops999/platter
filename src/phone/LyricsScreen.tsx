@@ -6,7 +6,7 @@
  * lyrics time each word, the current line lights word by word, as on the
  * computer; otherwise the whole line lights.
  */
-import { ChevronDown, LocateFixed, Maximize2, Pause, PenLine, Play, RotateCw } from "lucide-react";
+import { AlertTriangle, ChevronDown, Clock, Languages, LocateFixed, Maximize2, Minus, MoreHorizontal, Pause, PenLine, Play, Plus, RotateCw } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { backend } from "../lib/backend";
 import { trackArtistLine } from "../lib/format";
@@ -15,12 +15,15 @@ import { useArtColours } from "../lib/useTint";
 import { currentLineIndex, lyricsChanged, timedLines, useLyrics, useLyricsComing } from "../shell/lyrics";
 import { HOME_WRITING_TEXT, WRITING_TEXT } from "../shell/TranscribeOffer";
 import { LyricWords, usePlayhead } from "../shell/lyricWords";
-import { openLyricsEditor } from "../stores/lyricsEditor";
+import { useLyricExtras, type Extras } from "../shell/lyricExtras";
+import { OPTIONS_LABEL, TIMING_HELD, TIMING_ITEM, offsetText, useTimingHeld } from "../shell/LyricsTrust";
+import { openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
+import { NUDGE_MS, nudgeLyricsOffset, offsetArrived, openWrongLyrics, setLyricsOffset, useWrongLyrics } from "../stores/wrongLyrics";
 import { useTheme } from "../stores/theme";
 import { toast } from "../stores/toasts";
 import "./pages/parity.css";
 import { player, usePlayer } from "../stores/player";
-import { tap } from "./bits";
+import { SheetFrame, tap } from "./bits";
 import { useLyricFollow } from "./lyricsFollow";
 import { phone, usePhoneUi } from "./phoneUi";
 import { PhoneSeek } from "./NowPlaying";
@@ -125,6 +128,11 @@ function LyricsFull({ track }: { track: Track }) {
   const timed = timedLines(lyrics);
   const view = useRef<HTMLDivElement>(null);
   const { current, word, seekTo, following, pause, follow } = useLyricFollow(timed, view);
+  // Pronunciation and translation under each line, as on the computer.
+  const texts = useMemo(() => (timed ? timed.map((l) => l.text) : (lyrics?.lines ?? [])), [timed, lyrics]);
+  const extras = useLyricExtras(texts);
+  const [options, setOptions] = useState(false);
+  const [timing, setTiming] = useState(false);
   return (
     <section
       className="ph-lyrics"
@@ -141,7 +149,22 @@ function LyricsFull({ track }: { track: Track }) {
           <span className="ph-lyrics__title">{track.title}</span>
           <span className="ph-lyrics__artist">{trackArtistLine(track)}</span>
         </div>
-        <span className="ph-icon-btn" aria-hidden="true" />
+        {lyrics ? (
+          <button
+            type="button"
+            className="ph-icon-btn"
+            aria-label={OPTIONS_LABEL}
+            aria-haspopup="dialog"
+            onClick={() => {
+              tap("selection");
+              setOptions(true);
+            }}
+          >
+            <MoreHorizontal size={24} aria-hidden="true" />
+          </button>
+        ) : (
+          <span className="ph-icon-btn" aria-hidden="true" />
+        )}
       </header>
       <div
         className="ph-lyrics__view"
@@ -152,12 +175,13 @@ function LyricsFull({ track }: { track: Track }) {
         onWheel={timed ? pause : undefined}
       >
         {timed ? (
-          <TimedLines lines={timed} current={current} word={word} onSeek={seekTo} />
+          <TimedLines lines={timed} current={current} word={word} onSeek={seekTo} extras={extras} />
         ) : lyrics ? (
           <div className="ph-lyrics__lines">
             {lyrics.lines.map((l, i) => (
               <p key={i} className={`ph-lyric is-sung ${l.trim() ? "" : "ph-lyric--gap"}`}>
                 {l}
+                {l.trim() && <LineExtras pron={extras.pron?.[i]} trans={extras.trans?.[i]} />}
               </p>
             ))}
           </div>
@@ -178,6 +202,7 @@ function LyricsFull({ track }: { track: Track }) {
           <LocateFixed size={16} aria-hidden="true" /> Follow along
         </button>
       )}
+      {timing && timed && lyrics && <TimingBar lyrics={lyrics} track={track} onDone={() => setTiming(false)} />}
       <footer className="ph-lyrics__bottom">
         <PhoneSeek />
         <button
@@ -192,7 +217,126 @@ function LyricsFull({ track }: { track: Track }) {
           {playing ? <Pause size={26} fill="currentColor" aria-hidden="true" /> : <Play size={26} fill="currentColor" aria-hidden="true" />}
         </button>
       </footer>
+      {options && lyrics && (
+        <LyricsOptions
+          track={track}
+          lyrics={lyrics}
+          synced={!!timed}
+          extras={extras}
+          onTiming={() => setTiming(true)}
+          onClose={() => setOptions(false)}
+        />
+      )}
     </section>
+  );
+}
+
+/** A line's pronunciation and translation, under it. */
+function LineExtras({ pron, trans }: { pron?: string | null; trans?: string | null }) {
+  if (!pron && !trans) return null;
+  return (
+    <>
+      {pron && (
+        <span className="ph-lyric__extra" lang="en-Latn">
+          {pron}
+        </span>
+      )}
+      {trans && <span className="ph-lyric__extra ph-lyric__extra--trans">{trans}</span>}
+    </>
+  );
+}
+
+/**
+ * The lyrics' options, from the ⋯ at the top: Timing is off (timed lyrics),
+ * Wrong lyrics?, writing or editing your own, and Translate when a
+ * translation service is set.
+ */
+export function LyricsOptions({
+  track,
+  lyrics,
+  synced,
+  extras,
+  onTiming,
+  onClose,
+}: {
+  track: Track;
+  lyrics: Lyrics;
+  synced: boolean;
+  extras: Extras;
+  onTiming: () => void;
+  onClose: () => void;
+}) {
+  const own = useLyricsEditor((s) => s.ownIds.has(track.id));
+  const mine = lyrics.source === "user" || lyrics.source === "auto";
+  const items: { label: string; icon: typeof Clock; run: () => void; disabled?: boolean }[] = [];
+  if (synced) items.push({ label: TIMING_ITEM, icon: Clock, run: onTiming });
+  items.push({ label: "Wrong lyrics?", icon: AlertTriangle, run: () => openWrongLyrics(track) });
+  items.push({
+    label: mine ? "Edit lyrics" : own ? "Edit your lyrics" : "Write your own",
+    icon: PenLine,
+    run: () => {
+      phone.closeLyrics();
+      openLyricsEditor(track);
+    },
+  });
+  if (extras.canTranslate)
+    items.push({ label: extras.trans ? "Hide translation" : "Translate", icon: Languages, run: extras.toggleTranslation, disabled: extras.translating });
+  return (
+    <SheetFrame title={OPTIONS_LABEL} onClose={onClose}>
+      <ul className="ph-rows ph-actions-list" aria-label={OPTIONS_LABEL}>
+        {items.map((i) => (
+          <li key={i.label}>
+            <button
+              type="button"
+              className="ph-row ph-row--action"
+              disabled={i.disabled}
+              onClick={() => {
+                tap("selection");
+                onClose();
+                i.run();
+              }}
+            >
+              <i.icon size={22} aria-hidden="true" className="ph-row__icon" />
+              {i.label}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </SheetFrame>
+  );
+}
+
+/** Earlier, the offset (tap to reset), later and Done, over the seek bar. */
+export function TimingBar({ lyrics, track, onDone }: { lyrics: Lyrics; track: Track; onDone: () => void }) {
+  const fetched = lyrics.offsetMs ?? 0;
+  const held = useTimingHeld(lyrics, track.id);
+  // A press shows at once, before the lyrics come back with it.
+  const offset = useWrongLyrics((s) => s.offsets[track.id] ?? fetched);
+  useEffect(() => offsetArrived(track.id, fetched), [track.id, fetched]);
+  const nudge = (ms: number) => {
+    tap("selection");
+    void nudgeLyricsOffset(track.id, fetched, ms);
+  };
+  return (
+    <div className="ph-lyrics__timing" role="toolbar" aria-label="Lyrics timing">
+      <button type="button" className="ph-icon-btn" aria-label="Show lyrics 0.5 seconds earlier" disabled={held} onClick={() => nudge(-NUDGE_MS)}>
+        <Minus size={20} aria-hidden="true" />
+      </button>
+      {offset !== 0 ? (
+        <button type="button" className="ph-lyrics__offset tabular" aria-label={`Timing moved ${offsetText(offset)}. Reset`} disabled={held} onClick={() => void setLyricsOffset(track.id, 0)}>
+          {offsetText(offset)}
+        </button>
+      ) : (
+        <span className="ph-lyrics__offset tabular">0 s</span>
+      )}
+      <button type="button" className="ph-icon-btn" aria-label="Show lyrics 0.5 seconds later" disabled={held} onClick={() => nudge(NUDGE_MS)}>
+        <Plus size={20} aria-hidden="true" />
+      </button>
+      {held && <span className="ph-lyrics__timing-note">{TIMING_HELD}</span>}
+      <button type="button" className="ph-pill" onClick={onDone}>
+        Done
+      </button>
+    </div>
   );
 }
 
@@ -245,7 +389,7 @@ export function NoLyrics({ track }: { track: Track }) {
   );
 }
 
-function TimedLines({ lines, current, word, onSeek }: { lines: LyricLine[]; current: number; word: number; onSeek: (ms: number) => void }) {
+function TimedLines({ lines, current, word, onSeek, extras }: { lines: LyricLine[]; current: number; word: number; onSeek: (ms: number) => void; extras: Extras }) {
   // One seek for every row, so a row only draws again when its own state changes.
   const seekRef = useRef(onSeek);
   seekRef.current = onSeek;
@@ -253,14 +397,32 @@ function TimedLines({ lines, current, word, onSeek }: { lines: LyricLine[]; curr
   return (
     <div className="ph-lyrics__lines">
       {lines.map((l, i) => (
-        <TimedLine key={i} line={l} i={i} sung={i <= current} now={i === current} word={i === current ? word : -1} onSeek={seek} />
+        <TimedLine key={i} line={l} i={i} sung={i <= current} now={i === current} word={i === current ? word : -1} onSeek={seek} pron={extras.pron?.[i]} trans={extras.trans?.[i]} />
       ))}
     </div>
   );
 }
 
 /** One timed line; only the current one is given the word index. */
-const TimedLine = memo(function TimedLine({ line, i, sung, now, word, onSeek }: { line: LyricLine; i: number; sung: boolean; now: boolean; word: number; onSeek: (ms: number) => void }) {
+const TimedLine = memo(function TimedLine({
+  line,
+  i,
+  sung,
+  now,
+  word,
+  onSeek,
+  pron,
+  trans,
+}: {
+  line: LyricLine;
+  i: number;
+  sung: boolean;
+  now: boolean;
+  word: number;
+  onSeek: (ms: number) => void;
+  pron?: string | null;
+  trans?: string | null;
+}) {
   const gap = !line.text.trim();
   // The current line lights word by word when its words are timed.
   const words = now && !gap && line.words?.length ? line.words : null;
@@ -273,6 +435,7 @@ const TimedLine = memo(function TimedLine({ line, i, sung, now, word, onSeek }: 
       onClick={() => onSeek(line.startMs)}
     >
       {gap ? <span aria-label="Instrumental">♪</span> : words ? <LyricWords words={words} word={word} /> : line.text}
+      {!gap && <LineExtras pron={pron} trans={trans} />}
     </button>
   );
 });
