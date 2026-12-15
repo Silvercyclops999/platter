@@ -388,6 +388,59 @@ async fn by_day_nothing_starts_and_songs_in_the_queue_wait_for_the_night() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_devices_ask_is_written_down_by_day_the_playing_song_first_at_full_speed() {
+    let (f, _tmp) = fx();
+    f.other.0.lock().push("t3".into());
+    assert_eq!(f.l.want(vec!["t2".into()]).await, 0, "Lyrics for every song is off");
+    on(&f).await;
+    f.clock.store(NOON, Ordering::SeqCst);
+    // A song the Bridge doesn't know yet and a bad id are left out.
+    let asked = vec!["t2".into(), "t3".into(), "new99".into(), "../bad".into(), "t1".into()];
+    assert!(f.l.any_unknown(&asked).await);
+    assert_eq!(f.l.want(asked).await, 3);
+    until("the playing song", || has_lyrics(&f.db, "t2")).await;
+    assert_eq!(f.rec.threads.load(Ordering::SeqCst), 4, "someone is waiting on it: four threads, not the background two");
+    until("the next one", || has_lyrics(&f.db, "t1")).await;
+    until("the queue to empty", || idle(&f)).await;
+    assert!(!has_lyrics(&f.db, "t3"), "Plex has lyrics for it");
+    let t: crate::sync::transcripts::Transcript = f.store.get(&TRANSCRIPTS, "t2|small").unwrap().unwrap();
+    assert_eq!(t.part, "/p/t2", "in the shared transcripts, on their way to every device");
+    // The song Plex hasn't read wasn't marked as one that can't be read.
+    assert!(f.db.read(|c| kv_get(c, &format!("{}new99|/p/new99", lyrics::SKIP_PREFIX))).unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_song_someone_waits_on_doesnt_wait_for_a_busy_server() {
+    let (f, _tmp) = fx();
+    on(&f).await;
+    f.clock.store(NOON, Ordering::SeqCst);
+    f.load.set(90.0);
+    assert_eq!(f.l.want(vec!["t1".into(), "t2".into()]).await, 2);
+    until("the playing song, busy or not", || has_lyrics(&f.db, "t1")).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(!has_lyrics(&f.db, "t2"), "the ones ahead wait for the server to calm down");
+    f.load.set(5.0);
+    until("t2 once calm", || has_lyrics(&f.db, "t2")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_newer_ask_replaces_the_songs_an_older_one_left_waiting() {
+    let (f, _tmp) = fx();
+    on(&f).await;
+    f.clock.store(NOON, Ordering::SeqCst);
+    f.load.set(90.0);
+    assert_eq!(f.l.want(vec!["t1".into(), "t2".into()]).await, 2);
+    until("t1", || has_lyrics(&f.db, "t1")).await;
+    // The listener skipped somewhere else before t2 was reached.
+    until("t2 held while the server is busy", || status(&f).paused == Some(PauseReason::Busy)).await;
+    assert_eq!(f.l.want(vec!["t4".into()]).await, 1);
+    until("t4", || has_lyrics(&f.db, "t4")).await;
+    f.load.set(5.0);
+    until("the queue to empty", || idle(&f)).await;
+    assert!(!has_lyrics(&f.db, "t2"), "dropped: nobody is about to play it");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_model_download_is_said_and_tried_again_later() {
     let (f, _tmp) = fx_retry(Duration::from_millis(300));
     f.fetch.refuse.store(true, Ordering::SeqCst);

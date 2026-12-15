@@ -12,7 +12,8 @@ import { backend } from "../lib/backend";
 import { trackArtistLine } from "../lib/format";
 import type { Lyrics, LyricLine, LyricWord, Track } from "../lib/types";
 import { useArtColours } from "../lib/useTint";
-import { currentLineIndex, lyricsChanged, timedLines, useLyrics } from "../shell/lyrics";
+import { currentLineIndex, lyricsChanged, timedLines, useLyrics, useLyricsComing } from "../shell/lyrics";
+import { BRIDGE_WRITING_TEXT, WRITING_TEXT } from "../shell/TranscribeOffer";
 import { LyricWords, usePlayhead } from "../shell/lyricWords";
 import { openLyricsEditor } from "../stores/lyricsEditor";
 import { useTheme } from "../stores/theme";
@@ -201,6 +202,7 @@ function LyricsFull({ track }: { track: Track }) {
  */
 export function NoLyrics({ track }: { track: Track }) {
   const [looking, setLooking] = useState(false);
+  const coming = useLyricsComing(track.id);
   const lookAgain = async () => {
     setLooking(true);
     try {
@@ -212,6 +214,14 @@ export function NoLyrics({ track }: { track: Track }) {
       setLooking(false);
     }
   };
+  if (coming) {
+    return (
+      <div className="ph-lyrics__empty" role="status">
+        <p className="ph-lyrics__empty-title">{WRITING_TEXT}</p>
+        <p className="ph-lyrics__empty-text">{BRIDGE_WRITING_TEXT}</p>
+      </div>
+    );
+  }
   return (
     <div className="ph-lyrics__empty" role="status">
       <p className="ph-lyrics__empty-title">No lyrics for this song</p>

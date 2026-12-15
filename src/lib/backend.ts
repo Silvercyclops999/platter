@@ -547,6 +547,8 @@ export interface Backend {
   lyricsChoose(trackId: string, pick: string | null): Promise<void>;
   /** Forget the song's remembered misses (and the server's reused answer) so the next lookup asks again. */
   lyricsLookAgain(trackId: string): Promise<void>;
+  /** The Bridge was asked lately to write this song's lyrics down, and they may still be coming. */
+  lyricsAsked(trackId: string): Promise<boolean>;
   /** The song's lyrics timing offset in ms (positive: later). */
   lyricsOffset(trackId: string, offsetMs: number): Promise<void>;
   /** How many songs have a lyrics choice or offset. */
@@ -1576,6 +1578,7 @@ export function createTauriBackend(): Backend {
     lyricsCheckStatus: (trackId) => call("lyrics_check_status", { trackId }),
     lyricsChoose: (trackId, pick) => call("lyrics_choose", { trackId, pick }),
     lyricsLookAgain: (trackId) => call("lyrics_look_again", { trackId }),
+    lyricsAsked: (trackId) => call("lyrics_asked", { trackId }),
     lyricsOffset: (trackId, offsetMs) => call("lyrics_offset", { trackId, offsetMs }),
     lyricsChoicesCount: () => call("lyrics_choices_count"),
     lyricsChoicesClear: () => call("lyrics_choices_clear"),

@@ -43,6 +43,10 @@ pub const JOIN_WAIT: Duration = Duration::from_secs(60);
 /// Told which songs got lyrics from a Bridge: (song, words found).
 pub type OnLyrics = Arc<dyn Fn(Vec<(String, bool)>) + Send + Sync>;
 
+/// A song asked of a Bridge isn't asked again for this long.
+pub const ASK_AGAIN_S: i64 = 30 * 60;
+/// "Writing down the words" shows this long after an ask.
+pub const WRITING_S: i64 = 10 * 60;
 /// A changed have list goes to a Bridge at most this often.
 pub const HAVE_EVERY_S: i64 = 3600;
 /// Most song ids in one have list (as many as a Bridge keeps).
@@ -174,6 +178,8 @@ pub struct Desktop {
     on_lyrics: RwLock<Option<OnLyrics>>,
     /// The have list last sent, per link (this run only): its digest and when.
     sent_have: Mutex<HashMap<String, (u64, i64)>>,
+    /// Songs whose lyrics a Bridge was asked to write down (this run only): when.
+    asked_lyrics: Mutex<HashMap<String, i64>>,
     /// Look at the account's devices again (a code-paired Bridge said who it is).
     relook: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -201,6 +207,7 @@ impl Desktop {
             radar: RwLock::default(),
             on_lyrics: RwLock::default(),
             sent_have: Mutex::default(),
+            asked_lyrics: Mutex::default(),
             relook: RwLock::default(),
         });
         // Lidarr's last route: through a Bridge that's answering.
@@ -391,6 +398,82 @@ impl Desktop {
                 && !busy_long
                 && s.status.and_then(|st| st.lyrics).is_some_and(|ly| ly.state.takes_over())
         })
+    }
+
+    /// Bridges answering whose Lyrics for every song is working.
+    fn lyrics_links(&self) -> Vec<Link> {
+        let now = self.now_s();
+        self.wire
+            .links
+            .links()
+            .into_iter()
+            .filter(|l| {
+                let s = self.seen(&l.id);
+                s.last_seen.is_some_and(|t| now - t < ONLINE_S) && s.status.and_then(|st| st.lyrics).is_some_and(|ly| ly.state.takes_over())
+            })
+            .collect()
+    }
+
+    /// Playback moved on, on a device that can't write lyrics down itself:
+    /// ask the Bridge to write down the playing song and the next ones that
+    /// have no lyrics here, so the words are there by the time each plays.
+    /// Sent when the playing or the next song wasn't asked lately, so one
+    /// ask covers several songs. Gives the songs asked (empty: none went).
+    pub async fn want_lyrics(&self, playing: String, next: Vec<String>) -> Vec<String> {
+        let ids = super::lyrics::want_ids(std::iter::once(playing).chain(next).collect());
+        if ids.is_empty() || !crate::settings::load(&self.d.db).bridge_lyrics {
+            return Vec::new();
+        }
+        let links = self.lyrics_links();
+        if links.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<String> = self
+            .d
+            .db
+            .read_async(move |c| {
+                let mut out = Vec::new();
+                for id in ids {
+                    if !crate::lyrics::transcribe::store::done(c, &id)? {
+                        out.push(id);
+                    }
+                }
+                Ok(out)
+            })
+            .await
+            .unwrap_or_default();
+        let now = self.now_s();
+        let due = {
+            let asked = self.asked_lyrics.lock();
+            ids.iter().take(2).any(|id| asked.get(id).is_none_or(|at| now - at >= ASK_AGAIN_S))
+        };
+        if !due {
+            return Vec::new();
+        }
+        let msg = Msg::LyricsWant { ids: ids.clone() };
+        let mut sent = false;
+        for l in &links {
+            sent |= self.wire.send(l, &msg).await.is_ok();
+        }
+        if !sent {
+            return Vec::new();
+        }
+        {
+            let mut asked = self.asked_lyrics.lock();
+            asked.retain(|_, at| now - *at < ASK_AGAIN_S);
+            for id in &ids {
+                asked.insert(id.clone(), now);
+            }
+        }
+        tracing::info!(songs = ids.len(), "asked the Bridge to write down lyrics");
+        ids
+    }
+
+    /// A Bridge was asked to write this song down lately and its words
+    /// may still be coming ("Writing down the words").
+    pub fn lyrics_asked(&self, track_id: &str) -> bool {
+        let now = self.now_s();
+        self.asked_lyrics.lock().get(track_id).is_some_and(|at| now - at < WRITING_S)
     }
 
     /// Send a Bridge the songs this computer has lyrics for, when the list
@@ -818,7 +901,7 @@ impl Desktop {
                 self.wire.links.unpaired(&link.id);
                 let _ = self.forget(&link.id);
             }
-            Msg::Config(_) | Msg::Get { .. } | Msg::Write { .. } | Msg::WavesPlan(_) | Msg::RadarPlan(_) | Msg::LyricsHave { .. } => {}
+            Msg::Config(_) | Msg::Get { .. } | Msg::Write { .. } | Msg::WavesPlan(_) | Msg::RadarPlan(_) | Msg::LyricsHave { .. } | Msg::LyricsWant { .. } => {}
             // Device link messages and kinds from a newer build.
             Msg::SyncHello(_) | Msg::SyncDiff { .. } | Msg::SyncWant { .. } | Msg::SyncEntries { .. } | Msg::SyncCopyWant { .. } | Msg::SyncCopy { .. } | Msg::SyncBye | Msg::Unknown => {}
         }

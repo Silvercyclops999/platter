@@ -1820,6 +1820,17 @@ export class MockBackend implements Backend {
     });
   }
 
+  /** Songs a Bridge was asked to write down (the core's ask, faked). */
+  lyricsAskedIds = new Set<string>();
+  lyricsAsked(trackId: string) {
+    return this.delay(() => this.lyricsAskedIds.has(trackId));
+  }
+  /** As if the core had just asked the Bridge for these songs. */
+  askBridgeForLyrics(ids: string[]) {
+    for (const id of ids) this.lyricsAskedIds.add(id);
+    this.emit("lyrics://asked", ids);
+  }
+
   /** Lyrics written in the editor, by track id (the core keeps them in SQLite). */
   own = new Map<string, OwnLyrics>();
   /** Files "saved" by Export .lrc (null result: the save dialog was cancelled). */

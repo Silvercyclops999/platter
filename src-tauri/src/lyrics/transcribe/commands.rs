@@ -211,3 +211,37 @@ pub fn follow_playback(t: Transcriber, player: PlayerHandle, mut events: tokio::
         }
     });
 }
+
+/// On a device that can't write lyrics down itself (the phone, or a
+/// computer with transcription off), each song that starts and the next
+/// ones in the queue go to an answering Bridge to write down now
+/// (`Desktop::want_lyrics`). `asked` hears the songs asked.
+pub fn ask_home_for_playback(
+    t: Transcriber,
+    bridge: std::sync::Arc<crate::homeside::desktop::Desktop>,
+    player: PlayerHandle,
+    mut events: tokio::sync::broadcast::Receiver<crate::audio::TrackingEvent>,
+    asked: std::sync::Arc<dyn Fn(Vec<String>) + Send + Sync>,
+) {
+    use tokio::sync::broadcast::error::RecvError;
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let playing = match events.recv().await {
+                Ok(crate::audio::TrackingEvent::TrackStarted { track, .. }) => track.id,
+                Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return,
+            };
+            if t.writes_here() {
+                continue;
+            }
+            let next = match player.state().await {
+                Ok(s) => s.queue.user_queue.iter().chain(&s.queue.next_up).map(|i| i.track.id.clone()).take(super::ASKED_AHEAD).collect(),
+                Err(_) => Vec::new(),
+            };
+            let ids = bridge.want_lyrics(playing, next).await;
+            if !ids.is_empty() {
+                asked(ids);
+            }
+        }
+    });
+}

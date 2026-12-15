@@ -11,6 +11,13 @@ use crate::lidarr::Lidarr;
 use crate::sync::devices::commands::DeviceService;
 use crate::sync::devices::home::ComputerSide;
 
+/// A Bridge was asked lately to write this song's lyrics down, and they
+/// may still be coming.
+#[tauri::command]
+pub async fn lyrics_asked(bridge: State<'_, Arc<Desktop>>, track_id: String) -> AppResult<bool> {
+    Ok(bridge.lyrics_asked(&track_id))
+}
+
 /// Paired Bridges, a code waiting to be used, and queued Lidarr changes.
 #[tauri::command]
 pub async fn bridge_overview(bridge: State<'_, Arc<Desktop>>) -> AppResult<BridgeOverview> {

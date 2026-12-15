@@ -225,6 +225,35 @@ pub fn next_songs(c: &Connection, have: &HashSet<String>, now: i64, n: usize) ->
     Ok(out)
 }
 
+/// Most songs in one device's ask: the playing one and the next five.
+pub const WANT_MAX: usize = 1 + crate::lyrics::transcribe::ASKED_AHEAD;
+
+/// An ask's ids: valid track ids, each once, in order, at most [`WANT_MAX`].
+pub fn want_ids(ids: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        if crate::lyrics::user::valid_track_id(&id) && !out.contains(&id) {
+            out.push(id);
+            if out.len() == WANT_MAX {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The ones of these songs in the library here, in the same order.
+pub fn known_tracks(c: &Connection, ids: &[String]) -> AppResult<Vec<String>> {
+    let mut st = c.prepare("SELECT 1 FROM tracks WHERE id = ?1")?;
+    let mut out = Vec::new();
+    for id in ids {
+        if st.exists(params![id])? {
+            out.push(id.clone());
+        }
+    }
+    Ok(out)
+}
+
 /// (songs done here, songs left about).
 pub fn counts(c: &Connection, have: &HashSet<String>, now: i64) -> AppResult<(usize, usize)> {
     let done: i64 = c.query_row(
@@ -533,6 +562,41 @@ impl BridgeLyrics {
                 0
             }
         }
+    }
+
+    /// A device that can't write lyrics down itself asked for these: the
+    /// playing song, then the next ones in its queue. Songs this Bridge
+    /// doesn't know (not in its copy of the library) are left out, so a
+    /// song Plex hasn't read yet isn't marked as unreadable. The rest go
+    /// in whatever the hour (`Transcriber::follow_asked`); songs with
+    /// lyrics in Plex or LRCLIB, or written here already, are skipped
+    /// there. A later ask replaces this one. Returns how many were asked.
+    pub async fn want(&self, ids: Vec<String>) -> usize {
+        let ids = want_ids(ids);
+        if ids.is_empty() || !self.opts().on || !self.music() {
+            return 0;
+        }
+        let known = {
+            let ids = ids.clone();
+            self.db.read_async(move |c| known_tracks(c, &ids)).await.unwrap_or_default()
+        };
+        if known.is_empty() {
+            return 0;
+        }
+        tracing::info!("Lyrics: asked for {} songs.", known.len());
+        let mut it = known.into_iter();
+        let playing = it.next();
+        let n = 1 + it.len();
+        self.rec.stale.store(true, Ordering::SeqCst);
+        self.t.follow_asked(playing, it.collect()).await;
+        n
+    }
+
+    /// Some of these songs aren't in this Bridge's copy of the library yet.
+    pub async fn any_unknown(&self, ids: &[String]) -> bool {
+        let ids = want_ids(ids.to_vec());
+        let n = ids.len();
+        self.db.read_async(move |c| known_tracks(c, &ids)).await.is_ok_and(|k| k.len() < n)
     }
 
     /// The done and left counts, read off the async threads when they're

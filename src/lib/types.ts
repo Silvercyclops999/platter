@@ -4831,6 +4831,8 @@ export interface EventMap {
   "lyrics://check-status": LyricsCheckStatus;
   /** Lyrics choices arrived from another device. */
   "lyrics://choices": null;
+  /** The Bridge was asked to write these songs' lyrics down (this device can't). */
+  "lyrics://asked": string[];
   /** Download progress, the queue's state and storage. */
   "downloads://status": DownloadStatus;
   /** The set of downloaded songs changed; ask downloadedTracks again. */

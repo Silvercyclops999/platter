@@ -896,6 +896,63 @@ fn three_songs(db: &DbHandle) {
     .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_cant_write_lyrics_asks_the_bridge_ahead_and_not_too_often() {
+    use super::wire::LyricsState;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let ntfy = FakeNtfy::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let d = side(tmp.path(), "phone");
+    three_songs(&d.db);
+    // The user wrote their own lyrics for t3 on this phone.
+    d.db.write(|c| crate::lyrics::user::put(c, "t3", "my own words", true, 5)).unwrap();
+    let clock = Arc::new(AtomicU64::new(NOW));
+    let phone = desktop_at(&d, clock.clone());
+    let ask = || phone.want_lyrics("t1".into(), vec!["t2".into(), "t3".into(), "../bad".into()]);
+    assert!(ask().await.is_empty(), "no Bridge");
+    let (mut link, _) = pair_links();
+    link.relay = ntfy.url.clone();
+    phone.wire.links.add(&link, "Shed Bridge", "0.2.44", (NOW / 1000) as i64).unwrap();
+    for s in [LyricsState::Off, LyricsState::NoMusic, LyricsState::Unavailable, LyricsState::Problem] {
+        phone.handle(&link, lyrics_status(Some(s))).await;
+        assert!(ask().await.is_empty(), "{s:?}: the Bridge can't write them down");
+    }
+    phone.handle(&link, lyrics_status(None)).await;
+    assert!(ask().await.is_empty(), "an older Bridge");
+    // Waiting for its night hours is fine: an ask doesn't wait for them.
+    phone.handle(&link, lyrics_status(Some(LyricsState::Waiting))).await;
+    let before = ntfy.published().len();
+    assert_eq!(ask().await, ["t1", "t2"], "the song with lyrics here and the bad id are left out");
+    assert!(ntfy.published().len() > before, "the ask went to the relay");
+    assert!(phone.lyrics_asked("t1") && phone.lyrics_asked("t2") && !phone.lyrics_asked("t3"));
+    // Asked lately: playing the next song doesn't ask again.
+    let sent = ntfy.published().len();
+    assert!(ask().await.is_empty());
+    assert!(phone.want_lyrics("t2".into(), vec![]).await.is_empty());
+    assert_eq!(ntfy.published().len(), sent);
+    // "Writing down the words" stops after ten minutes; half an hour on, it's asked again.
+    clock.fetch_add(11 * 60 * 1000, Ordering::SeqCst);
+    assert!(!phone.lyrics_asked("t1"));
+    clock.fetch_add(20 * 60 * 1000, Ordering::SeqCst);
+    phone.handle(&link, lyrics_status(Some(LyricsState::Working))).await;
+    assert_eq!(ask().await, ["t1", "t2"]);
+    // Not heard from in hours: nothing goes.
+    clock.fetch_add(3 * 3600 * 1000, Ordering::SeqCst);
+    assert!(ask().await.is_empty(), "offline");
+    phone.handle(&link, lyrics_status(Some(LyricsState::Working))).await;
+    // Lyrics for every song switched off on the computer.
+    let mut s = crate::settings::load(&d.db);
+    s.bridge_lyrics = false;
+    crate::settings::save(&d.db, &s).unwrap();
+    assert!(ask().await.is_empty(), "switched off");
+}
+
+#[test]
+fn an_ask_keeps_valid_ids_once_each_in_order_and_at_most_six() {
+    let ids: Vec<String> = ["x1", "x2", "x1", "../x", "", "x3", "x4", "x5", "x6", "x7"].map(String::from).to_vec();
+    assert_eq!(super::lyrics::want_ids(ids), ["x1", "x2", "x3", "x4", "x5", "x6"]);
+}
+
 #[tokio::test]
 async fn lyrics_the_bridge_made_reach_a_computer_and_the_users_own_still_win() {
     use crate::sync::store::TRANSCRIPTS;

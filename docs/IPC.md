@@ -1544,6 +1544,7 @@ the call: when the artist or lyrics request fails, that part is just left out.
 | `lyrics_check_status` | `{ trackId }` | `CheckStatus` or null (see Checking lyrics against the song) |
 | `lyrics_choose` | `{ trackId, pick }` | – |
 | `lyrics_look_again` | `{ trackId }` | – |
+| `lyrics_asked` | `{ trackId }` | `bool` |
 | `lyrics_offset` | `{ trackId, offsetMs }` | – |
 | `lyrics_choices_count` | – | `number` |
 | `lyrics_choices_clear` | – | `number` |
@@ -1574,6 +1575,21 @@ found. Only a malformed id is an error (`invalid`).
 `lyrics_look_again { trackId }` forgets the song's remembered misses and the
 server's reused answer, so the next `lyrics_get` asks again ("Look again" in
 Wrong lyrics?).
+
+A device that can't write lyrics down itself (a phone, or a computer with
+transcription off) asks a paired Bridge to do it as songs play. On each song
+that starts it sends the Bridge the playing song and the next five in the
+queue (`lyricsWant`, ids only, sealed like every Bridge message), leaving out
+songs that have lyrics on the device, and only when the playing or the next
+song wasn't asked in the last half hour. Only a Bridge that answers and has
+Lyrics for every song on is asked. The Bridge leaves out songs it doesn't
+know yet (it reads the library again first, at most every two minutes) and
+songs with lyrics in Plex or LRCLIB, does the playing song straight away with
+all of its threads, whatever the hour, and the rest as the server allows. A
+newer ask drops songs an older one left waiting. The words come back as the
+Bridge's other transcriptions do. `lyrics://asked` (the song ids) says an ask
+went; `lyrics_asked { trackId }` is true for ten minutes after a song was
+asked, which shows "Writing down the words" instead of "No lyrics".
 
 Live versions: a track is live when its album's format or a subformat is
 `live`, its ARCHIVE_VERSION is `live`, or the track or album title says so

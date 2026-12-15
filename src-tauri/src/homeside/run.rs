@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, watch};
@@ -65,6 +65,9 @@ const RADAR_START: Duration = Duration::from_secs(5 * 60);
 const RADAR_EVERY: Duration = Duration::from_secs(30 * 60);
 /// Wait after a shared change before sending it (changes come in bursts).
 const SETTLE: Duration = Duration::from_secs(3);
+/// A device's lyrics ask naming a song the Bridge doesn't know reads the
+/// library again at most this often.
+const ASKED_READ_EVERY: Duration = Duration::from_secs(120);
 /// A link quiet this long gets no shared state or lyrics until it's heard
 /// from again.
 const QUIET_S: i64 = 2 * 86_400;
@@ -330,6 +333,8 @@ pub struct Bridge {
     lidarr_on: AtomicBool,
     /// The lyrics line last sent, so a change goes out.
     lyrics_sent: Mutex<Option<super::wire::LyricsLine>>,
+    /// When a device's lyrics ask last made the library be read again.
+    asked_read: Mutex<Option<Instant>>,
     /// Look at the account's devices now (just signed in).
     account_now: tokio::sync::Notify,
     /// The daily look for followed artists (None: not set up, as in most tests).
@@ -387,6 +392,7 @@ impl Bridge {
             lyrics: Default::default(),
             lidarr_on: AtomicBool::new(lidarr_on),
             lyrics_sent: Mutex::default(),
+            asked_read: Mutex::default(),
             account_now: tokio::sync::Notify::new(),
             radar: Default::default(),
             radar_sent: Mutex::default(),
@@ -806,6 +812,19 @@ impl Bridge {
             Msg::LyricsHave { ids } => {
                 if let Some(l) = self.lyrics() {
                     l.set_have(&link.id, ids).await;
+                }
+            }
+            Msg::LyricsWant { ids } => {
+                if let Some(l) = self.lyrics() {
+                    // A song added since the library was last read (just
+                    // fetched): read it again first, at most every few minutes.
+                    if l.any_unknown(&ids).await && self.asked_read.lock().is_none_or(|t| t.elapsed() >= ASKED_READ_EVERY) {
+                        *self.asked_read.lock() = Some(Instant::now());
+                        self.sync_library().await;
+                    }
+                    tokio::spawn(async move {
+                        l.want(ids).await;
+                    });
                 }
             }
             Msg::WavesPlan(plan) => {

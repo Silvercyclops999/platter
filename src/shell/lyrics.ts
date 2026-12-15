@@ -208,6 +208,55 @@ useApp.subscribe((s, p) => {
   if (isOffline(p.health) && !isOffline(s.health)) retryUnavailable();
 });
 
+// ---------------------------------------------------------------- asked of the Bridge
+
+/** How long "Writing down the words" shows after an ask (the core's WRITING_S). */
+export const WRITING_MS = 10 * 60_000;
+
+/** Songs the Bridge was asked to write down (this device can't): when, this session. */
+export const useLyricsAsked = create<{ at: Record<string, number> }>(() => ({ at: {} }));
+
+/** The core asked the Bridge for these songs. */
+export function noteLyricsAsked(ids: string[], now = Date.now()) {
+  useLyricsAsked.setState((s) => {
+    const at = { ...s.at };
+    for (const id of ids) at[id] = now;
+    return { at };
+  });
+}
+
+/**
+ * The Bridge is writing this song's lyrics down: asked within the last ten
+ * minutes. Asks the core once for a song it hasn't heard about (an ask sent
+ * before this view opened), and turns false when the ten minutes are up.
+ */
+export function useLyricsComing(trackId: string | null | undefined): boolean {
+  const at = useLyricsAsked((s) => (trackId ? s.at[trackId] : undefined));
+  const known = at !== undefined;
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!trackId || known) return;
+    let alive = true;
+    backend.lyricsAsked(trackId).then(
+      (yes) => {
+        if (alive && yes) noteLyricsAsked([trackId]);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [trackId, known]);
+  useEffect(() => {
+    if (at === undefined) return;
+    const left = at + WRITING_MS - Date.now();
+    if (left <= 0) return;
+    const t = setTimeout(() => setTick((n) => n + 1), left + 20);
+    return () => clearTimeout(t);
+  }, [at]);
+  return at !== undefined && Date.now() - at < WRITING_MS;
+}
+
 let trustStarted = false;
 
 /** Follow the core's lyrics events (once, at startup). */
@@ -217,6 +266,7 @@ export async function startLyricsTrust(): Promise<void> {
   await backend.listen("lyrics://checked", ({ trackId }) => lyricsChanged(trackId));
   await backend.listen("lyrics://check-status", (s) => setCheckStatus(s));
   await backend.listen("lyrics://choices", () => lyricsChanged());
+  await backend.listen("lyrics://asked", (ids) => noteLyricsAsked(ids));
 }
 
 // Checking against the song, fixing its timing and released lyrics for other

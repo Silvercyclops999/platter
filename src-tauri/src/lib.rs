@@ -1483,6 +1483,20 @@ pub fn run() {
                 *live.transcriber.lock() = Some(transcriber.clone());
                 // Songs without lyrics are written down as they play.
                 lyrics::transcribe::commands::follow_playback(transcriber.clone(), player.clone(), player.subscribe_tracking());
+                // Where they can't be written down here, the Bridge is asked to.
+                {
+                    let app2 = app.handle().clone();
+                    lyrics::transcribe::commands::ask_home_for_playback(
+                        transcriber.clone(),
+                        app.state::<Arc<homeside::desktop::Desktop>>().inner().clone(),
+                        player.clone(),
+                        player.subscribe_tracking(),
+                        Arc::new(move |ids| {
+                            use tauri::Emitter;
+                            let _ = app2.emit("lyrics://asked", ids);
+                        }),
+                    );
+                }
                 tauri::async_runtime::spawn({
                     let t = transcriber.clone();
                     async move { t.spawn() }
@@ -1793,6 +1807,7 @@ pub fn run() {
             lyrics::commands::lyrics_check_status,
             lyrics::commands::lyrics_choose,
             lyrics::commands::lyrics_look_again,
+            homeside::commands::lyrics_asked,
             lyrics::commands::lyrics_offset,
             lyrics::commands::lyrics_choices_count,
             lyrics::commands::lyrics_choices_clear,

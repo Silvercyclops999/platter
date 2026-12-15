@@ -280,6 +280,8 @@ pub enum Official {
 
 /// Songs after the playing one written down ahead of time.
 pub const FOLLOW_AHEAD: usize = 2;
+/// Songs after the playing one a device's ask covers ([`Transcriber::follow_asked`]).
+pub const ASKED_AHEAD: usize = 5;
 /// A transcribed song is looked at again for official synced lyrics this often.
 pub const OFFICIAL_RECHECK_S: i64 = 7 * 24 * 3600;
 /// Songs looked at per round of upkeep.
@@ -1165,12 +1167,31 @@ impl Transcriber {
     /// finishes). Quiet: does nothing when transcription is off or can't
     /// run here. The model downloads the first time it's needed.
     pub async fn follow(&self, playing: Option<String>, next: Vec<String>) {
+        self.follow_as(playing, next, FOLLOW_AHEAD, false).await
+    }
+
+    /// A device that can't write lyrics down itself asked for these (on a
+    /// Bridge): like following playback, with more songs ahead, and the
+    /// playing one done as a song someone is waiting on (all its threads,
+    /// in front of the night batch, no wait for a busy server).
+    pub async fn follow_asked(&self, playing: Option<String>, next: Vec<String>) {
+        self.follow_as(playing, next, ASKED_AHEAD, true).await
+    }
+
+    /// Whether songs are written down on this device as they play
+    /// (transcription on, and it can run here).
+    pub fn writes_here(&self) -> bool {
+        let rec = &self.inner.deps.recognizer;
+        self.inner.st.lock().enabled && rec.unavailable().is_none() && !rec.crashed_too_often()
+    }
+
+    async fn follow_as(&self, playing: Option<String>, next: Vec<String>, ahead: usize, rush: bool) {
         let rec = &self.inner.deps.recognizer;
         if !self.inner.st.lock().enabled || rec.unavailable().is_some() || rec.crashed_too_often() {
             return;
         }
         let mut wanted: Vec<String> = Vec::new();
-        for id in playing.iter().chain(next.iter().take(FOLLOW_AHEAD)) {
+        for id in playing.iter().chain(next.iter().take(ahead)) {
             if !wanted.contains(id) {
                 wanted.push(id.clone());
             }
@@ -1209,7 +1230,16 @@ impl Transcriber {
                     st.batch.total = st.batch.total.saturating_sub(1);
                 }
             }
-            let _ = self.enqueue_as(vec![id], false, true, true, false, true);
+            let _ = self.enqueue_as(vec![id.clone()], false, true, true, false, true);
+            if rush {
+                // Someone is waiting on it: it goes like a song asked for now.
+                let mut st = self.inner.st.lock();
+                if let Some(j) = st.queue.iter_mut().find(|j| j.follow && j.track_id == id) {
+                    j.now = true;
+                }
+                drop(st);
+                self.inner.wake.notify_one();
+            }
         }
         if !next.is_empty() {
             let _ = self.enqueue_as(next, false, true, false, false, true);
@@ -1624,6 +1654,9 @@ impl Transcriber {
         watch.abort();
         match out {
             Outcome::Cancelled if again.load(Ordering::Relaxed) && !cancel.is_set() => Outcome::Again,
+            // Cancelled while it was giving way (skipped past before the
+            // watch saw it): it doesn't go back in the queue.
+            Outcome::Again if cancel.is_set() => Outcome::Cancelled,
             o => o,
         }
     }

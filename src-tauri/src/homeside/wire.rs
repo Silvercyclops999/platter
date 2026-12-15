@@ -297,6 +297,10 @@ pub enum Msg {
     /// From a computer: the songs it has lyrics for already (its own or
     /// transcribed), so the Bridge doesn't transcribe them. Ids only.
     LyricsHave { ids: Vec<String> },
+    /// From a device that can't write lyrics down itself: the playing song
+    /// and the next ones in its queue, to write down now if they have no
+    /// lyrics anywhere (`super::lyrics::BridgeLyrics::want`). Ids only.
+    LyricsWant { ids: Vec<String> },
     /// Between two of the user's own devices: who this is, its clock, and
     /// a digest of each namespace it keeps in step. `answer`: the reply to
     /// the other end's hello (it isn't answered again).
@@ -393,6 +397,7 @@ impl Msg {
             Msg::RadarPlan(_) => "radarPlan",
             Msg::RadarMade { .. } => "radarMade",
             Msg::LyricsHave { .. } => "lyricsHave",
+            Msg::LyricsWant { .. } => "lyricsWant",
             Msg::SyncHello(_) => "syncHello",
             Msg::SyncDiff { .. } => "syncDiff",
             Msg::SyncWant { .. } => "syncWant",
