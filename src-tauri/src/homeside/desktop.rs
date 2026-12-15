@@ -463,21 +463,29 @@ impl Desktop {
         WantedLyrics::default()
     }
 
-    /// A computer was asked a while ago and these songs still have no
-    /// words here (it went off, or its words haven't come): the Bridge is
-    /// asked for them, whatever was asked lately. Gives the songs asked.
-    pub async fn lyrics_still_wanted(&self, ids: Vec<String>) -> Vec<String> {
+    /// A computer was asked for `ids` (the playing song first) a while ago.
+    /// When the playing song's words came, it's working and nothing more is
+    /// sent. When they didn't, it went off or can't: the Bridge is asked for
+    /// the songs still without words (the playing one only while
+    /// `still_playing`), whatever was asked lately. Gives the songs asked.
+    pub async fn computer_fell_through(&self, ids: Vec<String>, still_playing: bool) -> Vec<String> {
         let ids = super::lyrics::want_ids(ids);
-        if ids.is_empty() || !crate::settings::load(&self.d.db).bridge_lyrics || self.lyrics_links().is_empty() {
+        let Some(first) = ids.first().cloned() else { return Vec::new() };
+        if !crate::settings::load(&self.d.db).bridge_lyrics || self.lyrics_links().is_empty() {
             return Vec::new();
         }
-        let ids = self.without_lyrics(ids).await;
-        if ids.is_empty() || !self.send_want(&ids).await {
+        let left = self.without_lyrics(ids).await;
+        if left.first() != Some(&first) {
+            // The playing song has its words: the computer is on it.
             return Vec::new();
         }
-        self.note_asked(&ids);
-        tracing::info!(songs = ids.len(), "asked the Bridge to write down lyrics a computer didn't");
-        ids
+        let left: Vec<String> = left.into_iter().filter(|id| still_playing || *id != first).collect();
+        if left.is_empty() || !self.send_want(&left).await {
+            return Vec::new();
+        }
+        self.note_asked(&left);
+        tracing::info!(songs = left.len(), "asked the Bridge to write down lyrics a computer didn't");
+        left
     }
 
     /// The songs with no lyrics on this device, in order.

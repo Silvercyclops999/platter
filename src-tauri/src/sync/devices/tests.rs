@@ -766,6 +766,11 @@ async fn a_computer_that_hears_the_voice_writes_down_what_the_phone_asks_and_its
     pc.peer.set_lyrics(Some(serve.clone()));
     let (lpc, lphone) = pair(&pc, &phone, &ntfy.url);
     let ask = |ids: &[&str]| Msg::LyricsWant { ids: ids.iter().map(|s| s.to_string()).collect() };
+    // Before its hello is checked, an ask from the link is ignored.
+    serve.on.store(true, Ordering::SeqCst);
+    pc.peer.handle(&lpc, ask(&["x1"])).await;
+    assert!(serve.got.lock().is_empty(), "not checked yet");
+    serve.on.store(false, Ordering::SeqCst);
     // Off (no graphics card): its hello doesn't offer it, and an ask does nothing.
     round(&pc, &lpc, &phone, &lphone).await;
     assert!(!phone.peer.seen(&lphone.id).unwrap().lyrics);

@@ -82,13 +82,12 @@ pub const SAME_LENGTH_MS: i64 = 1500;
 pub fn carry_lyrics(c: &Connection) -> AppResult<usize> {
     let pairs: Vec<(String, String, bool)> = {
         let mut st = c.prepare(
-            "SELECT g.track_id, min(t.id), abs(COALESCE(g.duration_ms, -1000000) - max(t.duration_ms)) <= ?1
+            "SELECT g.track_id, min(t.id), COALESCE(abs(g.duration_ms - max(t.duration_ms)) <= ?1, 0)
                FROM tracks_gone g
                JOIN tracks t ON lower(t.title) = lower(g.title)
                             AND lower(t.album_title) = lower(g.album_title)
                             AND lower(COALESCE(NULLIF(t.track_artist, ''), t.artist_title)) = lower(g.artist_title)
-              WHERE t.id <> g.track_id
-                AND NOT EXISTS (SELECT 1 FROM tracks x WHERE x.id = g.track_id)
+              WHERE NOT EXISTS (SELECT 1 FROM tracks x WHERE x.id = g.track_id)
               GROUP BY g.track_id
              HAVING count(*) = 1",
         )?;

@@ -1596,8 +1596,9 @@ device sync hello (`lyrics`), and while it's on it is asked before the Bridge:
 the same `lyricsWant` goes over the device link (the local network, else the
 relay). It does the playing song at once and the next ones after it. While a
 device asked in the last ten minutes, transcriptions go to it through the
-relay a minute apart instead of half an hour. Songs it hasn't written down 45
-seconds later go to the Bridge as well.
+relay a minute apart instead of half an hour. If the playing song still has
+no words a minute later, the computer went off or can't, and the Bridge is
+asked for the songs still without words.
 
 Live versions: a track is live when its album's format or a subformat is
 `live`, its ARCHIVE_VERSION is `live`, or the track or album title says so

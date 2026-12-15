@@ -986,11 +986,17 @@ async fn a_computer_that_hears_the_voice_is_asked_before_the_bridge_and_the_brid
     link.relay = ntfy.url.clone();
     phone.wire.links.add(&link, "Shed Bridge", "0.2.44", (NOW / 1000) as i64).unwrap();
     phone.handle(&link, lyrics_status(Some(LyricsState::Working))).await;
-    // The computer's words for t1 came; t2's didn't: the Bridge gets t2 only.
+    // A minute on, the playing song's words haven't come: the computer went
+    // off, and the Bridge is asked for what's left (not a song skipped past).
+    let before = ntfy.published().len();
+    assert_eq!(phone.computer_fell_through(vec!["t1".into(), "t2".into()], false).await, ["t2"]);
+    assert!(ntfy.published().len() > before, "the ask went to the Bridge");
+    assert_eq!(phone.computer_fell_through(vec!["t1".into(), "t2".into()], true).await, ["t1", "t2"]);
+    // The playing song's words came: the computer is on it, nothing more goes.
     d.db.write(|c| crate::lyrics::user::put(c, "t1", "words from the computer", true, 5)).unwrap();
     let before = ntfy.published().len();
-    assert_eq!(phone.lyrics_still_wanted(vec!["t1".into(), "t2".into()]).await, ["t2"]);
-    assert!(ntfy.published().len() > before, "the ask went to the Bridge");
+    assert!(phone.computer_fell_through(vec!["t1".into(), "t2".into()], true).await.is_empty());
+    assert_eq!(ntfy.published().len(), before);
 
     // Half an hour on, the computer is off (doesn't take it): the Bridge does.
     clock.fetch_add(31 * 60 * 1000, Ordering::SeqCst);
@@ -1001,6 +1007,14 @@ async fn a_computer_that_hears_the_voice_is_asked_before_the_bridge_and_the_brid
     assert_eq!(w, WantedLyrics { ids: vec!["t2".into(), "t3".into()], by_computer: false });
     assert!(ntfy.published().len() > before);
     assert_eq!(got.lock().len(), 1);
+
+    // Neither took it (the Bridge stopped answering): nothing counts as asked.
+    clock.fetch_add(3 * 3600 * 1000, Ordering::SeqCst);
+    assert!(phone.want_lyrics("t3".into(), vec![], Some(&computer)).await.ids.is_empty());
+    assert!(!phone.lyrics_asked("t3"));
+    // So once the Bridge answers again, the same song goes at once.
+    phone.handle(&link, lyrics_status(Some(LyricsState::Working))).await;
+    assert_eq!(phone.want_lyrics("t3".into(), vec![], Some(&computer)).await.ids, ["t3"]);
 }
 
 #[test]

@@ -294,3 +294,21 @@ async fn the_new_copys_own_lyrics_work_is_never_replaced() {
     sync(&t.db, &src, false).await;
     assert_eq!(carried(&t.db, &new).1, Some(("server".into(), -500)));
 }
+
+#[test]
+fn a_song_gone_before_lengths_were_kept_still_takes_its_own_lyrics() {
+    let t = open();
+    t.db.write(|c| {
+        c.execute_batch(
+            "INSERT INTO tracks (id, title, album_id, album_title, artist_id, artist_title, duration_ms, part_key)
+               VALUES ('n2', 'Song', 'al', 'Album', 'a', 'Band', 200000, '/p/n2');
+             INSERT INTO tracks_gone (track_id, title, album_id, album_title, artist_title, gone_at, duration_ms)
+               VALUES ('n1', 'Song', 'al', 'Album', 'Band', 1, NULL);
+             INSERT INTO user_lyrics (track_id, body, prefer, updated_at) VALUES ('n1', 'my words', 1, 5);",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(t.db.write(|c| carry_lyrics(c)).unwrap(), 1);
+    assert_eq!(carried(&t.db, "n2").0, Some(None));
+}

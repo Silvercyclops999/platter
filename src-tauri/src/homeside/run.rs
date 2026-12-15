@@ -818,8 +818,16 @@ impl Bridge {
                 if let Some(l) = self.lyrics() {
                     // A song added since the library was last read (just
                     // fetched): read it again first, at most every few minutes.
-                    if l.any_unknown(&ids).await && self.asked_read.lock().is_none_or(|t| t.elapsed() >= ASKED_READ_EVERY) {
-                        *self.asked_read.lock() = Some(Instant::now());
+                    // (Here, not in the task below: songs it doesn't know are left out.)
+                    let read = l.any_unknown(&ids).await && {
+                        let mut at = self.asked_read.lock();
+                        let due = at.is_none_or(|t| t.elapsed() >= ASKED_READ_EVERY);
+                        if due {
+                            *at = Some(Instant::now());
+                        }
+                        due
+                    };
+                    if read {
                         self.sync_library().await;
                     }
                     tokio::spawn(async move {
