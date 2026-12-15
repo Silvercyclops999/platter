@@ -32,6 +32,7 @@ pub mod lines;
 pub mod model;
 pub mod pace;
 pub mod quiet;
+pub mod score;
 pub mod speed;
 pub mod store;
 pub mod voice;

@@ -646,7 +646,7 @@ async fn the_model_hears_the_title_and_unsure_lines_are_left_out() {
     *f.rec.behaviour.lock() = Behaviour::Words(vec![sung, guess, words("second line", 5000)]);
     f.t.transcribe_track("801").unwrap();
     until(&f.t, "done", |s| idle(s) && !f.events.done.lock().is_empty()).await;
-    assert_eq!(*f.rec.last_hints.lock(), Some(Hints { language: "en".into(), prompt: "Tape One by Test Artist.".into(), plain_times: false }));
+    assert_eq!(*f.rec.last_hints.lock(), Some(Hints { language: "en".into(), prompt: "Tape One by Test Artist.".into(), ..Default::default() }));
     let own = f.db.read(|c| user::get(c, "801")).unwrap().unwrap();
     assert!(own.text.contains("Hello") && own.text.contains("Second"), "{}", own.text);
     assert!(!own.text.contains("Banana"), "the unsure line is left out: {}", own.text);
@@ -2320,5 +2320,145 @@ fn real_voice_before_after() {
                 println!("{:>7} ms  {}", l.start_ms, l.text());
             }
         }
+    }
+}
+
+/// How close each way of writing songs down gets to their real lyrics.
+/// `PLATTER_TEST_AUDIO`: a folder of songs, each with its lyrics next to it
+/// as a .txt of the same name ("Artist - Title.flac" and "Artist -
+/// Title.txt"); `PLATTER_MODELS_DIR`: a folder of speech models (every
+/// ggml .bin in it is tried); `PLATTER_VOICE_MODEL`: htdemucs.safetensors,
+/// to try each song's separated voice too; `PLATTER_BENCH_BEAMS`: search
+/// widths, "0,5" when not set (0 is the app's quick pass);
+/// `PLATTER_BENCH_OUT`: a folder for every transcription. Graphics card
+/// with `PLATTER_SPEECH_GPU=1`. `cargo test --release --lib --features
+/// transcribe real_lyrics_accuracy -- --ignored --nocapture`
+#[cfg(feature = "transcribe")]
+#[test]
+#[ignore]
+fn real_lyrics_accuracy() {
+    use std::collections::BTreeMap;
+    let (Ok(audio_at), Ok(models_at)) = (std::env::var("PLATTER_TEST_AUDIO"), std::env::var("PLATTER_MODELS_DIR")) else {
+        println!("skipped: set PLATTER_TEST_AUDIO and PLATTER_MODELS_DIR");
+        return;
+    };
+    gpu::allow_from_env();
+    let weights = std::env::var("PLATTER_VOICE_MODEL").ok();
+    let out = std::env::var("PLATTER_BENCH_OUT").ok().map(std::path::PathBuf::from);
+    if let Some(o) = &out {
+        std::fs::create_dir_all(o).unwrap();
+    }
+    let beams: Vec<u8> = std::env::var("PLATTER_BENCH_BEAMS").unwrap_or_else(|_| "0,5".into()).split(',').filter_map(|b| b.trim().parse().ok()).collect();
+    let mut models: Vec<std::path::PathBuf> = std::fs::read_dir(&models_at)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "bin") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("ggml")))
+        .collect();
+    models.sort();
+    // The kind sets the language (English-only models) and the word timing
+    // preset; a model the app doesn't know yet is timed the plain way.
+    let kind_of = |p: &Path| {
+        let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+        if n.contains("turbo") {
+            (ModelKind::Turbo, false)
+        } else if n.contains("large") {
+            (ModelKind::Turbo, true)
+        } else if n.contains("medium") {
+            (ModelKind::Medium, false)
+        } else {
+            (ModelKind::Small, false)
+        }
+    };
+    let mut songs: Vec<std::path::PathBuf> = std::fs::read_dir(&audio_at)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x != "txt") && p.with_extension("txt").is_file())
+        .collect();
+    songs.sort();
+    let _ = tracing_subscriber::fmt().with_test_writer().with_ansi(false).try_init();
+    let rec = engine::in_process();
+    let sep = voice::in_process().expect("this build separates");
+    let never = AtomicBool::new(false);
+    // Per way: (lyric words found, lyric words, heard words right, heard words, edits, seconds).
+    let mut totals: BTreeMap<String, (f32, usize, f32, usize, f32, f32)> = BTreeMap::new();
+    for song in &songs {
+        let stem = song.file_stem().unwrap().to_string_lossy().into_owned();
+        let (artist, title) = stem.split_once(" - ").map(|(a, t)| (Some(a.to_string()), t.to_string())).unwrap_or((None, stem.clone()));
+        let lyrics = std::fs::read_to_string(song.with_extension("txt")).unwrap();
+        let Ok(d) = audio::decode(std::fs::read(song).unwrap(), None, &never, Some((voice::RATE, voice::MAX_SECONDS))) else {
+            println!("== {stem}: not decodable, skipped");
+            continue;
+        };
+        println!("== {stem} ({:.0} s, {} lyric words)", d.speech.len() as f32 / RATE as f32, score::lyric_words(&lyrics).len());
+        let mut heard: Vec<(&str, Vec<f32>, Vec<(u32, u32)>, f32)> = vec![("mix", d.speech.clone(), Vec::new(), 0.0)];
+        if let (Some(w), Some(stereo)) = (&weights, d.stereo.as_deref()) {
+            let started = std::time::Instant::now();
+            match sep.vocals(Path::new(w), stereo, Stop::new(), Arc::new(|_| {})).and_then(voice::checked) {
+                Ok(mut v) => {
+                    let q = quiet::spans(&v);
+                    quiet::hush(&mut v, &q);
+                    heard.push(("voice", v, q, started.elapsed().as_secs_f32()));
+                }
+                Err(e) => println!("   separation failed: {e:?}"),
+            }
+        }
+        for model in &models {
+            let (kind, plain_times) = kind_of(model);
+            let name = model.file_stem().unwrap().to_string_lossy().trim_start_matches("ggml-").to_string();
+            for (what, pcm, quiet_at, sep_s) in &heard {
+                for &beam in &beams {
+                    for prompt in [true, false] {
+                        let mut hints = Hints { plain_times, beam, ..Hints::for_song(kind, Some(&title), artist.as_deref()) };
+                        if !prompt {
+                            hints.prompt.clear();
+                        }
+                        let started = std::time::Instant::now();
+                        let segs = match rec.transcribe(model, kind, pcm, 8, &hints, Stop::new(), Arc::new(|_| {})) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                println!("   {name} {what} beam {beam}: failed {e:?}");
+                                continue;
+                            }
+                        };
+                        let secs = started.elapsed().as_secs_f32() + sep_s;
+                        let segs = if *what == "voice" { quiet::drop_made_up(segs, quiet_at) } else { segs };
+                        let kept = lines::drop_loops(lines::to_lines(&lines::keep_sure(segs, &hints.prompt)));
+                        let text = kept.iter().map(|l| l.text()).collect::<Vec<_>>().join("\n");
+                        let s = score::score(&lyrics, &text);
+                        let way = format!("{name} {what} beam {beam}{}", if prompt { " +title" } else { "" });
+                        println!(
+                            "   {way:<40} found {:>5.1}%  right {:>5.1}%  WER {:>5.1}%  {:>6.1} s",
+                            s.found * 100.0,
+                            s.right * 100.0,
+                            s.wer * 100.0,
+                            secs
+                        );
+                        let t = totals.entry(way.clone()).or_default();
+                        t.0 += s.found * s.lyric_words as f32;
+                        t.1 += s.lyric_words;
+                        t.2 += s.right * s.heard_words as f32;
+                        t.3 += s.heard_words;
+                        t.4 += s.wer * s.lyric_words as f32;
+                        t.5 += secs;
+                        if let Some(o) = &out {
+                            std::fs::write(o.join(format!("{stem} -- {way}.txt")), &text).unwrap();
+                        }
+                    }
+                }
+            }
+            rec.unload();
+        }
+    }
+    println!("== all songs (best first)");
+    let mut rows: Vec<_> = totals.into_iter().collect();
+    rows.sort_by(|a, b| (b.1.0 / b.1.1.max(1) as f32).total_cmp(&(a.1.0 / a.1.1.max(1) as f32)));
+    for (way, (found, words, right, heard, edits, secs)) in rows {
+        println!(
+            "   {way:<40} found {:>5.1}%  right {:>5.1}%  WER {:>5.1}%  {:>7.1} s",
+            100.0 * found / words.max(1) as f32,
+            100.0 * right / heard.max(1) as f32,
+            100.0 * edits / words.max(1) as f32,
+            secs
+        );
     }
 }

@@ -34,6 +34,10 @@ pub struct Hints {
     /// few songs, so a song that did is heard again this way.
     #[serde(default)]
     pub plain_times: bool,
+    /// How many readings each stretch of the song is searched with: 0 for
+    /// the usual quick pass, more for a slower and more careful one.
+    #[serde(default)]
+    pub beam: u8,
 }
 
 impl Hints {
@@ -46,7 +50,7 @@ impl Hints {
     /// model, English with the English-only ones) and its title and artist.
     pub fn for_song(kind: ModelKind, title: Option<&str>, artist: Option<&str>) -> Self {
         let language = if kind.multilingual() { DETECT } else { LANGUAGE };
-        Self { language: language.into(), prompt: prompt_for(title, artist), plain_times: false }
+        Self { language: language.into(), prompt: prompt_for(title, artist), ..Default::default() }
     }
 }
 
@@ -453,7 +457,12 @@ pub mod whisper {
             // A window the model is unsure of is decoded again hotter; on
             // music that happens often, so it's capped at two more tries with
             // two candidates each (the library's default is five of five).
-            let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: FALLBACK_CANDIDATES });
+            let strategy = if hints.beam > 1 {
+                SamplingStrategy::BeamSearch { beam_size: hints.beam as i32, patience: -1.0 }
+            } else {
+                SamplingStrategy::Greedy { best_of: FALLBACK_CANDIDATES }
+            };
+            let mut p = FullParams::new(strategy);
             p.set_temperature_inc(FALLBACK_STEP);
             p.set_n_threads(threads as i32);
             p.set_language(Some(&language));
@@ -557,7 +566,7 @@ mod tests {
     #[test]
     fn songs_get_their_title_and_artist_and_the_models_language() {
         let h = Hints::for_song(ModelKind::Turbo, Some(" Golden Hour "), Some("Kacey"));
-        assert_eq!(h, Hints { language: DETECT.into(), prompt: "Golden Hour by Kacey.".into(), plain_times: false });
+        assert_eq!(h, Hints { language: DETECT.into(), prompt: "Golden Hour by Kacey.".into(), ..Default::default() });
         assert_eq!(Hints::for_song(ModelKind::Small, Some("Song"), None).language, LANGUAGE, "English-only models stay English");
         assert_eq!(prompt_for(None, Some("Band")), "Band.");
         assert_eq!(prompt_for(Some(" "), None), "");
