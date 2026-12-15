@@ -368,6 +368,10 @@ pub struct SyncHello {
     /// when not, so an older build's hello and a newer one's read the same.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lidarr: bool,
+    /// This device writes lyrics down for the user's other devices when
+    /// they ask (transcription on, with a graphics card to hear the voice).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lyrics: bool,
 }
 
 /// When the two were last in step by the sender's clock (ms), and what

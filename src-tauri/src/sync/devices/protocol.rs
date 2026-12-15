@@ -26,6 +26,10 @@
 //! home side (`crate::homeside::computer`): a `Get` or `Write` is answered
 //! only once the link is checked, and only by a device whose hello said
 //! `lidarr`. A device that doesn't know these kinds ignores them.
+//!
+//! And asks for lyrics: a device that can't write lyrics down itself sends
+//! `LyricsWant` to a computer whose hello said `lyrics`, which writes those
+//! songs down now; the words come back like any other transcription.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -97,6 +101,8 @@ pub struct PeerSeen {
     pub held_keys: std::collections::BTreeSet<String>,
     /// It answers Lidarr requests for this device (its last hello).
     pub lidarr: bool,
+    /// It writes lyrics down for this device when asked (its last hello).
+    pub lyrics: bool,
     /// When anything last came from it (this device's clock, ms).
     pub heard_ms: Option<u64>,
     /// The two are back in touch after a long time apart (this round).
@@ -152,7 +158,24 @@ pub struct SyncPeer {
     pub(crate) served: Served,
     /// How often each linked device may ask for Lidarr.
     limits: Limits,
+    /// What writes lyrics down here for the other devices; None: nothing.
+    lyrics: parking_lot::RwLock<Option<Arc<dyn LyricsServe>>>,
+    /// When each link last asked for lyrics (this device's clock, ms).
+    lyrics_asked: Mutex<HashMap<String, u64>>,
 }
+
+/// Writing lyrics down for the user's other devices (a computer that
+/// transcribes with a graphics card).
+pub trait LyricsServe: Send + Sync {
+    /// Whether it does now (transcription on, and the voice can be heard).
+    fn offers(&self) -> bool;
+    /// Write these down now, the first (playing) song first.
+    fn want(&self, ids: Vec<String>);
+}
+
+/// A link that asked for lyrics this lately has the words it was waiting
+/// for sent through the relay without the usual wait.
+pub const LYRICS_ASKED_MS: u64 = 10 * 60_000;
 
 /// Most messages kept per link while its hello hasn't come.
 const WAITING_MAX: usize = 32;
@@ -199,6 +222,8 @@ impl SyncPeer {
             home: parking_lot::RwLock::default(),
             served: Served::default(),
             limits: Limits::default(),
+            lyrics: parking_lot::RwLock::default(),
+            lyrics_asked: Mutex::default(),
         }
     }
 
@@ -211,6 +236,37 @@ impl SyncPeer {
     /// Whether this device answers Lidarr requests for the others now.
     pub fn offers_lidarr(&self) -> bool {
         self.home.read().as_ref().is_some_and(|h| h.offers())
+    }
+
+    /// Write lyrics down for the other devices with this, or with None stop.
+    pub fn set_lyrics(&self, l: Option<Arc<dyn LyricsServe>>) {
+        *self.lyrics.write() = l;
+    }
+
+    /// Whether this device writes lyrics down for the others now.
+    pub fn offers_lyrics(&self) -> bool {
+        self.lyrics.read().as_ref().is_some_and(|l| l.offers())
+    }
+
+    /// Whether the device on this link asked for lyrics lately.
+    pub fn asked_lyrics_lately(&self, link_id: &str) -> bool {
+        let now = self.d.store.now();
+        self.lyrics_asked.lock().get(link_id).is_some_and(|t| now.saturating_sub(*t) <= LYRICS_ASKED_MS)
+    }
+
+    /// A checked, paired link asks for songs to be written down.
+    fn on_lyrics_want(&self, link: &Link, ids: Vec<String>) {
+        if self.d.links.get(&link.id).is_none() || !self.verified(&link.id) || self.seen(&link.id).is_some_and(|s| s.paused.is_some()) {
+            return;
+        }
+        let Some(l) = self.lyrics.read().clone().filter(|l| l.offers()) else { return };
+        let ids = crate::homeside::lyrics::want_ids(ids);
+        if ids.is_empty() {
+            return;
+        }
+        self.lyrics_asked.lock().insert(link.id.clone(), self.d.store.now());
+        tracing::info!(n = ids.len(), "Lyrics: another device asked for songs.");
+        l.want(ids);
     }
 
     /// Entries taken from a link this run in these namespaces.
@@ -368,6 +424,7 @@ impl SyncPeer {
             apart: None,
             partial: false,
             lidarr: self.offers_lidarr(),
+            lyrics: self.offers_lyrics(),
         })))
     }
 
@@ -398,6 +455,10 @@ impl SyncPeer {
                 Vec::new()
             }
             m @ (Msg::Get { .. } | Msg::Write { .. }) => self.on_home_request(link, m).await,
+            Msg::LyricsWant { ids } => {
+                self.on_lyrics_want(link, ids);
+                Vec::new()
+            }
             Msg::SyncBye => {
                 tracing::info!("A device unpaired itself.");
                 self.d.links.unpaired(&link.id);
@@ -484,6 +545,7 @@ impl SyncPeer {
         let catching_up = apart.is_some();
         self.set_seen(&link.id, |s| {
             s.lidarr = h.lidarr;
+            s.lyrics = h.lyrics;
             s.catching_up = apart;
             s.name = name.clone();
             s.platform = h.platform.chars().take(30).collect();

@@ -10,7 +10,7 @@ import type { MockBackend } from "../lib/mock";
 import type { Track } from "../lib/types";
 import { NoLyrics as PhoneNoLyrics } from "../phone/LyricsScreen";
 import { noteLyricsAsked, startLyricsTrust, useLyricsAsked, WRITING_MS } from "../shell/lyrics";
-import { BRIDGE_WRITING_TEXT, NoLyrics as DesktopNoLyrics, WRITING_TEXT } from "../shell/TranscribeOffer";
+import { HOME_WRITING_TEXT, NoLyrics as DesktopNoLyrics, WRITING_TEXT } from "../shell/TranscribeOffer";
 
 const mock = backend as MockBackend;
 const track = (): Track => mock.fx.tracks[0];
@@ -33,7 +33,7 @@ describe("on the phone", () => {
     expect(await screen.findByText("No lyrics for this song")).toBeInTheDocument();
     act(() => mock.askBridgeForLyrics([t.id]));
     expect(await screen.findByText(WRITING_TEXT)).toBeInTheDocument();
-    expect(screen.getByText(BRIDGE_WRITING_TEXT)).toBeInTheDocument();
+    expect(screen.getByText(HOME_WRITING_TEXT)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Add lyrics/ })).not.toBeInTheDocument();
   });
 
@@ -63,12 +63,12 @@ describe("on the phone", () => {
 });
 
 describe("on a computer that doesn't write lyrics down itself", () => {
-  it("says the Bridge is writing them", async () => {
+  it("says they're being written down at home", async () => {
     const t = track();
     act(() => noteLyricsAsked([t.id]));
     render(<DesktopNoLyrics track={t} />);
     expect(screen.getByText(WRITING_TEXT)).toBeInTheDocument();
-    expect(screen.getByText(BRIDGE_WRITING_TEXT)).toBeInTheDocument();
+    expect(screen.getByText(HOME_WRITING_TEXT)).toBeInTheDocument();
     expect(screen.getByRole("progressbar", { name: WRITING_TEXT })).toBeInTheDocument();
   });
 });

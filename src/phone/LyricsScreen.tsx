@@ -13,7 +13,7 @@ import { trackArtistLine } from "../lib/format";
 import type { Lyrics, LyricLine, LyricWord, Track } from "../lib/types";
 import { useArtColours } from "../lib/useTint";
 import { currentLineIndex, lyricsChanged, timedLines, useLyrics, useLyricsComing } from "../shell/lyrics";
-import { BRIDGE_WRITING_TEXT, WRITING_TEXT } from "../shell/TranscribeOffer";
+import { HOME_WRITING_TEXT, WRITING_TEXT } from "../shell/TranscribeOffer";
 import { LyricWords, usePlayhead } from "../shell/lyricWords";
 import { openLyricsEditor } from "../stores/lyricsEditor";
 import { useTheme } from "../stores/theme";
@@ -218,7 +218,7 @@ export function NoLyrics({ track }: { track: Track }) {
     return (
       <div className="ph-lyrics__empty" role="status">
         <p className="ph-lyrics__empty-title">{WRITING_TEXT}</p>
-        <p className="ph-lyrics__empty-text">{BRIDGE_WRITING_TEXT}</p>
+        <p className="ph-lyrics__empty-text">{HOME_WRITING_TEXT}</p>
       </div>
     );
   }

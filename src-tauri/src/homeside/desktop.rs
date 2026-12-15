@@ -55,6 +55,18 @@ pub const HAVE_MAX: usize = super::lyrics::HAVE_MAX;
 /// batch back to this computer.
 pub const BUSY_RELEASE_S: i64 = 6 * 3600;
 
+/// Asks a computer of the user's that writes lyrics down for this device
+/// and is on now: true when one took the ask.
+pub type ComputerAsk = Arc<dyn Fn(Vec<String>) -> futures::future::BoxFuture<'static, bool> + Send + Sync>;
+
+/// The songs asked to be written down, and whether a computer took them
+/// (the Bridge did otherwise). Empty: nothing was asked.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WantedLyrics {
+    pub ids: Vec<String>,
+    pub by_computer: bool,
+}
+
 /// The songs this device has lyrics for (written, edited, transcribed here
 /// or on another computer, or transcribed with no words found), for a
 /// Bridge to skip. Songs a Bridge transcribed are left out: it has those.
@@ -415,21 +427,62 @@ impl Desktop {
     }
 
     /// Playback moved on, on a device that can't write lyrics down itself:
-    /// ask the Bridge to write down the playing song and the next ones that
-    /// have no lyrics here, so the words are there by the time each plays.
-    /// Sent when the playing or the next song wasn't asked lately, so one
-    /// ask covers several songs. Gives the songs asked (empty: none went).
-    pub async fn want_lyrics(&self, playing: String, next: Vec<String>) -> Vec<String> {
+    /// ask for the playing song and the next ones that have no lyrics here
+    /// to be written down, so the words are there by the time each plays.
+    /// A computer of the user's that's on and offers it (`computer`) is
+    /// asked first, since it hears the voice apart and times words better;
+    /// otherwise the Bridge. Sent when the playing or the next song wasn't
+    /// asked lately, so one ask covers several songs.
+    pub async fn want_lyrics(&self, playing: String, next: Vec<String>, computer: Option<&ComputerAsk>) -> WantedLyrics {
         let ids = super::lyrics::want_ids(std::iter::once(playing).chain(next).collect());
-        if ids.is_empty() || !crate::settings::load(&self.d.db).bridge_lyrics {
+        let bridge = crate::settings::load(&self.d.db).bridge_lyrics && !self.lyrics_links().is_empty();
+        if ids.is_empty() || (!bridge && computer.is_none()) {
+            return WantedLyrics::default();
+        }
+        let ids = self.without_lyrics(ids).await;
+        let now = self.now_s();
+        let due = {
+            let asked = self.asked_lyrics.lock();
+            ids.iter().take(2).any(|id| asked.get(id).is_none_or(|at| now - at >= ASK_AGAIN_S))
+        };
+        if !due {
+            return WantedLyrics::default();
+        }
+        if let Some(ask) = computer
+            && ask(ids.clone()).await
+        {
+            self.note_asked(&ids);
+            tracing::info!(songs = ids.len(), "asked a computer to write down lyrics");
+            return WantedLyrics { ids, by_computer: true };
+        }
+        if bridge && self.send_want(&ids).await {
+            self.note_asked(&ids);
+            tracing::info!(songs = ids.len(), "asked the Bridge to write down lyrics");
+            return WantedLyrics { ids, by_computer: false };
+        }
+        WantedLyrics::default()
+    }
+
+    /// A computer was asked a while ago and these songs still have no
+    /// words here (it went off, or its words haven't come): the Bridge is
+    /// asked for them, whatever was asked lately. Gives the songs asked.
+    pub async fn lyrics_still_wanted(&self, ids: Vec<String>) -> Vec<String> {
+        let ids = super::lyrics::want_ids(ids);
+        if ids.is_empty() || !crate::settings::load(&self.d.db).bridge_lyrics || self.lyrics_links().is_empty() {
             return Vec::new();
         }
-        let links = self.lyrics_links();
-        if links.is_empty() {
+        let ids = self.without_lyrics(ids).await;
+        if ids.is_empty() || !self.send_want(&ids).await {
             return Vec::new();
         }
-        let ids: Vec<String> = self
-            .d
+        self.note_asked(&ids);
+        tracing::info!(songs = ids.len(), "asked the Bridge to write down lyrics a computer didn't");
+        ids
+    }
+
+    /// The songs with no lyrics on this device, in order.
+    async fn without_lyrics(&self, ids: Vec<String>) -> Vec<String> {
+        self.d
             .db
             .read_async(move |c| {
                 let mut out = Vec::new();
@@ -441,32 +494,29 @@ impl Desktop {
                 Ok(out)
             })
             .await
-            .unwrap_or_default();
-        let now = self.now_s();
-        let due = {
-            let asked = self.asked_lyrics.lock();
-            ids.iter().take(2).any(|id| asked.get(id).is_none_or(|at| now - at >= ASK_AGAIN_S))
-        };
-        if !due {
-            return Vec::new();
+            .unwrap_or_default()
+    }
+
+    /// The ask to every Bridge doing lyrics: whether any took it.
+    async fn send_want(&self, ids: &[String]) -> bool {
+        if ids.is_empty() {
+            return false;
         }
-        let msg = Msg::LyricsWant { ids: ids.clone() };
+        let msg = Msg::LyricsWant { ids: ids.to_vec() };
         let mut sent = false;
-        for l in &links {
+        for l in &self.lyrics_links() {
             sent |= self.wire.send(l, &msg).await.is_ok();
         }
-        if !sent {
-            return Vec::new();
+        sent
+    }
+
+    fn note_asked(&self, ids: &[String]) {
+        let now = self.now_s();
+        let mut asked = self.asked_lyrics.lock();
+        asked.retain(|_, at| now - *at < ASK_AGAIN_S);
+        for id in ids {
+            asked.insert(id.clone(), now);
         }
-        {
-            let mut asked = self.asked_lyrics.lock();
-            asked.retain(|_, at| now - *at < ASK_AGAIN_S);
-            for id in &ids {
-                asked.insert(id.clone(), now);
-            }
-        }
-        tracing::info!(songs = ids.len(), "asked the Bridge to write down lyrics");
-        ids
     }
 
     /// A Bridge was asked to write this song down lately and its words

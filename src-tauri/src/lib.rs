@@ -1486,9 +1486,21 @@ pub fn run() {
                 // Where they can't be written down here, the Bridge is asked to.
                 {
                     let app2 = app.handle().clone();
+                    // A computer of the user's that hears the voice apart goes
+                    // first (its device link is set up further down).
+                    let app3 = app.handle().clone();
+                    let computer: homeside::desktop::ComputerAsk = Arc::new(move |ids| {
+                        let app3 = app3.clone();
+                        Box::pin(async move {
+                            let Some(d) = app3.try_state::<sync::devices::commands::DeviceService>() else { return false };
+                            let s = d.sync.clone();
+                            s.ask_lyrics(ids).await
+                        })
+                    });
                     lyrics::transcribe::commands::ask_home_for_playback(
                         transcriber.clone(),
                         app.state::<Arc<homeside::desktop::Desktop>>().inner().clone(),
+                        computer,
                         player.clone(),
                         player.subscribe_tracking(),
                         Arc::new(move |ids| {
@@ -1652,6 +1664,10 @@ pub fn run() {
                         db: db.clone(),
                         on: Arc::new(move || on.load(std::sync::atomic::Ordering::Relaxed)),
                     })));
+                    // This computer writes lyrics down for the others when asked.
+                    if let Some(t) = live.transcriber.lock().clone() {
+                        devices.sync.peer.set_lyrics(Some(Arc::new(lyrics::transcribe::commands::ServeLyrics(t))));
+                    }
                     let weak = Arc::downgrade(&devices.sync);
                     lidarr.set_computer_route(Some(Arc::new(move || weak.upgrade().and_then(|d| d.computer_route()))));
                 }

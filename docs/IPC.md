@@ -1591,6 +1591,14 @@ Bridge's other transcriptions do. `lyrics://asked` (the song ids) says an ask
 went; `lyrics_asked { trackId }` is true for ten minutes after a song was
 asked, which shows "Writing down the words" instead of "No lyrics".
 
+A computer of the user's that transcribes with a graphics card says so in its
+device sync hello (`lyrics`), and while it's on it is asked before the Bridge:
+the same `lyricsWant` goes over the device link (the local network, else the
+relay). It does the playing song at once and the next ones after it. While a
+device asked in the last ten minutes, transcriptions go to it through the
+relay a minute apart instead of half an hour. Songs it hasn't written down 45
+seconds later go to the Bridge as well.
+
 Live versions: a track is live when its album's format or a subformat is
 `live`, its ARCHIVE_VERSION is `live`, or the track or album title says so
 ("(Live)", "[Live ...]", "- Live", "Unplugged", and for albums "Live at",

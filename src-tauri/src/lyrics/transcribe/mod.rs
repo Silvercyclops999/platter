@@ -1185,6 +1185,14 @@ impl Transcriber {
         self.inner.st.lock().enabled && rec.unavailable().is_none() && !rec.crashed_too_often()
     }
 
+    /// Whether songs written down here hear the voice apart from the music
+    /// (a graphics card in use, and the separation hasn't failed this
+    /// session): the words land on the beat better than from the mix.
+    pub fn hears_voice(&self) -> bool {
+        let d = &self.inner.deps;
+        self.writes_here() && d.voice.is_some() && !self.inner.voice.off.load(Ordering::Relaxed) && d.gpu.active().is_some()
+    }
+
     async fn follow_as(&self, playing: Option<String>, next: Vec<String>, ahead: usize, rush: bool) {
         let rec = &self.inner.deps.recognizer;
         if !self.inner.st.lock().enabled || rec.unavailable().is_some() || rec.crashed_too_often() {

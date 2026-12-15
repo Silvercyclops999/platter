@@ -742,6 +742,84 @@ async fn transcriptions_go_through_the_relay_at_most_every_half_hour_and_wait_me
     assert!(opened.iter().any(|m| matches!(m, Msg::SyncEntries { entries } if entries.contains_key(HIDDEN.name()))));
 }
 
+#[derive(Default)]
+struct FakeLyrics {
+    on: std::sync::atomic::AtomicBool,
+    got: Mutex<Vec<Vec<String>>>,
+}
+
+impl super::protocol::LyricsServe for FakeLyrics {
+    fn offers(&self) -> bool {
+        self.on.load(Ordering::SeqCst)
+    }
+    fn want(&self, ids: Vec<String>) {
+        self.got.lock().push(ids);
+    }
+}
+
+#[tokio::test]
+async fn a_computer_that_hears_the_voice_writes_down_what_the_phone_asks_and_its_words_go_back_soon() {
+    let ntfy = FakeNtfy::start().await;
+    let pc = dev("pc");
+    let phone = dev("phone");
+    let serve = Arc::new(FakeLyrics::default());
+    pc.peer.set_lyrics(Some(serve.clone()));
+    let (lpc, lphone) = pair(&pc, &phone, &ntfy.url);
+    let ask = |ids: &[&str]| Msg::LyricsWant { ids: ids.iter().map(|s| s.to_string()).collect() };
+    // Off (no graphics card): its hello doesn't offer it, and an ask does nothing.
+    round(&pc, &lpc, &phone, &lphone).await;
+    assert!(!phone.peer.seen(&lphone.id).unwrap().lyrics);
+    pc.peer.handle(&lpc, ask(&["x1"])).await;
+    assert!(serve.got.lock().is_empty());
+    serve.on.store(true, Ordering::SeqCst);
+    round(&pc, &lpc, &phone, &lphone).await;
+    assert!(phone.peer.seen(&lphone.id).unwrap().lyrics, "the hello says it writes lyrics down");
+
+    // The phone picks it and asks through the relay.
+    let wire = Arc::new(Wire::new(phone.links.clone(), Arc::new(Ntfy::new().unwrap()), Arc::new(crate::sync::store::system_ms)));
+    let at_phone = DeviceSync::new(phone.peer.clone(), wire, Timing::default());
+    assert_eq!(at_phone.lyrics_computer().map(|l| l.id), Some(lphone.id.clone()));
+    assert!(at_phone.ask_lyrics(vec!["x1".into(), "x2".into()]).await);
+    let at_pc = Wire::new(pc.links.clone(), Arc::new(Ntfy::new().unwrap()), Arc::new(crate::sync::store::system_ms));
+    for m in ntfy.published() {
+        if let Some(m) = at_pc.receive(&lpc, &m.body) {
+            pc.peer.handle(&lpc, m).await;
+        }
+    }
+    assert_eq!(*serve.got.lock(), vec![vec!["x1".to_string(), "x2".to_string()]]);
+    assert!(pc.peer.asked_lyrics_lately(&lpc.id));
+    // Bad ids never reach it.
+    pc.peer.handle(&lpc, ask(&["../x", ""])).await;
+    assert_eq!(serve.got.lock().len(), 1);
+
+    // Its words go back without the half hour wait while the phone waits on them.
+    let wire = Arc::new(Wire::new(pc.links.clone(), Arc::new(Ntfy::new().unwrap()), Arc::new(crate::sync::store::system_ms)));
+    let timing = Timing { lyrics_relay_asked: Duration::from_millis(300), ..Timing::default() };
+    let sync = DeviceSync::new(pc.peer.clone(), wire, timing);
+    let song = |id: &str| {
+        let mut m = EntryMap::new();
+        m.entry(store::TRANSCRIPTS.name().into())
+            .or_default()
+            .insert(format!("{id}|turbo"), Entry { value: Some(json!({"text": "[00:01.00]Hello", "model": "turbo", "part": "/p/1"})), ts: 1, device: "pc".into() });
+        Msg::SyncEntries { entries: m }
+    };
+    // Only this computer sends from here on.
+    let words_sent = || ntfy.published().len();
+    sync.deliver(&lpc, vec![song("x1")]).await;
+    let one = words_sent();
+    assert!(one > 0);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    sync.deliver(&lpc, vec![song("x2")]).await;
+    let two = words_sent();
+    assert!(two > one, "the next song's words went a moment later");
+    // Not asked lately any more: the usual half hour.
+    tick(&pc, 11 * 60_000);
+    assert!(!pc.peer.asked_lyrics_lately(&lpc.id));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    sync.deliver(&lpc, vec![song("x3")]).await;
+    assert_eq!(words_sent(), two, "held as usual");
+}
+
 #[test]
 fn replays_and_tampered_frames_on_a_device_link_are_dropped() {
     let a = dev("a");

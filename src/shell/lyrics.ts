@@ -226,7 +226,7 @@ export function noteLyricsAsked(ids: string[], now = Date.now()) {
 }
 
 /**
- * The Bridge is writing this song's lyrics down: asked within the last ten
+ * This song's lyrics are being written down at home (a computer or the Bridge): asked within the last ten
  * minutes. Asks the core once for a song it hasn't heard about (an ask sent
  * before this view opened), and turns false when the ten minutes are up.
  */

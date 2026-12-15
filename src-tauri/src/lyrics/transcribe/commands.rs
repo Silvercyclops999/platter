@@ -212,13 +212,39 @@ pub fn follow_playback(t: Transcriber, player: PlayerHandle, mut events: tokio::
     });
 }
 
-/// On a device that can't write lyrics down itself (the phone, or a
-/// computer with transcription off), each song that starts and the next
-/// ones in the queue go to an answering Bridge to write down now
-/// (`Desktop::want_lyrics`). `asked` hears the songs asked.
+/// This computer writes lyrics down for the user's other devices when they
+/// ask, while it hears the voice apart (a graphics card): the playing song
+/// at once, the next ones after it.
+pub struct ServeLyrics(pub Transcriber);
+
+impl crate::sync::devices::protocol::LyricsServe for ServeLyrics {
+    fn offers(&self) -> bool {
+        self.0.hears_voice()
+    }
+
+    fn want(&self, ids: Vec<String>) {
+        let t = self.0.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut ids = ids.into_iter();
+            let playing = ids.next();
+            t.follow_asked(playing, ids.collect()).await;
+        });
+    }
+}
+
+/// A computer asked for lyrics gets this long before the Bridge is asked
+/// for the songs still without words (it went off, or its words are slow).
+pub const COMPUTER_GRACE: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Where songs can't be written down on this device (the phone, or a
+/// computer with transcription off), each song that starts asks for it and
+/// the next ones to be written down at home: a computer of the user's that
+/// does it and is on first, otherwise the Bridge (see `Desktop::want_lyrics`).
+/// `asked` hears the songs asked, for "Writing down the words".
 pub fn ask_home_for_playback(
     t: Transcriber,
     bridge: std::sync::Arc<crate::homeside::desktop::Desktop>,
+    computer: crate::homeside::desktop::ComputerAsk,
     player: PlayerHandle,
     mut events: tokio::sync::broadcast::Receiver<crate::audio::TrackingEvent>,
     asked: std::sync::Arc<dyn Fn(Vec<String>) + Send + Sync>,
@@ -238,9 +264,25 @@ pub fn ask_home_for_playback(
                 Ok(s) => s.queue.user_queue.iter().chain(&s.queue.next_up).map(|i| i.track.id.clone()).take(super::ASKED_AHEAD).collect(),
                 Err(_) => Vec::new(),
             };
-            let ids = bridge.want_lyrics(playing, next).await;
-            if !ids.is_empty() {
-                asked(ids);
+            let w = bridge.want_lyrics(playing.clone(), next, Some(&computer)).await;
+            if w.ids.is_empty() {
+                continue;
+            }
+            asked(w.ids.clone());
+            if w.by_computer {
+                let (bridge, player, asked) = (bridge.clone(), player.clone(), asked.clone());
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(COMPUTER_GRACE).await;
+                    let still = match player.state().await {
+                        Ok(s) => s.queue.current.as_ref().is_some_and(|c| c.track.id == playing),
+                        Err(_) => false,
+                    };
+                    let ids: Vec<String> = w.ids.into_iter().filter(|id| still || *id != playing).collect();
+                    let again = bridge.lyrics_still_wanted(ids).await;
+                    if !again.is_empty() {
+                        asked(again);
+                    }
+                });
             }
         }
     });

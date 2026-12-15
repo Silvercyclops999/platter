@@ -69,6 +69,52 @@ impl DeviceSync {
         out.into_iter().map(|(c, _)| c).collect()
     }
 
+    /// The paired computer that writes lyrics down for this device and is
+    /// on now (the one heard from last, when there are several).
+    pub fn lyrics_computer(&self) -> Option<Link> {
+        if !self.is_on() {
+            return None;
+        }
+        let now = self.peer.deps().store.now();
+        self.wire
+            .links
+            .all()
+            .into_iter()
+            .filter_map(|p| {
+                let seen = self.peer.seen(&p.id)?;
+                let heard = seen.heard_ms?;
+                let up = seen.lyrics
+                    && seen.verified
+                    && seen.paused.is_none()
+                    && now.saturating_sub(heard) <= self.online_ms()
+                    && self.path(&p.id) != PathState::Away;
+                up.then_some((p.id, heard))
+            })
+            .max_by_key(|(_, heard)| *heard)
+            .and_then(|(id, _)| self.wire.links.link(&id))
+    }
+
+    /// Ask the computer that writes lyrics down for this device to write
+    /// these songs down now: on the local network when it's there, else
+    /// through the relay when that's allowed. True when the ask went.
+    pub async fn ask_lyrics(&self, ids: Vec<String>) -> bool {
+        let Some(link) = self.lyrics_computer() else { return false };
+        let msg = Msg::LyricsWant { ids };
+        if self.try_lan(&link, vec![msg.clone()]).await.is_empty() {
+            return true;
+        }
+        if !self.relay_allowed() {
+            return false;
+        }
+        match self.wire.send(&link, &msg).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::debug!("device sync: lyrics ask didn't go: {e}");
+                false
+            }
+        }
+    }
+
     /// The route through the best computer that's on now.
     pub fn computer_route(self: &Arc<Self>) -> Option<Arc<dyn LidarrRoute>> {
         let best = self.home_computers().into_iter().find(|c| c.on)?;

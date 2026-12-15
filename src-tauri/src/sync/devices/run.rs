@@ -48,6 +48,9 @@ pub struct Timing {
     /// each would take from the relay's daily allowance. They gather
     /// meanwhile (the local network takes them at once).
     pub lyrics_relay_every: Duration,
+    /// The same, for a device that asked for lyrics lately: it's waiting
+    /// on the words, so they go about as soon as they're written.
+    pub lyrics_relay_asked: Duration,
 }
 
 impl Default for Timing {
@@ -58,6 +61,7 @@ impl Default for Timing {
             reopen: Duration::from_secs(30),
             relay_every: Duration::from_secs(3 * 3600),
             lyrics_relay_every: Duration::from_secs(30 * 60),
+            lyrics_relay_asked: Duration::from_secs(60),
         }
     }
 }
@@ -369,7 +373,8 @@ impl DeviceSync {
             return;
         }
         let (msgs, held_for_wifi) = if self.big_waits() { hold_big(msgs) } else { (msgs, false) };
-        let lyrics_due = self.lyrics_relayed.lock().get(&link.id).is_none_or(|t| t.elapsed() >= self.timing.lyrics_relay_every);
+        let gap = if self.peer.asked_lyrics_lately(&link.id) { self.timing.lyrics_relay_asked } else { self.timing.lyrics_relay_every };
+        let lyrics_due = self.lyrics_relayed.lock().get(&link.id).is_none_or(|t| t.elapsed() >= gap);
         let msgs = if lyrics_due { msgs } else { hold_lyrics(msgs) };
         let mut budget = RELAY_BULK_MAX;
         let mut waiting = false;

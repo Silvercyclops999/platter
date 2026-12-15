@@ -8,7 +8,7 @@ import { useLyricsComing } from "./lyrics";
 /** Said while a song's words are being written down. */
 export const WRITING_TEXT = "Writing down the words…";
 /** Said under it while the Bridge writes them down for a device that can't. */
-export const BRIDGE_WRITING_TEXT = "Your Bridge is writing these down. They show here in a moment.";
+export const HOME_WRITING_TEXT = "They're being written down at home and show here in a moment.";
 /** Said while the speech model downloads for the first time. */
 export const FIRST_TIME_TEXT = "Getting ready to write down lyrics, first time only";
 /** Said for a song transcribed with no words found. */
@@ -78,7 +78,7 @@ export function NoLyrics({ track }: { track: Track }) {
           {WRITING_TEXT}
         </p>
         <ProgressLine percent={null} label={WRITING_TEXT} />
-        <p className="lyrics-page__transcribe-note">{BRIDGE_WRITING_TEXT}</p>
+        <p className="lyrics-page__transcribe-note">{HOME_WRITING_TEXT}</p>
       </div>
     );
   }

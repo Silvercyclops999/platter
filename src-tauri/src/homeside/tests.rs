@@ -908,7 +908,7 @@ async fn a_device_that_cant_write_lyrics_asks_the_bridge_ahead_and_not_too_often
     d.db.write(|c| crate::lyrics::user::put(c, "t3", "my own words", true, 5)).unwrap();
     let clock = Arc::new(AtomicU64::new(NOW));
     let phone = desktop_at(&d, clock.clone());
-    let ask = || phone.want_lyrics("t1".into(), vec!["t2".into(), "t3".into(), "../bad".into()]);
+    let ask = || async { phone.want_lyrics("t1".into(), vec!["t2".into(), "t3".into(), "../bad".into()], None).await.ids };
     assert!(ask().await.is_empty(), "no Bridge");
     let (mut link, _) = pair_links();
     link.relay = ntfy.url.clone();
@@ -928,7 +928,7 @@ async fn a_device_that_cant_write_lyrics_asks_the_bridge_ahead_and_not_too_often
     // Asked lately: playing the next song doesn't ask again.
     let sent = ntfy.published().len();
     assert!(ask().await.is_empty());
-    assert!(phone.want_lyrics("t2".into(), vec![]).await.is_empty());
+    assert!(phone.want_lyrics("t2".into(), vec![], None).await.ids.is_empty());
     assert_eq!(ntfy.published().len(), sent);
     // "Writing down the words" stops after ten minutes; half an hour on, it's asked again.
     clock.fetch_add(11 * 60 * 1000, Ordering::SeqCst);
@@ -945,6 +945,62 @@ async fn a_device_that_cant_write_lyrics_asks_the_bridge_ahead_and_not_too_often
     s.bridge_lyrics = false;
     crate::settings::save(&d.db, &s).unwrap();
     assert!(ask().await.is_empty(), "switched off");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_that_hears_the_voice_is_asked_before_the_bridge_and_the_bridge_covers_what_it_didnt_do() {
+    use super::desktop::{ComputerAsk, WantedLyrics};
+    use super::wire::LyricsState;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let ntfy = FakeNtfy::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let d = side(tmp.path(), "phone");
+    three_songs(&d.db);
+    let clock = Arc::new(AtomicU64::new(NOW));
+    let phone = desktop_at(&d, clock.clone());
+    let got: Arc<parking_lot::Mutex<Vec<Vec<String>>>> = Arc::default();
+    let takes = Arc::new(AtomicBool::new(true));
+    let computer: ComputerAsk = {
+        let (got, takes) = (got.clone(), takes.clone());
+        Arc::new(move |ids| {
+            let (got, takes) = (got.clone(), takes.clone());
+            Box::pin(async move {
+                let on = takes.load(Ordering::SeqCst);
+                if on {
+                    got.lock().push(ids);
+                }
+                on
+            })
+        })
+    };
+    // No Bridge at all: the computer is still asked.
+    let w = phone.want_lyrics("t1".into(), vec!["t2".into()], Some(&computer)).await;
+    assert_eq!(w, WantedLyrics { ids: vec!["t1".into(), "t2".into()], by_computer: true });
+    assert_eq!(got.lock().len(), 1);
+    assert!(phone.lyrics_asked("t1"), "Writing down the words shows for a computer's ask too");
+    // Asked lately: not again, from either.
+    assert!(phone.want_lyrics("t1".into(), vec!["t2".into()], Some(&computer)).await.ids.is_empty());
+    assert_eq!(got.lock().len(), 1);
+
+    let (mut link, _) = pair_links();
+    link.relay = ntfy.url.clone();
+    phone.wire.links.add(&link, "Shed Bridge", "0.2.44", (NOW / 1000) as i64).unwrap();
+    phone.handle(&link, lyrics_status(Some(LyricsState::Working))).await;
+    // The computer's words for t1 came; t2's didn't: the Bridge gets t2 only.
+    d.db.write(|c| crate::lyrics::user::put(c, "t1", "words from the computer", true, 5)).unwrap();
+    let before = ntfy.published().len();
+    assert_eq!(phone.lyrics_still_wanted(vec!["t1".into(), "t2".into()]).await, ["t2"]);
+    assert!(ntfy.published().len() > before, "the ask went to the Bridge");
+
+    // Half an hour on, the computer is off (doesn't take it): the Bridge does.
+    clock.fetch_add(31 * 60 * 1000, Ordering::SeqCst);
+    phone.handle(&link, lyrics_status(Some(LyricsState::Working))).await;
+    takes.store(false, Ordering::SeqCst);
+    let before = ntfy.published().len();
+    let w = phone.want_lyrics("t2".into(), vec!["t3".into()], Some(&computer)).await;
+    assert_eq!(w, WantedLyrics { ids: vec!["t2".into(), "t3".into()], by_computer: false });
+    assert!(ntfy.published().len() > before);
+    assert_eq!(got.lock().len(), 1);
 }
 
 #[test]
