@@ -185,7 +185,26 @@ pub fn artist_url(mbid: &str) -> String {
     format!("{API}{mbid}?inc=artist-rels&fmt=json")
 }
 
+/// What MusicBrainz links to a web page.
+pub fn page_url(page: &str) -> String {
+    let mut u = Url::parse("https://musicbrainz.org/ws/2/url").expect("static url");
+    u.query_pairs_mut().append_pair("resource", page).append_pair("inc", "artist-rels").append_pair("fmt", "json");
+    u.into()
+}
+
+/// The artist a page belongs to; None when it's linked to more than one.
+pub fn page_artist(v: &Value) -> Option<String> {
+    let mut ids = v.get("relations")?.as_array()?.iter().filter_map(|r| r.pointer("/artist/id").and_then(Value::as_str)).filter(|id| is_mbid(id));
+    let first = ids.next()?;
+    ids.all(|id| id == first).then(|| first.to_owned())
+}
+
 impl MusicBrainz<'_> {
+    /// The artist whose page elsewhere this is.
+    pub async fn artist_by_page(&self, page: &str) -> Fetch<String> {
+        Ok(self.lookup(&page_url(page)).await?.as_ref().and_then(page_artist))
+    }
+
     /// One lookup by id: `Ok(None)` when MusicBrainz doesn't know it.
     async fn lookup(&self, url: &str) -> Fetch<Value> {
         let resp = self.limiter.get(self.http, url, &[]).await?;
@@ -278,6 +297,16 @@ mod tests {
 
     const A: &str = "11111111-2222-3333-4444-555555555555";
     const B: &str = "66666666-2222-3333-4444-555555555555";
+
+    #[test]
+    fn a_page_belongs_to_one_artist() {
+        let (a, b) = ("a935f555-aeec-4f43-a831-88d09029d46b", "ac4a8058-6e1c-42d3-b867-b176efcb8a51");
+        let rel = |id: &str| serde_json::json!({ "type": "free streaming", "artist": { "id": id, "name": "X" } });
+        assert_eq!(page_artist(&serde_json::json!({ "relations": [rel(a), rel(a)] })).as_deref(), Some(a));
+        assert_eq!(page_artist(&serde_json::json!({ "relations": [rel(a), rel(b)] })), None, "two artists share the page");
+        assert_eq!(page_artist(&serde_json::json!({ "relations": [] })), None);
+        assert!(page_url("https://music.example/artist/1").ends_with("?resource=https%3A%2F%2Fmusic.example%2Fartist%2F1&inc=artist-rels&fmt=json"));
+    }
 
     #[test]
     fn exact_name_or_alias_with_full_score_only() {

@@ -32,7 +32,7 @@ Plays from a private session and podcasts are left out. Only the song, when it p
 
 ### Streaming account, connected
 
-The second service in the list reads your music straight from your account, so you don't wait for an email. It brings in your liked songs, saved albums, the playlists you made and the ones you collaborate on, with each song's ISRC, which makes matching exact. Your listening history and playlists other people made can't come this way; the download above has them.
+The second service in the list reads your music straight from your account, so you don't wait for an email. It brings in your liked songs, saved albums, followed artists, the playlists you made and the ones you collaborate on, with each song's ISRC, which makes matching exact. Your listening history and playlists other people made can't come this way; the download above has them.
 
 It needs a free developer app of your own. Its owner needs a paid account.
 
@@ -42,6 +42,8 @@ It needs a free developer app of your own. Its owner needs a paid account.
 4. Copy the app's Client ID into Platter and choose **Save**, then **Connect your account**. The sign-in opens in your browser.
 
 Platter asks only to read, never to change anything. The Client ID and the sign-in are kept in this computer's keychain, so each computer is set up on its own, and **Sign out** removes the sign-in. With **Keep in step** on, Platter looks for changes every hour while it runs. Reading again updates what it finds and never removes a playlist you imported.
+
+Artists you follow there are followed here too, so their new releases show up. Platter only does that when it's certain who the artist is, through MusicBrainz or a song of theirs you already have. The card names the ones it couldn't be sure of. If you unfollow someone in Platter they stay unfollowed.
 
 If you connected before Platter could read liked songs, the card says so. Choose **Sign in again** once and they come in too.
 

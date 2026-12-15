@@ -28,9 +28,9 @@ use crate::web::{Web, WebRequest};
 pub const ACCOUNTS: &str = "https://accounts.spotify.com";
 /// The Web API.
 pub const API: &str = "https://api.spotify.com/v1";
-/// Reading playlists (private and collaborative ones included), liked songs
-/// and saved albums. Nothing that can change the account is asked for.
-pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-library-read";
+/// Reading playlists (private and collaborative ones included), liked songs,
+/// saved albums and followed artists. Nothing that can change the account is asked for.
+pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-library-read user-follow-read";
 /// The keychain account holding the refresh token.
 pub const REFRESH_ACCOUNT: &str = "import-account-refresh";
 /// Longest Retry-After waited out inline, in seconds.

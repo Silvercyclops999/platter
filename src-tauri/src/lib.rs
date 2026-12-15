@@ -1300,6 +1300,9 @@ pub fn run() {
                 clock: Arc::new(db::queries::now_s),
             });
             social::commands::spawn_watch(social.clone(), db.clone());
+            if let Some(account) = app.try_state::<import::account::AccountImport>() {
+                account.set_follower(Arc::new(import::account::follows::AppFollower { info: artist_info.clone(), social: social.clone() }));
+            }
             app.manage(social);
 
             // Release radar: new releases on MusicBrainz, about once a day.

@@ -243,7 +243,7 @@ fn the_sign_in_link_asks_only_to_read() {
     );
     let url = api.authorize_url(CLIENT, "http://127.0.0.1:5000/callback", "chal", "st");
     assert!(url.starts_with("https://accounts.spotify.com/authorize?"));
-    assert_eq!(query(&url, "scope").as_deref(), Some("playlist-read-private playlist-read-collaborative user-library-read"));
+    assert_eq!(query(&url, "scope").as_deref(), Some("playlist-read-private playlist-read-collaborative user-library-read user-follow-read"));
     assert_eq!(query(&url, "code_challenge_method").as_deref(), Some("S256"));
     assert_eq!(query(&url, "response_type").as_deref(), Some("code"));
     assert_eq!(query(&url, "redirect_uri").as_deref(), Some("http://127.0.0.1:5000/callback"));
@@ -515,6 +515,7 @@ async fn liked_songs_and_saved_albums_come_in_newest_first() {
     r.signed_in("ref-1");
     // The playlist made of the liked songs steps aside for the real ones.
     account_with(&r, liked(2, &[("Golden Hour", "2"), ("Not Here", "1")]), &[playlist("pl", crate::import::LIKED_LIST_NAME, "me", false)]).await;
+    follows_are(&r, &[]).await;
     let st = r.acct.read().await;
     assert_eq!((st.state, st.more_access), (State::Connected, false));
     assert_eq!(likes_of(&r.db), ["Golden Hour", "Not Here"]);
@@ -530,7 +531,7 @@ async fn an_older_sign_in_keeps_playlists_and_asks_for_more_access() {
     r.signed_in("ref-1");
     r.token_answers("acc-1", None).await;
     r.me().await;
-    for p in ["/v1/me/tracks", "/v1/me/albums"] {
+    for p in ["/v1/me/tracks", "/v1/me/albums", "/v1/me/following"] {
         Mock::given(method("GET"))
             .and(path(p))
             .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": { "status": 403, "message": "Insufficient client scope" } })))
@@ -625,6 +626,132 @@ async fn after_removing_what_was_imported_a_look_reads_everything() {
     r.db.write(|c| crate::import::store::forget(c, SOURCE)).unwrap();
     r.acct.look().await;
     assert_eq!((likes_of(&r.db).len(), imported_lists(&r.db).len()), (1, 1));
+}
+
+/// MusicBrainz and the follow list, faked.
+#[derive(Default)]
+struct Fans {
+    /// Page to artist id.
+    links: Mutex<std::collections::HashMap<String, String>>,
+    /// Library artist to MusicBrainz id.
+    library: Mutex<std::collections::HashMap<String, String>>,
+    busy: AtomicBool,
+    asked: Mutex<Vec<String>>,
+    list: Mutex<Vec<crate::social::follows::FollowedArtist>>,
+}
+
+#[async_trait::async_trait]
+impl follows::Follower for Fans {
+    async fn artist_by_page(&self, page: &str) -> crate::artistinfo::Fetch<String> {
+        self.asked.lock().push(page.into());
+        if self.busy.load(Ordering::SeqCst) {
+            return Err(crate::artistinfo::FetchError::Unavailable("busy".into()));
+        }
+        Ok(self.links.lock().get(page).cloned())
+    }
+    async fn library_mbid(&self, artist_id: &str, _name: &str) -> Option<String> {
+        self.library.lock().get(artist_id).cloned()
+    }
+    fn follow(&self, a: crate::social::follows::FollowedArtist) -> crate::error::AppResult<bool> {
+        self.list.lock().push(a);
+        Ok(true)
+    }
+}
+
+const MB: &str = "a935f555-aeec-4f43-a831-88d09029d46b";
+
+fn fan_page(id: &str) -> String {
+    format!("https://music.example/artist/{id}")
+}
+
+async fn follows_are(r: &Rig, artists: &[(&str, &str)]) {
+    let items: Vec<Value> = artists.iter().map(|(id, n)| json!({ "id": id, "name": n, "external_urls": { "web": fan_page(id) } })).collect();
+    r.get("/me/following", json!({ "artists": { "items": items, "next": null, "total": items.len() } })).await;
+}
+
+/// Puts the library's Low Tide in the artists table.
+fn low_tide(r: &Rig) {
+    r.library();
+    r.db.write(|c| {
+        c.execute("INSERT OR IGNORE INTO artists (id, title, sort_title) VALUES (?1, 'Low Tide', 'Low Tide')", [format!("{A}:ar:lt")])?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_followed_artist_is_followed_once_and_by_id() {
+    let r = rig().await;
+    low_tide(&r);
+    r.signed_in("ref-1");
+    let fans = Arc::new(Fans::default());
+    fans.links.lock().extend([(fan_page("s1"), MB.to_string()), (fan_page("s2"), "ac4a8058-6e1c-42d3-b867-b176efcb8a51".to_string())]);
+    r.acct.set_follower(fans.clone());
+    account_with(&r, liked(0, &[]), &[]).await;
+    follows_are(&r, &[("s1", "Low Tide"), ("s2", "Far Away"), ("s3", "Same Name As Many")]).await;
+    let st = r.acct.read().await;
+    assert_eq!((st.followed, st.unmatched), (2, vec!["Same Name As Many".to_string()]), "no link is said, never guessed");
+    let got: Vec<_> = fans.list.lock().iter().map(|f| (f.id.clone(), f.mbid.clone().unwrap())).collect();
+    assert_eq!(got, [(format!("{A}:ar:lt"), MB.to_string()), ("credit:far away".to_string(), "ac4a8058-6e1c-42d3-b867-b176efcb8a51".to_string())]);
+
+    // Unfollowed in Platter since: it stays that way, and nobody is looked up twice.
+    fans.list.lock().clear();
+    r.acct.read().await;
+    assert!(fans.list.lock().is_empty());
+    assert_eq!(fans.asked.lock().len(), 3);
+    // A week on, the one MusicBrainz didn't know is tried again.
+    r.clock.fetch_add(follows::AGAIN_MS, Ordering::SeqCst);
+    fans.links.lock().insert(fan_page("s3"), "0f3f7c1e-95fd-4a3f-8a35-5f2a6a3a6b11".into());
+    assert_eq!(r.acct.read().await.followed, 3);
+}
+
+#[tokio::test]
+async fn a_library_artist_of_the_same_name_isnt_taken_for_them() {
+    let r = rig().await;
+    low_tide(&r);
+    r.signed_in("ref-1");
+    let fans = Arc::new(Fans::default());
+    fans.links.lock().insert(fan_page("s1"), MB.into());
+    fans.library.lock().insert(format!("{A}:ar:lt"), "ac4a8058-6e1c-42d3-b867-b176efcb8a51".into());
+    r.acct.set_follower(fans.clone());
+    account_with(&r, liked(0, &[]), &[]).await;
+    follows_are(&r, &[("s1", "Low Tide")]).await;
+    r.acct.read().await;
+    assert_eq!(fans.list.lock()[0].id, "credit:low tide");
+}
+
+#[tokio::test]
+async fn a_liked_song_in_the_library_says_who_they_are() {
+    let r = rig().await;
+    low_tide(&r);
+    r.signed_in("ref-1");
+    let fans = Arc::new(Fans::default());
+    r.acct.set_follower(fans.clone());
+    let mut t = track("Golden Hour", "Low Tide", None);
+    t["artists"][0]["id"] = json!("s1");
+    account_with(&r, json!({ "items": [{ "added_at": "1", "track": t }], "next": null, "total": 1 }), &[]).await;
+    follows_are(&r, &[("s1", "Low Tide"), ("s9", "Low Tide")]).await;
+    let st = r.acct.read().await;
+    assert_eq!((st.followed, st.unmatched), (1, vec!["Low Tide".to_string()]), "the other Low Tide isn't in the likes");
+    let first = fans.list.lock()[0].clone();
+    assert_eq!((first.id, first.mbid), (format!("{A}:ar:lt"), None));
+}
+
+#[tokio::test]
+async fn followed_artists_wait_while_musicbrainz_is_busy() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    let fans = Arc::new(Fans::default());
+    fans.busy.store(true, Ordering::SeqCst);
+    fans.links.lock().insert(fan_page("s1"), MB.into());
+    r.acct.set_follower(fans.clone());
+    account_with(&r, liked(1, &[("Golden Hour", "1")]), &[]).await;
+    follows_are(&r, &[("s1", "Low Tide")]).await;
+    let st = r.acct.read().await;
+    assert_eq!((st.state, st.followed, st.unmatched.len()), (State::Connected, 0, 0), "waiting isn't unmatched");
+    assert_eq!(likes_of(&r.db).len(), 1, "the rest came in");
+    fans.busy.store(false, Ordering::SeqCst);
+    assert_eq!(r.acct.look().await.followed, 1);
 }
 
 #[tokio::test]

@@ -1,5 +1,5 @@
-//! Connect your account: the user's playlists, liked songs and saved albums
-//! read through the streaming service's official Web API, with the user's
+//! Connect your account: the user's playlists, liked songs, saved albums and
+//! followed artists read through the streaming service's official Web API, with the user's
 //! own developer app (their Client ID, PKCE, no secret).
 //!
 //! Listening history comes from the account data download. Only playlists
@@ -29,6 +29,7 @@
 pub mod api;
 pub mod callback;
 pub mod commands;
+pub mod follows;
 pub mod pkce;
 
 #[cfg(test)]
@@ -49,6 +50,7 @@ use crate::plex::keychain::TokenStore;
 use crate::plex::state::EventSink;
 use crate::web::Web;
 use api::{Api, Endpoints, PAGE};
+use follows::Follower;
 
 /// The import source id.
 pub const SOURCE: &str = "streaming-account";
@@ -181,9 +183,13 @@ pub struct AccountStatus {
     pub total: u64,
     /// Unix ms of the last read that finished.
     pub last_read: Option<i64>,
-    /// This sign-in may not read liked songs and saved albums; signing in
-    /// again lets it.
+    /// This sign-in may not read liked songs, saved albums or followed
+    /// artists; signing in again lets it.
     pub more_access: bool,
+    /// Artists followed in the account that Platter follows too.
+    pub followed: u64,
+    /// The ones it couldn't be sure of, by name.
+    pub unmatched: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,6 +229,18 @@ struct Inner {
     busy: AtomicBool,
     /// The last read wasn't allowed to read liked songs or saved albums.
     more_access: AtomicBool,
+    /// Following in Platter, once the app has it.
+    follower: Mutex<Option<Arc<dyn Follower>>>,
+}
+
+/// What one read found.
+struct Found {
+    parsed: Parsed,
+    seen: Seen,
+    /// Followed artists; None when they couldn't be read.
+    artists: Option<Vec<follows::Artist>>,
+    /// Songs by the service's artist id ([`follows::songs_by`]).
+    songs_by: std::collections::HashMap<String, Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -239,7 +257,16 @@ impl Drop for Busy<'_> {
 impl AccountImport {
     pub fn new(deps: Deps) -> Self {
         let api = Api::new(deps.web.clone(), deps.keys.clone(), deps.ends.clone(), deps.clock.clone());
-        AccountImport(Arc::new(Inner { deps, api, phase: Mutex::new(Phase::Idle), name: Mutex::new(None), busy: AtomicBool::new(false), more_access: AtomicBool::new(false) }))
+        AccountImport(Arc::new(Inner { deps, api, phase: Mutex::new(Phase::Idle), name: Mutex::new(None), busy: AtomicBool::new(false), more_access: AtomicBool::new(false), follower: Mutex::new(None) }))
+    }
+
+    /// Where followed artists go.
+    pub fn set_follower(&self, f: Arc<dyn Follower>) {
+        *self.0.follower.lock() = Some(f);
+    }
+
+    fn known(&self) -> follows::Known {
+        self.0.deps.db.read(|c| crate::db::store::kv_get(c, follows::KNOWN_KEY)).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
     /// The settings, with the Client ID from the keychain.
@@ -295,6 +322,7 @@ impl AccountImport {
         let cfg = self.cfg();
         let signed_in = self.0.api.signed_in();
         let phase = self.0.phase.lock().clone();
+        let (followed, unmatched) = follows::summary(&self.known());
         let mut st = AccountStatus {
             state: State::SignedOut,
             redirect_uri: REDIRECT_TO_REGISTER,
@@ -305,6 +333,8 @@ impl AccountImport {
             total: 0,
             last_read: self.last_read(),
             more_access: signed_in && self.0.more_access.load(Ordering::SeqCst),
+            followed,
+            unmatched,
         };
         if cfg.client_id.is_empty() {
             st.state = State::NotSetUp;
@@ -457,7 +487,15 @@ impl AccountImport {
         let was = self.seen();
         let full = all || self.now() - was.full_at >= FULL_MS;
         let r = match self.fetch(&cfg.client_id, &was, full).await {
-            Ok((parsed, seen)) => self.store(parsed, seen, full).await,
+            Ok(Found { parsed, seen, artists, songs_by }) => match self.store(parsed, seen, full).await {
+                Ok(()) => {
+                    if let Some(a) = artists {
+                        self.follow(a, &songs_by).await;
+                    }
+                    Ok(())
+                }
+                e => e,
+            },
             Err(f) => Err(f),
         };
         self.set_phase(match r {
@@ -496,7 +534,7 @@ impl AccountImport {
 
     /// Everything readable that's new since `was` (everything when `full`),
     /// as an import, and what was seen.
-    async fn fetch(&self, client_id: &str, was: &Seen, full: bool) -> Result<(Parsed, Seen), Fail> {
+    async fn fetch(&self, client_id: &str, was: &Seen, full: bool) -> Result<Found, Fail> {
         let api = &self.0.api;
         let base = api.ends.api.clone();
         let me = match api.get(client_id, &format!("{base}/me")).await {
@@ -510,9 +548,11 @@ impl AccountImport {
         let my_id = me.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         *self.0.name.lock() = me.get("display_name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).or(Some(my_id.clone()));
         let mut out = Parsed::default();
+        let mut songs_by = Default::default();
         let mut seen = Seen { playlists: Default::default(), full_at: if full { self.now() } else { was.full_at }, ..was.clone() };
         self.0.more_access.store(false, Ordering::SeqCst);
         if let Some(items) = self.own_list(client_id, "/me/tracks", &mut seen.liked, full).await? {
+            follows::songs_by(&items, &mut songs_by);
             out.liked = Some(songs_of(&items, &mut out.skipped));
         }
         let own_likes = !self.0.more_access.load(Ordering::SeqCst);
@@ -550,6 +590,7 @@ impl AccountImport {
                     match api.all_items(client_id, &url).await {
                         Ok(items) => {
                             seen.playlists.extend(version.map(|v| (id.to_string(), v)));
+                            follows::songs_by(&items, &mut songs_by);
                             let songs = songs_of(&items, &mut out.skipped);
                             if super::is_liked_list(name) {
                                 // The liked songs, copied into a playlist by the user.
@@ -567,7 +608,99 @@ impl AccountImport {
             }
             self.set_phase(Phase::Reading { done: i as u64 + 1, total });
         }
-        Ok((out, seen))
+        let artists = self.followed_artists(client_id).await?;
+        Ok(Found { parsed: out, seen, artists, songs_by })
+    }
+
+    /// The artists the account follows, or None when it may not say.
+    async fn followed_artists(&self, client_id: &str) -> Result<Option<Vec<follows::Artist>>, Fail> {
+        let api = &self.0.api;
+        let mut url = format!("{}/me/following?type=artist&limit={PAGE}", api.ends.api);
+        let mut out = Vec::new();
+        // No one can follow more than a few thousand; a list that never ends stops here.
+        for _ in 0..200 {
+            let v = match api.get(client_id, &url).await {
+                Ok(v) => v,
+                Err(Fail::Forbidden(_)) => {
+                    self.0.more_access.store(true, Ordering::SeqCst);
+                    return Ok(None);
+                }
+                Err(f) => return Err(f),
+            };
+            let items = v.pointer("/artists/items").and_then(Value::as_array);
+            out.extend(items.into_iter().flatten().filter_map(follows::artist_of));
+            match v.pointer("/artists/next").and_then(Value::as_str) {
+                Some(n) if !n.is_empty() => url = n.to_string(),
+                _ => break,
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Follows in Platter whoever is new in the account and certain. Stops
+    /// at the first failure; the next read goes on from there.
+    async fn follow(&self, artists: Vec<follows::Artist>, songs_by: &std::collections::HashMap<String, Vec<String>>) {
+        let Some(f) = self.0.follower.lock().clone() else { return };
+        let was = self.known();
+        if artists.is_empty() && !was.is_empty() {
+            return;
+        }
+        let mut known: follows::Known = artists
+            .iter()
+            .map(|a| (a.id.clone(), follows::One { name: a.name.clone(), ..was.get(&a.id).cloned().unwrap_or_default() }))
+            .collect();
+        let mut asked = 0;
+        for a in &artists {
+            if self.0.api.cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            let one = known.entry(a.id.clone()).or_default();
+            if one.followed {
+                continue;
+            }
+            let songs = songs_by.get(&a.id).cloned().unwrap_or_default();
+            let name = a.name.clone();
+            let Ok((proven, named)) = self.0.deps.db.read_async(move |c| Ok((follows::proven(c, SOURCE, &name, &songs)?, follows::named(c, &name)?))).await else { break };
+            let now = self.now();
+            let (mut mbid, mut looked) = (None, a.page.is_none());
+            if let Some(page) = &a.page
+                && one.looked_at.is_none_or(|t| now - t >= follows::AGAIN_MS)
+            {
+                if asked >= follows::LOOKUPS {
+                    continue;
+                }
+                asked += 1;
+                match f.artist_by_page(page).await {
+                    Ok(m) => (mbid, looked) = (m, true),
+                    // Busy or offline: they wait, never matched by less.
+                    Err(e) => {
+                        tracing::info!("connected account: followed artists wait for MusicBrainz: {e:?}");
+                        break;
+                    }
+                }
+            }
+            if looked {
+                one.looked_at = Some(now);
+            }
+            let artist = match (mbid, proven) {
+                (Some(m), p) => follows::sure(f.as_ref(), a, m, p, named, now / 1000).await,
+                (None, Some(id)) => crate::social::follows::FollowedArtist { id, title: a.name.clone(), thumb: None, followed_at: now / 1000, just_show: false, mbid: None },
+                (None, None) => continue,
+            };
+            match f.follow(artist) {
+                Ok(took) => one.followed = took,
+                Err(e) => {
+                    tracing::warn!("connected account: not followed: {e}");
+                    break;
+                }
+            }
+        }
+        if known != was
+            && let Ok(json) = serde_json::to_string(&known)
+            && let Err(e) = self.0.deps.db.write(|c| crate::db::store::kv_set(c, follows::KNOWN_KEY, &json))
+        {
+            tracing::warn!("connected account: followed artists not kept: {e}");
+        }
     }
 
     /// Matches and writes on one blocking thread. Playlists that are gone

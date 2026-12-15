@@ -65,6 +65,8 @@ export class MockAccount {
       total: 0,
       lastRead: this.lastRead(),
       moreAccess: this.signedIn && this.moreAccess,
+      followed: this.signedIn && !this.moreAccess && this.lastRead() ? 4 : 0,
+      unmatched: this.signedIn && !this.moreAccess && this.lastRead() ? ["Paper Lanterns", "The Quiet Hours"] : [],
     };
     if (!this.clientId) return { ...base, state: "notSetUp", name: null };
     if (this.phase) {

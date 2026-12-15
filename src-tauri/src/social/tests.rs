@@ -461,10 +461,26 @@ fn new_releases_are_announced_once_only_when_on_and_not_private() {
 }
 
 #[test]
+fn a_sure_follow_keeps_the_one_there_and_never_takes_anothers_place() {
+    let (db, _d) = db();
+    let store = follows::KvFollows(db);
+    let who = |id: &str, mbid: Option<&str>| FollowedArtist { id: id.into(), title: "A".into(), thumb: None, followed_at: NOW, just_show: false, mbid: mbid.map(Into::into) };
+    follows::set_follow(&store, FollowedArtist { just_show: true, followed_at: 5, ..who("7", None) }, true).unwrap();
+    assert!(follows::follow_sure(&store, who("7", Some("m1"))).unwrap());
+    let all = store.list().unwrap();
+    assert_eq!(all, [FollowedArtist { just_show: true, followed_at: 5, ..who("7", Some("m1")) }], "their choice and date stay");
+    assert!(follows::follow_sure(&store, who("credit:a", Some("m1"))).unwrap(), "followed already, under another id");
+    assert_eq!(store.list().unwrap().len(), 1);
+    assert!(!follows::follow_sure(&store, who("7", Some("m2"))).unwrap(), "another artist of the same name");
+    assert!(follows::follow_sure(&store, who("8", Some("m2"))).unwrap());
+    assert_eq!(store.list().unwrap().len(), 2);
+}
+
+#[test]
 fn an_album_added_before_the_follow_isnt_announced() {
     let (db, _d) = db();
     add_album(&db, "1", "7", NOW + 10);
-    let follows = vec![FollowedArtist { id: "7".into(), title: "A".into(), thumb: None, followed_at: NOW + 20, just_show: false }];
+    let follows = vec![FollowedArtist { id: "7".into(), title: "A".into(), thumb: None, followed_at: NOW + 20, just_show: false, mbid: None }];
     let found = db.read(|c| follows::to_announce(c, &follows, NOW)).unwrap();
     assert!(found.albums.is_empty());
     add_album(&db, "2", "7", NOW + 30);

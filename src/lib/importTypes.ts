@@ -38,8 +38,12 @@ export interface AccountStatus {
   total: number;
   /** Unix ms of the last finished read. */
   lastRead: number | null;
-  /** The sign-in is from before liked songs and saved albums were read; signing in again lets Platter read them. */
+  /** The sign-in is from before liked songs, saved albums and followed artists were read; signing in again lets Platter read them. */
   moreAccess: boolean;
+  /** Artists followed in the account that Platter follows too. */
+  followed: number;
+  /** The ones it couldn't be sure of, by name. */
+  unmatched: string[];
 }
 
 export interface ImportCounts {

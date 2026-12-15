@@ -212,7 +212,7 @@ fn rig() -> Rig {
     let mb = Arc::new(FakeMb::default());
     mb.route("/release-group?query=", Some(answer(vec![])));
     let follows = Arc::new(Follows::default());
-    follows.save(&[FollowedArtist { id: "ar1".into(), title: "Northlight".into(), thumb: None, followed_at: 1, just_show: false }]).unwrap();
+    follows.save(&[FollowedArtist { id: "ar1".into(), title: "Northlight".into(), thumb: None, followed_at: 1, just_show: false, mbid: None }]).unwrap();
     let top = Arc::new(Top::default());
     top.0.lock().push(RadarArtist { id: Some("ar2".into()), name: "Harbor Sound".into() });
     let lidarr = Arc::new(FakeLidarr::default());
@@ -465,7 +465,7 @@ async fn old_auto_request_artists_become_followed_once() {
 async fn every_followed_artist_is_looked_at_and_played_most_only_fill_up() {
     let r = rig();
     let many: Vec<FollowedArtist> =
-        (0..70).map(|n| FollowedArtist { id: format!("f{n}"), title: format!("Followed {n}"), thumb: None, followed_at: 1, just_show: false }).collect();
+        (0..70).map(|n| FollowedArtist { id: format!("f{n}"), title: format!("Followed {n}"), thumb: None, followed_at: 1, just_show: false, mbid: None }).collect();
     r.follows.save(&many).unwrap();
     let a = r.radar.artists();
     assert_eq!(a.len(), 70, "past the 60 the played-most list fills to, and Harbor Sound has no room");
@@ -546,7 +546,7 @@ async fn singles_too_just_show_and_releases_found_before_the_follow() {
     // Following now doesn't reach back to what was found before.
     let now = *r.now.lock();
     let mut all = r.follows.list().unwrap();
-    all.push(FollowedArtist { id: "ar3".into(), title: "Cold Coast".into(), thumb: None, followed_at: now, just_show: false });
+    all.push(FollowedArtist { id: "ar3".into(), title: "Cold Coast".into(), thumb: None, followed_at: now, just_show: false, mbid: None });
     r.follows.save(&all).unwrap();
     r.later(CHECK_EVERY);
     assert!(r.radar.check().await.unwrap().auto.is_empty(), "found before the follow");
@@ -732,9 +732,9 @@ async fn the_bridge_plan_has_the_follows_that_get_new_albums_with_their_ids() {
     let r = auto_rig();
     r.follows
         .save(&[
-            FollowedArtist { id: "ar1".into(), title: "Northlight".into(), thumb: None, followed_at: 10, just_show: false },
-            FollowedArtist { id: "ar2".into(), title: "Harbor Sound".into(), thumb: Some("/t".into()), followed_at: 20, just_show: true },
-            FollowedArtist { id: "ar9".into(), title: "Nobody Known".into(), thumb: None, followed_at: 30, just_show: false },
+            FollowedArtist { id: "ar1".into(), title: "Northlight".into(), thumb: None, followed_at: 10, just_show: false, mbid: None },
+            FollowedArtist { id: "ar2".into(), title: "Harbor Sound".into(), thumb: Some("/t".into()), followed_at: 20, just_show: true, mbid: None },
+            FollowedArtist { id: "ar9".into(), title: "Nobody Known".into(), thumb: None, followed_at: 30, just_show: false, mbid: None },
         ])
         .unwrap();
     r.settings(|s| {
@@ -753,6 +753,12 @@ async fn the_bridge_plan_has_the_follows_that_get_new_albums_with_their_ids() {
         ],
         "just-show follows stay on the device"
     );
+    // A follow that came with its id never goes by name.
+    let other = "ac4a8058-6e1c-42d3-b867-b176efcb8a51";
+    let mut all = r.follows.list().unwrap();
+    all.iter_mut().find(|f| f.id == "ar1").unwrap().mbid = Some(other.into());
+    r.follows.save(&all).unwrap();
+    assert_eq!(r.radar.bridge_plan().await.follows[0].mbid.as_deref(), Some(other));
     // Off here: off there, and nobody's follows travel.
     r.settings(|s| s.follow_get = false);
     let p = r.radar.bridge_plan().await;

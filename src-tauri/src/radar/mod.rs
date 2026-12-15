@@ -444,7 +444,7 @@ impl Radar {
         let just_show = crate::settings::try_load(&self.inner.db)?.legacy_auto_request == Some(false);
         for a in old {
             if !a.id.trim().is_empty() && !all.iter().any(|f| f.id == a.id) && all.len() < crate::social::follows::MAX_FOLLOWS {
-                all.push(FollowedArtist { id: a.id, title: a.name, thumb: None, followed_at: a.enabled_at, just_show });
+                all.push(FollowedArtist { id: a.id, title: a.name, thumb: None, followed_at: a.enabled_at, just_show, mbid: None });
             }
         }
         let n = all.len() - before;
@@ -539,8 +539,13 @@ impl Radar {
 
         // Who, with their MusicBrainz ids.
         let mut wants: BTreeMap<String, Want> = BTreeMap::new();
+        let sure: BTreeMap<String, String> =
+            self.inner.follows.list().unwrap_or_default().into_iter().filter_map(|f| Some((f.id, f.mbid?))).collect();
         for a in self.artists() {
-            let mbid = self.inner.mbids.artist_mbid(a.id.as_deref().unwrap_or_default(), &a.name).await;
+            let mbid = match a.id.as_ref().and_then(|id| sure.get(id)) {
+                Some(m) => Some(m.clone()),
+                None => self.inner.mbids.artist_mbid(a.id.as_deref().unwrap_or_default(), &a.name).await,
+            };
             if let Some(m) = mbid.map(|m| m.to_ascii_lowercase()).filter(|m| is_mbid(m)) {
                 wants.entry(m.clone()).or_insert(Want { name: a.name, mbid: Some(m), artist_id: a.id });
             }
@@ -770,7 +775,7 @@ impl Radar {
                 .list()
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|f| !f.just_show && !ids.contains_key(&fold_artist(&f.title)))
+                .filter(|f| !f.just_show && f.mbid.is_none() && !ids.contains_key(&fold_artist(&f.title)))
                 .filter(|f| self.missed.lock().get(&f.id).is_none_or(|t| now - *t >= DAY))
                 .take(PLAN_LOOKUPS)
                 .collect();
@@ -803,7 +808,7 @@ impl Radar {
                 .filter(|f| !f.just_show)
                 .take(MAX_FOLLOWED)
                 .map(|f| {
-                    let mbid = ids.get(&fold_artist(&f.title)).cloned();
+                    let mbid = f.mbid.or_else(|| ids.get(&fold_artist(&f.title)).cloned());
                     bridge::PlanFollow { id: f.id, title: f.title, mbid, followed_at: f.followed_at }
                 })
                 .collect()

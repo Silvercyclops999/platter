@@ -30,7 +30,7 @@ export const IMPORT_SOURCES: ImportSourceText[] = [
     id: "streaming-account",
     name: "Spotify, from your account",
     help:
-      "Connect your account to bring in your liked songs, saved albums and the playlists you made or collaborate on, right away, with each song's ISRC for exact matching. It needs a free developer app of your own (its owner needs Premium): on developer.spotify.com open the Dashboard, create an app with the Web API ticked, add the redirect URI below, add your account under User Management, then paste the app's Client ID here.",
+      "Connect your account to bring in your liked songs, saved albums, followed artists and the playlists you made or collaborate on, right away, with each song's ISRC for exact matching. It needs a free developer app of your own (its owner needs Premium): on developer.spotify.com open the Dashboard, create an app with the Web API ticked, add the redirect URI below, add your account under User Management, then paste the app's Client ID here.",
     short: "Connect your account to bring in your liked songs, albums and playlists right away.",
     note: "Your listening history and playlists other people made come from the account data zip above.",
   },
@@ -128,7 +128,7 @@ export function storeLinks(artist: string, title: string): Record<(typeof STORE_
 /** The connect card's words for the account source. */
 export const ACCOUNT_TEXT = {
   service: "Spotify",
-  brings: "Your liked songs, saved albums and playlists, right away, with exact song codes for matching.",
+  brings: "Your liked songs, saved albums, playlists and followed artists, right away, with exact song codes for matching.",
   cant: "Your listening history and other people's playlists can't come this way. Those come from the account data zip.",
 } as const;
 

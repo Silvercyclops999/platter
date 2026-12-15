@@ -1,6 +1,6 @@
 /**
  * Connect your account: the import source that reads the user's liked
- * songs, saved albums and playlists through the streaming service's Web
+ * songs, saved albums, playlists and followed artists through the streaming service's Web
  * API with their own developer app. The card on the import page and the setup block in Settings share
  * the state and the buttons here. Every network step happens in the core;
  * the sign-in opens in the system browser.
@@ -130,7 +130,7 @@ export function accountLine(s: AccountStatus): string {
       const when = s.lastRead
         ? ` Last read ${day(s.lastRead)}, ${clock(s.lastRead)}.`
         : " Your music hasn't been read yet.";
-      const more = s.moreAccess ? " Sign in again to bring your liked songs and saved albums too." : "";
+      const more = s.moreAccess ? " Sign in again to bring your liked songs, saved albums and followed artists too." : "";
       return `${who}${when}${more}${s.message ? ` ${s.message}` : ""}`;
     }
     case "refused":
@@ -144,6 +144,14 @@ export function accountLine(s: AccountStatus): string {
     case "offline":
       return s.message ?? "You're offline.";
   }
+}
+
+/** The followed artists Platter couldn't be sure of. */
+export function unmatchedLine(s: AccountStatus): string | null {
+  if (!s.unmatched.length) return null;
+  const shown = s.unmatched.slice(0, 8);
+  const rest = s.unmatched.length - shown.length;
+  return `Couldn't tell who these artists you follow are, so they're not followed here: ${shown.join(", ")}${rest ? ` and ${rest.toLocaleString()} more` : ""}. You can follow them yourself from their pages.`;
 }
 
 /** The buttons for each state. */
@@ -260,6 +268,7 @@ export function AccountCard() {
         ) : (
           <Skeleton width="60%" height={16} />
         )}
+        {s && unmatchedLine(s) && <p className="import-account__cant">{unmatchedLine(s)}</p>}
       </div>
       <div className="import-account__actions">
         <AccountButtons a={a} />

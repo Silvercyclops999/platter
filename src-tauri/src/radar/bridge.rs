@@ -130,7 +130,7 @@ impl FollowStore for PlanFollows {
         Ok(plan(&self.0)
             .follows
             .into_iter()
-            .map(|f| FollowedArtist { id: f.id, title: f.title, thumb: None, followed_at: f.followed_at, just_show: false })
+            .map(|f| FollowedArtist { id: f.id, title: f.title, thumb: None, followed_at: f.followed_at, just_show: false, mbid: f.mbid })
             .collect())
     }
     /// The list belongs to the devices.

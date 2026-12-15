@@ -176,11 +176,19 @@ impl Social {
 
     /// Follow or unfollow an artist; tells the UI and refreshes the badge.
     pub fn set_follow(&self, id: String, title: String, thumb: Option<String>, on: bool) -> AppResult<Vec<FollowedArtist>> {
-        let artist = FollowedArtist { id, title, thumb, followed_at: self.now(), just_show: false };
+        let artist = FollowedArtist { id, title, thumb, followed_at: self.now(), just_show: false, mbid: None };
         let all = follows::set_follow(self.inner.follows.as_ref(), artist, on)?;
         self.inner.events.emit(EVENT_FOLLOWS, serde_json::to_value(&all).unwrap_or_default());
         self.badge();
         Ok(all)
+    }
+
+    /// Follow an artist known for certain ([`follows::follow_sure`]).
+    pub fn follow_sure(&self, artist: FollowedArtist) -> AppResult<bool> {
+        let took = follows::follow_sure(self.inner.follows.as_ref(), artist)?;
+        self.inner.events.emit(EVENT_FOLLOWS, serde_json::to_value(self.follows()?).unwrap_or_default());
+        self.badge();
+        Ok(took)
     }
 
     /// Get a followed artist's new albums, or just show them.

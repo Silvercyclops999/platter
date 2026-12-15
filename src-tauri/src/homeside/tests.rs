@@ -1211,8 +1211,8 @@ async fn the_bridge_gets_the_followed_artists_sealed_and_its_requests_show_on_th
     let follows = KvFollows(d.db.clone());
     follows
         .save(&[
-            FollowedArtist { id: "ar1".into(), title: "Northlight".into(), thumb: None, followed_at: 7, just_show: false },
-            FollowedArtist { id: "ar2".into(), title: "Harbor Sound".into(), thumb: None, followed_at: 8, just_show: true },
+            FollowedArtist { id: "ar1".into(), title: "Northlight".into(), thumb: None, followed_at: 7, just_show: false, mbid: None },
+            FollowedArtist { id: "ar2".into(), title: "Harbor Sound".into(), thumb: None, followed_at: 8, just_show: true, mbid: None },
         ])
         .unwrap();
     let radar = Radar::new(RadarDeps {

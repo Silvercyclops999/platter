@@ -12,7 +12,7 @@ import { DEFAULT_SETTINGS } from "../lib/types";
 import { IMPORT_SOURCES, importSourceName } from "../lib/importStrings";
 import { ImportPage } from "../pages/ImportPage";
 import { LibraryImportSettings, importMatches } from "../pages/LibraryImportSettings";
-import { accountLine } from "../pages/AccountConnect";
+import { accountLine, unmatchedLine } from "../pages/AccountConnect";
 import { resetImportListeners, skippedLine } from "../pages/importShared";
 import { loadSettings, useSettings } from "../stores/settings";
 import { useToasts } from "../stores/toasts";
@@ -49,7 +49,7 @@ describe("the source", () => {
     expect(src.help).toMatch(/Client ID/);
     expect(src.help).toMatch(/redirect URI/);
     expect(src.help).toMatch(/User Management/);
-    expect(src.help).toMatch(/liked songs, saved albums/);
+    expect(src.help).toMatch(/liked songs, saved albums, followed artists/);
     expect(src.note).toMatch(/listening history/);
     expect(importSourceName("streaming-account")).toBe(src.name);
     expect(importMatches("client id")).toBe(true);
@@ -165,7 +165,7 @@ describe("the import page card", () => {
     render(<ImportPage />);
     const c = await card();
     fireEvent.click(await within(c).findByRole("button", { name: "Read now" }));
-    await waitFor(async () => expect((await stateLine()).textContent).toMatch(/Last read .*Sign in again to bring your liked songs and saved albums too\./));
+    await waitFor(async () => expect((await stateLine()).textContent).toMatch(/Last read .*Sign in again to bring your liked songs, saved albums and followed artists too\./));
     fireEvent.click(within(c).getByRole("button", { name: "Sign in again" }));
     await waitFor(() => expect(within(c).queryByRole("button", { name: "Sign in again" })).toBeNull());
     expect((await stateLine()).textContent).not.toMatch(/Sign in again/);
@@ -245,7 +245,12 @@ describe("the import page card", () => {
 });
 
 describe("the state line", () => {
-  const base = { redirectUri: "http://127.0.0.1:8000/callback", name: null, message: null, retryAt: null, done: 0, total: 0, lastRead: null, moreAccess: false };
+  const base = { redirectUri: "http://127.0.0.1:8000/callback", name: null, message: null, retryAt: null, done: 0, total: 0, lastRead: null, moreAccess: false, followed: 0, unmatched: [] as string[] };
+  it("names the followed artists it couldn't be sure of", () => {
+    expect(unmatchedLine({ ...base, state: "connected" })).toBeNull();
+    expect(unmatchedLine({ ...base, state: "connected", unmatched: ["One", "Two"] })).toMatch(/not followed here: One, Two\. You can/);
+    expect(unmatchedLine({ ...base, state: "connected", unmatched: Array.from({ length: 10 }, (_, i) => `A${i}`) })).toMatch(/A7 and 2 more\./);
+  });
   it("reads as a sentence for every state", () => {
     expect(accountLine({ ...base, state: "reading", done: 2, total: 5 })).toBe("Reading your account: 2 of 5 playlists.");
     expect(accountLine({ ...base, state: "connected", name: "Sam" })).toBe("Connected as Sam. Your music hasn't been read yet.");

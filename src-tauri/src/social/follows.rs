@@ -44,6 +44,10 @@ pub struct FollowedArtist {
     /// for them. Off (the usual) gets them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub just_show: bool,
+    /// Their MusicBrainz id, when the follow came with one (a connected
+    /// account). It wins over any lookup by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mbid: Option<String>,
 }
 
 /// Where the follow list lives.
@@ -97,6 +101,29 @@ pub fn set_follow(store: &dyn FollowStore, artist: FollowedArtist, on: bool) -> 
     }
     store.save(&all)?;
     Ok(all)
+}
+
+/// Follow an artist known for certain (a connected account's). Already
+/// followed keeps that follow, with the MusicBrainz id added. False when
+/// their place is taken by another artist.
+pub fn follow_sure(store: &dyn FollowStore, artist: FollowedArtist) -> AppResult<bool> {
+    let mut all = store.list()?;
+    if artist.mbid.is_some() && all.iter().any(|f| f.mbid == artist.mbid) {
+        return Ok(true);
+    }
+    if let Some(f) = all.iter_mut().find(|f| f.id == artist.id) {
+        return match (&f.mbid, &artist.mbid) {
+            (None, Some(_)) => {
+                f.mbid = artist.mbid;
+                store.save(&all)?;
+                Ok(true)
+            }
+            (Some(_), Some(_)) => Ok(false),
+            _ => Ok(true),
+        };
+    }
+    set_follow(store, artist, true)?;
+    Ok(true)
 }
 
 /// Get a followed artist's new albums, or just show them. Not followed is

@@ -2707,6 +2707,8 @@ export interface FollowedArtist {
   followedAt: number;
   /** Their new albums only show; Lidarr isn't asked for them. */
   justShow?: boolean;
+  /** Their MusicBrainz id, when the follow came with one. */
+  mbid?: string;
 }
 
 export interface NewRelease {
