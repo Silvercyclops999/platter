@@ -375,6 +375,14 @@ Read-only checks on the real server:
   on its items. The server has no ordinary playlists yet, so the field on
   ordinary playlist items is taken from the public API docs: a number per
   row, used to remove or move that row.
+- With "Limit remote stream bitrate" set, a remote `GET` of a new file's part
+  answers 500 until Plex has measured the file. The server log says
+  "Bandwidth exceeded: 2147483647 kbps". Plex's scanner run on the item with
+  `--analyze` changes nothing; with `--analyze-deeply` the file is sent at
+  once (both seen on a real server). That is what the nightly deep analysis
+  does. Public notes on the API say `POST /butler/DeepMediaAnalysis` starts it
+  early, so Platter asks for that when a limit is set and a new album has
+  arrived. The request itself hasn't been tried on a real server yet.
 - Orphaned smart playlists left from an old library answer 500 on
   `/items`, as noted before.
 

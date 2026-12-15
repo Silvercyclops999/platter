@@ -485,6 +485,8 @@ pub struct ServerPrefs {
     pub periodic_scan: Option<bool>,
     /// "Empty trash automatically after every scan".
     pub empty_trash: Option<bool>,
+    /// "Limit remote stream bitrate" is set to something.
+    pub remote_limit: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1174,6 +1176,12 @@ impl PlexClient {
             auto_scan: find("FSEventLibraryUpdatesEnabled"),
             periodic_scan: find("ScheduledLibraryUpdatesEnabled"),
             empty_trash: find("autoEmptyTrash"),
+            remote_limit: c
+                .setting
+                .iter()
+                .find(|s| s.id == "WanPerStreamMaxUploadRate")
+                .and_then(|s| s.value.as_i64().or_else(|| s.value.as_str()?.trim().parse().ok()))
+                .is_some_and(|kbps| kbps > 0),
         })
     }
 

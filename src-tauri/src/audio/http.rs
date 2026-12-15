@@ -68,6 +68,10 @@ impl Default for HttpConfig {
     }
 }
 
+/// A server that answers 500 this many times before any sound came won't
+/// send this file: it's reachable, so the song has to come another way.
+const REFUSALS: u32 = 3;
+
 /// Builds the HTTP client used for streaming and pre-caching.
 pub fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
@@ -118,6 +122,8 @@ struct State {
     tail_failed: bool,
     /// Reconnects after a dropped connection (diagnostics / tests).
     resumes: u32,
+    /// 500s in a row before the first byte ([`REFUSALS`]).
+    refused: u32,
     /// The fetch task doesn't currently need the network (complete, or
     /// paused with the read-ahead window full).
     idle: bool,
@@ -659,6 +665,7 @@ async fn transfer(
     let mut resp = match resp {
         Ok(r) => r,
         Err(e) => {
+            shared.st.lock().refused = 0;
             tracing::debug!("stream request failed: {}", e.without_url());
             return Stop::Failed;
         }
@@ -677,8 +684,18 @@ async fn transfer(
         return Stop::Exit;
     }
     if !status.is_success() {
-        // 5xx: transient server trouble, retry.
+        // 5xx: transient server trouble, retry. Plex also answers 500, every
+        // time, for a new song it hasn't measured yet when it has a limit
+        // for remote streams (docs/PLEX-API.md).
         tracing::debug!("stream http {}", status.as_u16());
+        let mut st = shared.st.lock();
+        st.refused = if status == StatusCode::INTERNAL_SERVER_ERROR { st.refused + 1 } else { 0 };
+        if !st.opened && st.refused >= REFUSALS {
+            tracing::warn!("stream refused: http 500, {} times", st.refused);
+            st.fatal = Some(Fatal::Server("http 500".into()));
+            shared.cv.notify_all();
+            return Stop::Exit;
+        }
         return Stop::Failed;
     }
     if api_answer(resp.headers()) {

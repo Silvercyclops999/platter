@@ -392,6 +392,61 @@ async fn undecodable_original_falls_back_to_transcode() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_song_the_server_keeps_answering_500_for_plays_converted() {
+    // A remote stream limit and a new song Plex hasn't measured: the file
+    // is refused with a 500 every time.
+    let mut r = rig().await;
+    let good = wav_tone(RATE, 2, 20_000, 500.0, 0.5);
+    r.server.add("/t/a", Route { status: Some(500), ..Default::default() });
+    r.server.add("/x/a", Route { body: good.clone(), ..Default::default() });
+    r.engine.load(t("a"), "ia".into(), 0, true).unwrap();
+    let ev = collect_until(&mut r.events, is_drained, Duration::from_secs(20)).await;
+    assert!(!ev.iter().any(|e| matches!(e, EngineEvent::Failed { .. })), "{ev:?}");
+    assert_eq!(r.server.state.ranges_for("/t/a").len(), 3);
+    let (want, _, _) = decode_all(&good, "wav");
+    assert_same(&settled_samples(&r.cap, want.len()).await, &want);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_only_answers_500_counts_as_out_of_reach() {
+    // Otherwise every song would be skipped while the server restarts.
+    let mut r = rig().await;
+    r.server.add("/t/a", Route { status: Some(500), ..Default::default() });
+    r.server.add("/x/a", Route { status: Some(500), ..Default::default() });
+    r.engine.load(t("a"), "ia".into(), 0, true).unwrap();
+    let ev = collect_until(&mut r.events, |e| matches!(e, EngineEvent::Failed { .. }), Duration::from_secs(40)).await;
+    match ev.last().unwrap() {
+        EngineEvent::Failed { error, .. } => assert!(super::engine::unreachable(error), "{error:?}"),
+        e => panic!("{e:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_back_after_a_few_500s_plays_the_file() {
+    let mut r = rig().await;
+    let good = wav_tone(RATE, 2, 20_000, 500.0, 0.5);
+    r.server.add("/t/a", Route { body: good.clone(), status: Some(500), status_times: Some(4), ..Default::default() });
+    r.server.add("/x/a", Route { status: Some(500), ..Default::default() });
+    r.engine.load(t("a"), "ia".into(), 0, true).unwrap();
+    let ev = collect_until(&mut r.events, is_drained, Duration::from_secs(30)).await;
+    assert!(!ev.iter().any(|e| matches!(e, EngineEvent::Failed { .. })), "{ev:?}");
+    let (want, _, _) = decode_all(&good, "wav");
+    assert_same(&settled_samples(&r.cap, want.len()).await, &want);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_500_is_only_a_hiccup() {
+    let mut r = rig().await;
+    let good = wav_tone(RATE, 2, 20_000, 500.0, 0.5);
+    r.server.add("/t/a", Route { body: good.clone(), status: Some(500), status_times: Some(1), ..Default::default() });
+    r.engine.load(t("a"), "ia".into(), 0, true).unwrap();
+    collect_until(&mut r.events, is_drained, Duration::from_secs(20)).await;
+    assert_eq!(r.resolver.transcode_calls.load(Ordering::SeqCst), 0, "the file itself plays");
+    let (want, _, _) = decode_all(&good, "wav");
+    assert_same(&settled_samples(&r.cap, want.len()).await, &want);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn transcode_refused_once_with_400_is_tried_again() {
     let mut r = rig().await;
     let good = wav_tone(RATE, 2, 20_000, 500.0, 0.5);

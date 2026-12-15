@@ -601,6 +601,13 @@ impl PlexClient {
         self.edit_send(rb).await.map(|_| ())
     }
 
+    /// `POST /butler/DeepMediaAnalysis`: start Plex's own nightly measuring
+    /// of files now.
+    pub async fn measure_files(&self) -> AppResult<()> {
+        let rb = self.request(Method::POST, "/butler/DeepMediaAnalysis")?;
+        self.edit_send(rb).await.map(|_| ())
+    }
+
     /// `PUT /library/metadata/{id}/refresh`: read the agent and files again.
     pub async fn refresh_item(&self, id: &str) -> AppResult<()> {
         let k = rating_key(self.raw(id)?)?;

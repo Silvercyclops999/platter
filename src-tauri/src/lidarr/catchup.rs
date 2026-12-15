@@ -419,6 +419,7 @@ impl Lidarr {
     async fn finish_scans(&self, cx: &Ctx, now: i64, rep: &mut CatchUpReport) {
         let scan_on = crate::settings::load(&self.inner.db).lidarr_scan_after_import;
         let prefix = format!("scan:{}:", cx.server);
+        let before = rep.announced.len();
         for (k, mut p) in self.inner.shared.list::<PendingScan>(&prefix) {
             if p.due > now {
                 continue;
@@ -449,6 +450,11 @@ impl Lidarr {
                 }
                 _ => {}
             }
+        }
+        if rep.announced.len() > before
+            && let Err(e) = self.inner.plex_server.measure_new().await
+        {
+            tracing::info!("lidarr: Plex didn't measure the new files: {e}");
         }
     }
 

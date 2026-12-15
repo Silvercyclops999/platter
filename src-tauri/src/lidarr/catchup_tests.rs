@@ -414,6 +414,7 @@ async fn a_managed_import_plex_misses_gets_a_partial_scan_then_is_announced() {
     r.advance(61);
     let rep = r.a.lidarr.catch_up().await.unwrap();
     assert_eq!(rep.announced, vec!["Second Wind"]);
+    assert_eq!(r.a.plex.measured.load(std::sync::atomic::Ordering::SeqCst), 1, "Plex is asked to measure it, once");
     // Nothing global: no rescan command ever went to Lidarr.
     assert!(!r.web.log.lock().iter().any(|(_, p, b)| p.contains("/command") || b.contains("Rescan")));
     let status = r.a.lidarr.catch_up_status();

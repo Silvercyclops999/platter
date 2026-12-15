@@ -2616,6 +2616,63 @@ fn end_early(env: &Arc<Env>, key: u64, generation: u64, error: AppError) {
     }
 }
 
+/// The server answered, with a 500.
+fn answered_500(e: &AppError) -> bool {
+    matches!(e, AppError::Server(m) if m == "http 500")
+}
+
+/// How long to wait before asking again a server that answers 500 to
+/// everything.
+const TROUBLE_PAUSE: Duration = Duration::from_millis(500);
+
+/// Opens a track whichever way works. A server that answers 500 for the
+/// file and for a converted copy is in trouble, not missing one song: it
+/// gets the usual time to come round, then counts as out of reach, so
+/// playback pauses instead of running through the queue.
+fn open_any(env: &Env, track: &Track, ctl: &LoaderCtl) -> Result<(Opened, Via), AppError> {
+    let began = std::time::Instant::now();
+    loop {
+        match open_once(env, track, ctl) {
+            Err(e) if answered_500(&e) => {
+                if ctl.cancel.load(Ordering::SeqCst) || began.elapsed() >= env.core.cfg.http.open_timeout {
+                    return Err(AppError::Network("the server only answers with errors".into()));
+                }
+                std::thread::sleep(TROUBLE_PAUSE);
+            }
+            r => return r,
+        }
+    }
+}
+
+/// Cache → stream → transcoder → original file (when the stream was itself
+/// a capped transcode).
+fn open_once(env: &Env, track: &Track, ctl: &LoaderCtl) -> Result<(Opened, Via), AppError> {
+    match open_track(env, track, Via::Stream, &ctl.prio) {
+        Ok(o) => return Ok((o, Via::Stream)),
+        Err(OpenFail::Fatal(e)) => return Err(e),
+        // Out of reach: the transcoder is on the same server.
+        Err(OpenFail::Retry(e)) if unreachable(&e) => return Err(e),
+        Err(OpenFail::Retry(e)) => tracing::info!("track {} not playable directly ({e}); trying transcode", track.id),
+    }
+    let e = match open_track(env, track, Via::Transcode, &ctl.prio) {
+        Ok(o) => return Ok((o, Via::Transcode)),
+        Err(OpenFail::Fatal(e)) => return Err(e),
+        Err(OpenFail::Retry(e)) => e,
+    };
+    if unreachable(&e) {
+        return Err(e);
+    }
+    // The server won't convert it: the original file plays instead when a
+    // quality cap was all that stood in the way.
+    let Some(src) = env.rt.block_on(env.resolver.original(track)) else { return Err(e) };
+    let src = src?;
+    tracing::info!("transcode of {} refused ({e}); playing the original file", track.id);
+    match open_from(env, track, src, Origin::Stream, &ctl.prio) {
+        Ok(o) => Ok((o, Via::Original)),
+        Err(OpenFail::Fatal(e) | OpenFail::Retry(e)) => Err(e),
+    }
+}
+
 /// Drops a segment that couldn't load and reports it. The event is sent
 /// under the mix lock: once the segment is gone the output can run dry and
 /// report `Drained`, and the player must see the failure first or it would
@@ -2687,37 +2744,10 @@ fn run_loader(env: Arc<Env>, key: u64, track: Track, start_ms: u64, ctl: Arc<Loa
         let t = track.clone();
         env.rt.spawn(async move { resolver.audio_info(&t).await })
     };
-    // 1. Open: cache → stream → transcoder → original file (when the
-    // stream was itself a capped transcode).
-    let mut via = Via::Stream;
-    let mut opened = match open_track(&env, &track, Via::Stream, &ctl.prio) {
+    // 1. Open.
+    let (mut opened, mut via) = match open_any(&env, &track, &ctl) {
         Ok(o) => o,
-        Err(OpenFail::Fatal(e)) => return fail(&env, key, &track, e),
-        // Out of reach: the transcoder is on the same server.
-        Err(OpenFail::Retry(e)) if unreachable(&e) => return fail(&env, key, &track, e),
-        Err(OpenFail::Retry(e)) => {
-            tracing::info!("track {} not playable directly ({e}); trying transcode", track.id);
-            via = Via::Transcode;
-            match open_track(&env, &track, Via::Transcode, &ctl.prio) {
-                Ok(o) => o,
-                Err(OpenFail::Fatal(e)) => return fail(&env, key, &track, e),
-                Err(OpenFail::Retry(e)) if unreachable(&e) => return fail(&env, key, &track, e),
-                // The server won't convert it: the original file plays
-                // instead when a quality cap was all that stood in the way.
-                Err(OpenFail::Retry(e)) => match env.rt.block_on(env.resolver.original(&track)) {
-                    None => return fail(&env, key, &track, e),
-                    Some(Err(e)) => return fail(&env, key, &track, e),
-                    Some(Ok(src)) => {
-                        tracing::info!("transcode of {} refused ({e}); playing the original file", track.id);
-                        via = Via::Original;
-                        match open_from(&env, &track, src, Origin::Stream, &ctl.prio) {
-                            Ok(o) => o,
-                            Err(OpenFail::Fatal(e) | OpenFail::Retry(e)) => return fail(&env, key, &track, e),
-                        }
-                    }
-                },
-            }
-        }
+        Err(e) => return fail(&env, key, &track, e),
     };
     if ctl.cancel.load(Ordering::SeqCst) || !wait_for_prev(&core, key, &ctl) {
         return;
