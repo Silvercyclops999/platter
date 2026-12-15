@@ -127,6 +127,8 @@ pub struct One {
     pub followed: bool,
     /// Kept out of Lidarr by the user, so not followed.
     pub left_out: bool,
+    /// Not followed in the account at the last read.
+    pub away: bool,
     /// Unix ms of the last MusicBrainz answer.
     pub looked_at: Option<i64>,
 }
@@ -136,9 +138,9 @@ pub type Known = BTreeMap<String, One>;
 
 /// The followed count and the names that couldn't be matched.
 pub fn summary(known: &Known) -> (u64, Vec<String>) {
-    let mut left: Vec<String> = known.values().filter(|o| !o.followed && !o.left_out && o.looked_at.is_some()).map(|o| o.name.clone()).collect();
+    let mut left: Vec<String> = known.values().filter(|o| !o.followed && !o.left_out && !o.away && o.looked_at.is_some()).map(|o| o.name.clone()).collect();
     left.sort_by_key(|n| n.to_lowercase());
-    (known.values().filter(|o| o.followed).count() as u64, left)
+    (known.values().filter(|o| o.followed && !o.away).count() as u64, left)
 }
 
 /// The library artist a song of theirs proves: the song was matched, and

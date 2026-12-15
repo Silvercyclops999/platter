@@ -250,13 +250,14 @@ impl Api {
     }
 
     /// Every item of a paged list, following `next` links on the API.
-    pub async fn all_items(&self, client_id: &str, first: &str) -> Result<Vec<Value>, Fail> {
+    pub async fn all_items(&self, client_id: &str, first: &str) -> Result<Items, Fail> {
         let page = self.get(client_id, first).await?;
         self.items_from(client_id, page).await
     }
 
     /// Every item of a paged list whose first page is already here.
-    pub async fn items_from(&self, client_id: &str, first: Value) -> Result<Vec<Value>, Fail> {
+    pub async fn items_from(&self, client_id: &str, first: Value) -> Result<Items, Fail> {
+        let total = first.get("total").and_then(Value::as_u64);
         let mut out = Vec::new();
         let mut page = first;
         for _ in 0..MAX_PAGES {
@@ -268,8 +269,16 @@ impl Api {
                 _ => break,
             }
         }
-        Ok(out)
+        Ok(Items { whole: total.is_some_and(|t| out.len() as u64 >= t), rows: out })
     }
+}
+
+/// A paged list as it was read.
+pub struct Items {
+    pub rows: Vec<Value>,
+    /// As many came as the service says there are. A list cut short still
+    /// comes in, but what's missing from it wasn't taken off it.
+    pub whole: bool,
 }
 
 /// The service's `error.message`, or a plain line.

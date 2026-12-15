@@ -82,6 +82,8 @@ struct Seen {
     albums: Option<String>,
     /// Unix ms of the last read of everything.
     full_at: i64,
+    /// The account it was read from.
+    account: String,
 }
 
 /// How many a newest-first list has, and its newest entry.
@@ -307,7 +309,14 @@ impl AccountImport {
     }
 
     fn known(&self) -> follows::Known {
-        self.0.deps.db.read(|c| crate::db::store::kv_get(c, follows::KNOWN_KEY)).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        self.read_known().unwrap_or_default()
+    }
+
+    fn read_known(&self) -> Result<follows::Known, AppError> {
+        match self.0.deps.db.read(|c| crate::db::store::kv_get(c, follows::KNOWN_KEY))? {
+            Some(s) => serde_json::from_str(&s).map_err(|e| AppError::Internal(e.to_string())),
+            None => Ok(Default::default()),
+        }
     }
 
     /// The settings, with the Client ID from the keychain.
@@ -550,7 +559,7 @@ impl AccountImport {
     /// None when it's as it was or can't be taken: not allowed, or empty
     /// where there were some before, which is more likely the service than
     /// the user.
-    async fn own_list(&self, client_id: &str, path: &str, seen: &mut Option<String>, full: bool) -> Result<Option<Vec<Value>>, Fail> {
+    async fn own_list(&self, client_id: &str, path: &str, seen: &mut Option<String>, full: bool) -> Result<Option<api::Items>, Fail> {
         let api = &self.0.api;
         let page = match api.get(client_id, &format!("{}{path}?limit={PAGE}", api.ends.api)).await {
             Ok(p) => p,
@@ -565,7 +574,7 @@ impl AccountImport {
             return Ok(None);
         }
         let items = api.items_from(client_id, page).await?;
-        if items.is_empty() && seen.as_deref().is_some_and(|s| !s.starts_with("0|")) {
+        if items.rows.is_empty() && seen.as_deref().is_some_and(|s| !s.starts_with("0|")) {
             tracing::warn!("connected account: {path} came back empty, keeping what was read before");
             return Ok(None);
         }
@@ -591,26 +600,30 @@ impl AccountImport {
         let mut out = Parsed::default();
         let mut songs_by = Default::default();
         let mut whole = Whole::default();
-        let mut seen = Seen { playlists: Default::default(), full_at: if full { self.now() } else { was.full_at }, ..was.clone() };
+        // Another account: nothing it lacks was taken off it.
+        let another = !was.account.is_empty() && was.account != my_id;
+        let nothing = Seen::default();
+        let (was, full) = if another { (&nothing, true) } else { (was, full) };
+        let mut seen = Seen { playlists: Default::default(), full_at: if full { self.now() } else { was.full_at }, account: my_id.clone(), ..was.clone() };
         self.0.more_access.store(false, Ordering::SeqCst);
         if parts.liked
             && let Some(items) = self.own_list(client_id, "/me/tracks", &mut seen.liked, full).await?
         {
-            follows::songs_by(&items, &mut songs_by);
+            follows::songs_by(&items.rows, &mut songs_by);
             let rows = out.skipped.incomplete_rows;
-            out.liked = Some(songs_of(&items, &mut out.skipped));
+            out.liked = Some(songs_of(&items.rows, &mut out.skipped));
             // Compared only with the liked songs themselves, not a copy of
             // them in a playlist.
-            whole.liked = was.liked.is_some() && out.skipped.incomplete_rows == rows;
+            whole.liked = items.whole && was.liked.is_some() && out.skipped.incomplete_rows == rows;
         }
         let own_likes = !self.0.more_access.load(Ordering::SeqCst);
         if parts.albums
             && let Some(items) = self.own_list(client_id, "/me/albums", &mut seen.albums, full).await?
         {
-            out.albums = Some(items.iter().filter_map(album_of).collect());
+            out.albums = Some(items.rows.iter().filter_map(album_of).collect());
         }
         let lists = if parts.playlists {
-            api.all_items(client_id, &format!("{base}/me/playlists?limit={PAGE}")).await?
+            api.all_items(client_id, &format!("{base}/me/playlists?limit={PAGE}")).await?.rows
         } else {
             seen.playlists = was.playlists.clone();
             Vec::new()
@@ -645,12 +658,12 @@ impl AccountImport {
                     match api.all_items(client_id, &url).await {
                         Ok(items) => {
                             seen.playlists.extend(version.map(|v| (id.to_string(), v)));
-                            follows::songs_by(&items, &mut songs_by);
+                            follows::songs_by(&items.rows, &mut songs_by);
                             let rows = out.skipped.incomplete_rows;
-                            let songs = songs_of(&items, &mut out.skipped);
+                            let songs = songs_of(&items.rows, &mut out.skipped);
                             // A song the service dropped leaves an empty row:
                             // the user didn't take that one off.
-                            let full_list = out.skipped.incomplete_rows == rows;
+                            let full_list = items.whole && !another && out.skipped.incomplete_rows == rows;
                             if super::is_liked_list(name) {
                                 // The liked songs, copied into a playlist by the user.
                                 out.liked.get_or_insert_with(Vec::new).extend(songs);
@@ -704,16 +717,29 @@ impl AccountImport {
     /// at the first failure; the next read goes on from there.
     async fn follow(&self, artists: Vec<follows::Artist>, songs_by: &std::collections::HashMap<String, Vec<String>>) {
         let Some(f) = self.0.follower.lock().clone() else { return };
-        let was = self.known();
+        // Without knowing who was followed before, someone unfollowed here
+        // would be followed again.
+        let was = match self.read_known() {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!("connected account: followed artists not read: {}", e.message());
+                return;
+            }
+        };
         if artists.is_empty() && !was.is_empty() {
             return;
         }
-        let mut known: follows::Known = artists
-            .iter()
-            .map(|a| (a.id.clone(), follows::One { name: a.name.clone(), ..was.get(&a.id).cloned().unwrap_or_default() }))
-            .collect();
+        // Whoever isn't on the list now is kept in mind for the same reason.
+        let mut known = was.clone();
+        for one in known.values_mut() {
+            one.away = true;
+        }
+        for a in &artists {
+            let one = known.entry(a.id.clone()).or_default();
+            (one.name, one.away) = (a.name.clone(), false);
+        }
         let mut asked = 0;
-        let new = known.values().any(|o| !o.followed);
+        let new = known.values().any(|o| !o.followed && !o.away);
         let left_out = if new {
             match f.left_out().await {
                 Ok(l) => l,

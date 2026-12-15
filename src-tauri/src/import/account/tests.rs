@@ -783,6 +783,30 @@ async fn an_artist_kept_out_of_lidarr_isnt_followed() {
     assert_eq!(fans.list.lock().iter().map(|a| a.title.clone()).collect::<Vec<_>>(), ["Echo Field"]);
 }
 
+#[tokio::test]
+async fn an_artist_unfollowed_here_stays_unfollowed_after_a_short_answer() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    let fans = Arc::new(Fans::default());
+    fans.links.lock().insert(fan_page("s1"), MB.into());
+    r.acct.set_follower(fans.clone());
+    account_with(&r, liked(0, &[]), &[]).await;
+    follows_are(&r, &[("s1", "Low Tide"), ("s2", "Echo Field")]).await;
+    assert_eq!(r.acct.read().await.followed, 1);
+    fans.list.lock().clear();
+    account_with(&r, liked(0, &[]), &[]).await;
+    follows_are(&r, &[("s2", "Echo Field")]).await;
+    assert_eq!(r.acct.read().await.followed, 0);
+    account_with(&r, liked(0, &[]), &[]).await;
+    follows_are(&r, &[("s1", "Low Tide"), ("s2", "Echo Field")]).await;
+    r.acct.read().await;
+    assert!(fans.list.lock().is_empty());
+    // What was followed can't be read: nobody is followed on a guess.
+    r.db.write(|c| crate::db::store::kv_set(c, follows::KNOWN_KEY, "{broken")).unwrap();
+    r.acct.read().await;
+    assert!(fans.list.lock().is_empty());
+}
+
 /// Songs noted as taken off in the account.
 fn left(db: &DbHandle) -> i64 {
     db.read(|c| Ok(c.query_row("SELECT count(*) FROM import_bring_leaving", [], |r| r.get(0))?)).unwrap()
@@ -812,6 +836,56 @@ async fn songs_taken_off_there_are_noted() {
     follows_are(&r, &[]).await;
     r.acct.look().await;
     assert_eq!(left(&r.db), 1);
+}
+
+/// The account with `songs` liked, and the same in a playlist that says it
+/// holds `total`.
+async fn songs_are(r: &Rig, songs: &[&str], total: usize) {
+    let at: Vec<(&str, &str)> = songs.iter().map(|s| (*s, "1")).collect();
+    r.server.reset().await;
+    r.token_answers("acc-1", None).await;
+    r.me().await;
+    r.get("/me/tracks", liked(total, &at)).await;
+    r.get("/me/albums", json!({ "items": [], "next": null, "total": 0 })).await;
+    r.get("/me/playlists", json!({ "items": [playlist("p1", "Evening", "me", false)], "next": null, "total": 1 })).await;
+    let rows: Vec<Value> = songs.iter().map(|s| item(track(s, "Low Tide", None))).collect();
+    r.get("/playlists/p1/items", json!({ "items": rows, "next": null, "total": total })).await;
+    follows_are(r, &[]).await;
+}
+
+#[tokio::test]
+async fn a_list_cut_short_takes_nothing_off() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    songs_are(&r, &["Golden Hour", "Undertow"], 2).await;
+    r.acct.read().await;
+    all_matched(&r.db);
+    songs_are(&r, &["Golden Hour"], 2).await;
+    r.acct.read().await;
+    assert_eq!(left(&r.db), 0);
+    songs_are(&r, &["Golden Hour", "Undertow"], 2).await;
+    r.acct.read().await;
+    all_matched(&r.db);
+    songs_are(&r, &["Golden Hour"], 1).await;
+    r.acct.read().await;
+    assert_eq!(left(&r.db), 2, "both lists say so now");
+}
+
+#[tokio::test]
+async fn another_account_takes_nothing_off() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    songs_are(&r, &["Golden Hour", "Undertow"], 2).await;
+    r.acct.read().await;
+    all_matched(&r.db);
+    r.db.write(|c| {
+        let was = crate::db::store::kv_get(c, SEEN_KEY)?.unwrap();
+        crate::db::store::kv_set(c, SEEN_KEY, &was.replace(r#""account":"me""#, r#""account":"someone-else""#))
+    })
+    .unwrap();
+    songs_are(&r, &["Golden Hour"], 1).await;
+    r.acct.look().await;
+    assert_eq!((likes_of(&r.db).len(), left(&r.db)), (1, 0));
 }
 
 #[tokio::test]

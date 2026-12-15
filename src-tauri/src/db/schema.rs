@@ -1498,6 +1498,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v55_takes_the_playlists_it_made_as_its_own_but_not_old_likes() {
+        let mut c = Connection::open_in_memory().unwrap();
+        migrate_to(&mut c, 54).unwrap();
+        c.execute("INSERT INTO import_bring_applied (target, track_id) VALUES ('pl:lists:road trip', 't1'), ('liked:lists', 't2')", []).unwrap();
+        migrate(&mut c).unwrap();
+        let ours = |t: &str| c.query_row("SELECT ours FROM import_bring_applied WHERE track_id = ?1", [t], |r| r.get::<_, bool>(0)).unwrap();
+        assert_eq!((ours("t1"), ours("t2")), (true, false));
+    }
+
+    #[test]
     fn v35_keeps_release_status_tags_and_old_rows_read_again() {
         let mut c = Connection::open_in_memory().unwrap();
         migrate_to(&mut c, 34).unwrap();
