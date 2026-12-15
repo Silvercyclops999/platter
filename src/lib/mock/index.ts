@@ -761,7 +761,7 @@ export class MockBackend implements Backend {
     this.importMock = new MockImport(this.fx, () => this.settings.importSources);
     this.account = new MockAccount(
       () => this.settings.importSources.includes("streaming-account"),
-      () => this.importMock.accountRun(),
+      (likes) => this.importMock.accountRun(likes),
       () => this.importMock.accountLastRead(),
     );
     if (this.opts.importDemo) {

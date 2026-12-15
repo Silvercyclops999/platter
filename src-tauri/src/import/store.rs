@@ -161,7 +161,7 @@ fn imported_already(c: &Connection, artist: &str, title: &str, end: i64, ms: u64
     Ok(false)
 }
 
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     fold::fold_text(name.trim())
 }
 
@@ -290,6 +290,12 @@ pub fn write(c: &mut Connection, source: &str, file_name: Option<&str>, p: Prepa
         params![source, now_ms, file_name, serde_json::to_string(&stats).unwrap_or_default()],
     )?;
     Ok(stats)
+}
+
+/// What a source's last read left out.
+pub(crate) fn last_skipped(c: &Connection, source: &str) -> AppResult<super::Skipped> {
+    let raw: Option<String> = c.query_row("SELECT stats FROM import_sources WHERE source = ?1", [source], |r| r.get(0)).optional()?;
+    Ok(raw.and_then(|s| serde_json::from_str::<RunStats>(&s).ok()).unwrap_or_default().skipped)
 }
 
 // ------------------------------------------------------------------ reports

@@ -3102,24 +3102,26 @@ Requests from these pages use `lidarr_request_preview` and `lidarr_request` with
 
 ## Connected streaming account
 
-The `streaming-account` import source reads the user's playlists through the service's Web API with their own developer app: Authorization Code with PKCE, no client secret, scopes `playlist-read-private playlist-read-collaborative` only. The sign-in opens in the system browser and comes back to a listener on `127.0.0.1` with a free port, open only while the sign-in waits. The developer app registers `http://127.0.0.1/callback` (no port; loopback addresses may take any). The refresh token is kept in the OS keychain (account `import-account-refresh`), the access token only in memory.
+The `streaming-account` import source reads the user's playlists, liked songs and saved albums through the service's Web API with their own developer app: Authorization Code with PKCE, no client secret, scopes `playlist-read-private playlist-read-collaborative user-library-read` only. The sign-in opens in the system browser and comes back to a listener on `127.0.0.1` with a free port, open only while the sign-in waits. The developer app registers `http://127.0.0.1:8000/callback` (its dashboard wants a port; a sign-in may then use any). The refresh token is kept in the OS keychain (account `import-account-refresh`), the access token only in memory.
 
 | Command | Args | Returns |
 | --- | --- | --- |
 | `streaming_account_status` | – | `AccountStatus` |
 | `streaming_account_sign_in` | – | `AccountStatus` once the browser answers (5 minutes at most); a good sign-in starts a read in the background |
-| `streaming_account_read` | – | `AccountStatus` after reading and importing the playlists |
+| `streaming_account_read` | – | `AccountStatus` after reading and importing everything |
 | `streaming_account_cancel` | – | `AccountStatus`; stops a sign-in or a read |
 | `streaming_account_sign_out` | – | `AccountStatus`; the refresh token leaves the keychain, imported playlists stay |
 | `streaming_account_client_id_set` | `{ id: string \| null }` | `AccountStatus`; keeps the Client ID (letters and digits) in the keychain, or removes it with null |
 
-`AccountStatus = { state, redirectUri, name, message, retryAt, done, total, lastRead }`. `state` is `notSetUp` (no Client ID), `signedOut`, `signingIn`, `connected`, `reading` (`done` of `total` playlists), `refused` (the sign-in page said no, the Client ID wasn't accepted, or the account isn't added to the developer app; `message` says which), `expired` (the refresh token stopped working and was removed), `rateLimited` (`retryAt`, unix ms) or `offline`. Event: `streaming-account://status` with the same payload.
+`AccountStatus = { state, redirectUri, name, message, retryAt, done, total, lastRead, moreAccess }`. `state` is `notSetUp` (no Client ID), `signedOut`, `signingIn`, `connected`, `reading` (`done` of `total` playlists), `refused` (the sign-in page said no, the Client ID wasn't accepted, or the account isn't added to the developer app; `message` says which), `expired` (the refresh token stopped working and was removed), `rateLimited` (`retryAt`, unix ms) or `offline`. `moreAccess` is true when the sign-in may not read liked songs and saved albums (one from before Platter read them); playlists still come in, and signing in again fixes it. Event: `streaming-account://status` with the same payload.
 
-A read lists the user's playlists (`GET /me/playlists`) and reads the items of those they own or collaborate on (`GET /playlists/{id}/items`), 50 at a time, following `next` links only on the API. Other people's playlists come back without their songs, so they are counted in the report's `skipped.othersPlaylists`. A 429 waits out a Retry-After of up to 30 seconds, three times at most, else the read stops as `rateLimited`. A 401 refreshes the access token once. Songs carry the ISRC, length and album, and go through the same matching, Missing list and playlist saving as a file import. Reading again updates the playlists it finds and never removes one. Liked songs, saved albums and listening history are not read this way.
+A read takes the liked songs (`GET /me/tracks`) and saved albums (`GET /me/albums`), then lists the user's playlists (`GET /me/playlists`) and reads the items of those they own or collaborate on (`GET /playlists/{id}/items`), 50 at a time, following `next` links only on the API. Other people's playlists come back without their songs, so they are counted in the report's `skipped.othersPlaylists`. A 429 waits out a Retry-After of up to 30 seconds, three times at most, else the read stops as `rateLimited`. A 401 refreshes the access token once. Songs carry the ISRC, length and album, and go through the same matching, Missing list and playlist saving as a file import. Reading again updates the playlists it finds and never removes one. Liked songs and saved albums are replaced by what the account has, except that an empty answer where there were some before is ignored. Listening history is not read this way.
+
+The background look runs every hour and skips what hasn't changed: playlists by their `snapshot_id`, liked songs and saved albums by their total and newest entry. Once a day, and on `streaming_account_read`, everything is read.
 
 The developer app's Client ID is kept in the keychain too (account `import-account-client-id`, this device only) and never comes back to the UI; `notSetUp` means there is none. Setting a different one signs out, since the old sign-in belongs to the old app.
 
-Settings (synced): `streamingRecheck` (on: read again once a day while the app runs). The source is turned on through `importSources` like the file sources.
+Settings (synced): `streamingRecheck` (on: look for changes every hour while the app runs). The source is turned on through `importSources` like the file sources.
 
 ## Played a lot, not in your library
 

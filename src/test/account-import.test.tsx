@@ -49,7 +49,8 @@ describe("the source", () => {
     expect(src.help).toMatch(/Client ID/);
     expect(src.help).toMatch(/redirect URI/);
     expect(src.help).toMatch(/User Management/);
-    expect(src.note).toMatch(/Playlists only/);
+    expect(src.help).toMatch(/liked songs, saved albums/);
+    expect(src.note).toMatch(/listening history/);
     expect(importSourceName("streaming-account")).toBe(src.name);
     expect(importMatches("client id")).toBe(true);
   });
@@ -61,15 +62,15 @@ describe("the source", () => {
 });
 
 describe("Settings", () => {
-  it("shows the Client ID, the redirect URI and Re-check daily once turned on", async () => {
+  it("shows the Client ID, the redirect URI and Keep in step once turned on", async () => {
     render(<LibraryImportSettings />);
     const row = await waitFor(() => document.querySelector<HTMLElement>('[data-setting="import-streaming-account"]')!);
     expect(within(row).queryByTestId("account-setup")).toBeNull();
     fireEvent.click(within(row).getByRole("switch"));
     const setup = await screen.findByTestId("account-setup");
-    expect(within(setup).getByText("http://127.0.0.1/callback")).toBeTruthy();
+    expect(within(setup).getByText("http://127.0.0.1:8000/callback")).toBeTruthy();
     expect(within(setup).queryByRole("button", { name: "Choose file" })).toBeNull();
-    const recheck = within(setup).getByRole("switch", { name: "Re-check daily" });
+    const recheck = within(setup).getByRole("switch", { name: "Keep in step" });
     expect(recheck.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(recheck);
     await waitFor(() => expect(useSettings.getState().settings?.streamingRecheck).toBe(false));
@@ -131,7 +132,7 @@ describe("the import page card", () => {
     await setUp({ importSources: ["streaming-account"] });
     render(<ImportPage />);
     const c = await card();
-    expect(within(c).getByText(/Liked songs, saved albums, your listening history/)).toBeTruthy();
+    expect(within(c).getByText(/Your listening history and other people's playlists can't come this way/)).toBeTruthy();
     await waitFor(async () => expect((await stateLine()).dataset.state).toBe("notSetUp"));
     fireEvent.click(within(c).getByRole("button", { name: "Set up in Settings" }));
     expect(useRouter.getState().entries[useRouter.getState().entries.length - 1]?.route).toEqual({ name: "settings", page: "libraryImport" });
@@ -148,12 +149,26 @@ describe("the import page card", () => {
     expect(within(c).getByRole("button", { name: "Stop" })).toBeTruthy();
     mock.account.hold = false;
     act(() => mock.account.finish());
-    await waitFor(async () => expect((await stateLine()).textContent).toMatch(/Connected as Sam\. Playlists read/), { timeout: 3000 });
+    await waitFor(async () => expect((await stateLine()).textContent).toMatch(/Connected as Sam\. Last read/), { timeout: 3000 });
     // The read went into the import: its report and lists show up.
     const report = await screen.findByTestId("report-streaming-account", {}, { timeout: 3000 });
     expect(report.textContent).toMatch(/playlists by other people/);
     expect(report.textContent).toMatch(/Read from your account/);
     expect(screen.getAllByText("Road Trip").length).toBeGreaterThan(0);
+  });
+
+  it("an older sign-in keeps working and offers to bring liked songs too", async () => {
+    await setUp({ importSources: ["streaming-account"] });
+    mock.account.clientId = CLIENT;
+    mock.account.signedIn = true;
+    mock.account.moreAccess = true;
+    render(<ImportPage />);
+    const c = await card();
+    fireEvent.click(await within(c).findByRole("button", { name: "Read now" }));
+    await waitFor(async () => expect((await stateLine()).textContent).toMatch(/Last read .*Sign in again to bring your liked songs and saved albums too\./));
+    fireEvent.click(within(c).getByRole("button", { name: "Sign in again" }));
+    await waitFor(() => expect(within(c).queryByRole("button", { name: "Sign in again" })).toBeNull());
+    expect((await stateLine()).textContent).not.toMatch(/Sign in again/);
   });
 
   it("a sign-in can be stopped", async () => {
@@ -187,7 +202,7 @@ describe("the import page card", () => {
     mock.account.nextRead = "refused";
     render(<ImportPage />);
     const c = await card();
-    fireEvent.click(await within(c).findByRole("button", { name: "Read playlists now" }));
+    fireEvent.click(await within(c).findByRole("button", { name: "Read now" }));
     expect((await within(c).findByRole("alert")).textContent).toMatch(/User Management/);
   });
 
@@ -198,7 +213,7 @@ describe("the import page card", () => {
     mock.account.nextRead = "expired";
     render(<ImportPage />);
     const c = await card();
-    fireEvent.click(await within(c).findByRole("button", { name: "Read playlists now" }));
+    fireEvent.click(await within(c).findByRole("button", { name: "Read now" }));
     expect((await within(c).findByRole("alert")).textContent).toMatch(/sign-in ran out/);
     expect(within(c).getByRole("button", { name: "Sign in again" })).toBeTruthy();
   });
@@ -210,9 +225,9 @@ describe("the import page card", () => {
     mock.account.nextRead = "rateLimited";
     render(<ImportPage />);
     const c = await card();
-    fireEvent.click(await within(c).findByRole("button", { name: "Read playlists now" }));
+    fireEvent.click(await within(c).findByRole("button", { name: "Read now" }));
     expect((await within(c).findByRole("alert")).textContent).toMatch(/slow down\. Try again after/);
-    expect((within(c).getByRole("button", { name: "Read playlists now" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(c).getByRole("button", { name: "Read now" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("offline: says so and offers to try again", async () => {
@@ -222,7 +237,7 @@ describe("the import page card", () => {
     mock.account.nextRead = "offline";
     render(<ImportPage />);
     const c = await card();
-    fireEvent.click(await within(c).findByRole("button", { name: "Read playlists now" }));
+    fireEvent.click(await within(c).findByRole("button", { name: "Read now" }));
     expect((await within(c).findByRole("alert")).textContent).toMatch(/offline/);
     fireEvent.click(within(c).getByRole("button", { name: "Try again" }));
     await waitFor(async () => expect((await stateLine()).dataset.state).toBe("connected"));
@@ -230,10 +245,10 @@ describe("the import page card", () => {
 });
 
 describe("the state line", () => {
-  const base = { redirectUri: "http://127.0.0.1/callback", name: null, message: null, retryAt: null, done: 0, total: 0, lastRead: null };
+  const base = { redirectUri: "http://127.0.0.1:8000/callback", name: null, message: null, retryAt: null, done: 0, total: 0, lastRead: null, moreAccess: false };
   it("reads as a sentence for every state", () => {
-    expect(accountLine({ ...base, state: "reading", done: 2, total: 5 })).toBe("Reading your playlists: 2 of 5.");
-    expect(accountLine({ ...base, state: "connected", name: "Sam" })).toBe("Connected as Sam. Your playlists haven't been read yet.");
+    expect(accountLine({ ...base, state: "reading", done: 2, total: 5 })).toBe("Reading your account: 2 of 5 playlists.");
+    expect(accountLine({ ...base, state: "connected", name: "Sam" })).toBe("Connected as Sam. Your music hasn't been read yet.");
     expect(accountLine({ ...base, state: "signedOut" })).toBe("Not connected.");
     for (const state of ["notSetUp", "signedOut", "signingIn", "connected", "reading", "refused", "expired", "rateLimited", "offline"] as const) {
       const line = accountLine({ ...base, state });

@@ -20,7 +20,7 @@ import { Skeleton } from "../components/Skeleton";
 import { ChipRow } from "../components/Tabs";
 import { backend } from "../lib/backend";
 import { failText } from "../lib/errorText";
-import { BRING_CHOICES, LIKED_LIST_NAME, type BringChoice } from "../lib/importStrings";
+import { BRING_CHOICES, type BringChoice } from "../lib/importStrings";
 import type { BringAlbum, BringStatus, ImportSourceId } from "../lib/importTypes";
 import type { LidarrReport } from "../lib/types";
 import { useDomId } from "../lib/domId";
@@ -73,7 +73,7 @@ function useBring() {
 
 // ------------------------------------------------------------------ where from
 
-/** "Bring playlists now, the rest when your file arrives": the connected account. */
+/** "Bring your music now, the history when your file arrives": the connected account. */
 function PlaylistsNow({ onBrought }: { onBrought: (s: BringStatus) => void }) {
   const a = useAccount();
   const [busy, setBusy] = useState(false);
@@ -89,19 +89,18 @@ function PlaylistsNow({ onBrought }: { onBrought: (s: BringStatus) => void }) {
       },
       (e) => {
         setBusy(false);
-        toast.error(failText("Couldn't bring your playlists over", e));
+        toast.error(failText("Couldn't bring your music over", e));
       },
     );
   };
   return (
     <div className="bring-now" data-testid="bring-playlists-now">
       <p className="bring-text">
-        Connect your account and your playlists come over now. Liked songs too, if you first select all of them in the app and drag them onto a new playlist
-        named <strong>{LIKED_LIST_NAME}</strong>.
+        Connect your account and your liked songs, saved albums and playlists come over now.
       </p>
       <AccountSetup />
       <Button variant="primary" disabled={!read || busy} onClick={adopt}>
-        {busy ? "Bringing them over…" : "Bring these playlists over"}
+        {busy ? "Bringing them over…" : "Bring these over"}
       </Button>
     </div>
   );
@@ -152,7 +151,7 @@ function WhereFrom({ onBrought, title }: { onBrought: (s: BringStatus) => void; 
               <PlaylistsNow onBrought={onBrought} />
             ) : (
               <Button variant="secondary" size="sm" onClick={() => setNow(true)}>
-                Bring playlists now, the rest when your file arrives
+                Bring your music now, your history when the file arrives
               </Button>
             ))}
         </div>

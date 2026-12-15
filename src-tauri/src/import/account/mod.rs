@@ -1,16 +1,17 @@
-//! Connect your account: the streaming service's playlists read through its
-//! official Web API, with the user's own developer app (their Client ID,
-//! PKCE, no secret).
+//! Connect your account: the user's playlists, liked songs and saved albums
+//! read through the streaming service's official Web API, with the user's
+//! own developer app (their Client ID, PKCE, no secret).
 //!
-//! Only playlists come this way: the service's developer terms allow moving
-//! a user's playlist metadata to another app, not their saved songs,
-//! albums or listening history, so those come from the account data
-//! download. And only playlists the user owns or collaborates on can be
-//! read (the API returns other people's playlists without their songs);
-//! those are counted in the report so the user knows to use the download.
-//! One playlist is read differently: one the user made of their liked songs
+//! Listening history comes from the account data download. Only playlists
+//! the user owns or collaborates on can be read (the API returns other
+//! people's playlists without their songs); those are counted in the report
+//! so the user knows to use the download.
+//!
+//! A sign-in from before liked songs were read isn't allowed to read them:
+//! playlists go on as before and the status asks to sign in again
+//! (`moreAccess`). Until then a playlist the user made of their liked songs
 //! under the name Platter suggests (`import::LIKED_LIST_NAME`) comes in as
-//! liked songs. It is still a playlist the user made and owns.
+//! liked songs.
 //!
 //! What's read goes through the same pipeline as a file import (source
 //! `streaming-account`): matched to the library (ISRC first, the API has
@@ -18,8 +19,9 @@
 //! Reading again updates the playlists it finds and never removes one, so
 //! the user's imported lists stay until they remove them.
 //!
-//! Re-check daily: while the app runs and the account is connected, the
-//! playlists are read again once a day (on by default).
+//! Keep in step: while the app runs and the account is connected, it looks
+//! again every hour (on by default). A look skips what hasn't changed since
+//! the last one ([`Seen`]); once a day, and when asked to, everything is read.
 //!
 //! Work: the reads are async on the shared runtime, one at a time; the
 //! matching and the write run on one blocking thread.
@@ -54,13 +56,40 @@ pub const SOURCE: &str = "streaming-account";
 pub const CLIENT_ACCOUNT: &str = "import-account-client-id";
 /// The status event.
 pub const EVENT: &str = "streaming-account://status";
-/// What to register in the developer app. Loopback addresses may take any
-/// port, so the URI has none and each sign-in picks a free one.
-pub const REDIRECT_TO_REGISTER: &str = "http://127.0.0.1/callback";
-/// How often the background check looks whether a daily read is due.
-const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
-/// A daily read.
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// What to register in the developer app. The dashboard only takes a loopback
+/// address with a port; a sign-in may then use any port, so each one picks a
+/// free one.
+pub const REDIRECT_TO_REGISTER: &str = "http://127.0.0.1:8000/callback";
+/// How often the background check looks whether a read is due.
+const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Between two looks.
+const LOOK_MS: i64 = 60 * 60 * 1000;
+/// Everything is read again, changed or not, this often.
+const FULL_MS: i64 = 24 * 60 * 60 * 1000;
+/// Where [`Seen`] is kept.
+const SEEN_KEY: &str = "import.account.seen";
+
+/// What the last read saw, so a look can skip what hasn't changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Seen {
+    /// Playlist id to its version and name.
+    playlists: std::collections::BTreeMap<String, String>,
+    /// How many and the newest ([`list_mark`]).
+    liked: Option<String>,
+    albums: Option<String>,
+    /// Unix ms of the last read of everything.
+    full_at: i64,
+}
+
+/// How many a newest-first list has, and its newest entry.
+fn list_mark(page: &Value) -> Option<String> {
+    let total = page.get("total").and_then(Value::as_u64)?;
+    let first = page.pointer("/items/0");
+    let at = first.and_then(|i| i.get("added_at")).and_then(Value::as_str).unwrap_or_default();
+    let uri = first.and_then(|i| i.pointer("/track/uri").or_else(|| i.pointer("/album/uri"))).and_then(Value::as_str).unwrap_or_default();
+    Some(format!("{total}|{at}|{uri}"))
+}
 
 /// Why something stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,7 +130,7 @@ pub struct Config {
     /// The developer app's Client ID. Kept in the keychain (this device),
     /// filled in by the service; settings never hold it.
     pub client_id: String,
-    /// Re-check daily.
+    /// Keep in step: look again by itself.
     pub recheck: bool,
 }
 
@@ -152,6 +181,9 @@ pub struct AccountStatus {
     pub total: u64,
     /// Unix ms of the last read that finished.
     pub last_read: Option<i64>,
+    /// This sign-in may not read liked songs and saved albums; signing in
+    /// again lets it.
+    pub more_access: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +221,8 @@ struct Inner {
     name: Mutex<Option<String>>,
     /// A sign-in or read is under way.
     busy: AtomicBool,
+    /// The last read wasn't allowed to read liked songs or saved albums.
+    more_access: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -205,7 +239,7 @@ impl Drop for Busy<'_> {
 impl AccountImport {
     pub fn new(deps: Deps) -> Self {
         let api = Api::new(deps.web.clone(), deps.keys.clone(), deps.ends.clone(), deps.clock.clone());
-        AccountImport(Arc::new(Inner { deps, api, phase: Mutex::new(Phase::Idle), name: Mutex::new(None), busy: AtomicBool::new(false) }))
+        AccountImport(Arc::new(Inner { deps, api, phase: Mutex::new(Phase::Idle), name: Mutex::new(None), busy: AtomicBool::new(false), more_access: AtomicBool::new(false) }))
     }
 
     /// The settings, with the Client ID from the keychain.
@@ -270,6 +304,7 @@ impl AccountImport {
             done: 0,
             total: 0,
             last_read: self.last_read(),
+            more_access: signed_in && self.0.more_access.load(Ordering::SeqCst),
         };
         if cfg.client_id.is_empty() {
             st.state = State::NotSetUp;
@@ -289,7 +324,7 @@ impl AccountImport {
                 State::Refused
             }
             Phase::Failed(Fail::Offline(_)) => {
-                st.message = Some("You're offline. Platter reads your playlists again once you're back.".into());
+                st.message = Some("You're offline. Platter looks again once you're back.".into());
                 State::Offline
             }
             Phase::Limited(at) => {
@@ -389,19 +424,40 @@ impl AccountImport {
         let url = self.0.api.authorize_url(client_id, &redirect, &pkce::challenge(&verifier), &state);
         (self.0.deps.open)(&url).map_err(|e| Fail::Other(format!("Couldn't open the browser: {e}")))?;
         let code = callback::wait(listener, &state, self.0.deps.sign_in_wait, self.0.api.cancel.clone()).await?;
-        self.0.api.exchange(client_id, &code, &redirect, &verifier).await
+        self.0.api.exchange(client_id, &code, &redirect, &verifier).await?;
+        self.0.more_access.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
-    /// Reads the playlists and imports them. Returns where it stands after.
+    /// Reads everything and imports it. Returns where it stands after.
     pub async fn read(&self) -> AccountStatus {
+        self.run(true).await
+    }
+
+    /// A look by itself: only what changed, and everything once a day.
+    pub async fn look(&self) -> AccountStatus {
+        self.run(false).await
+    }
+
+    fn seen(&self) -> Seen {
+        // Nothing imported (or it was removed): nothing has been seen.
+        if self.last_read().is_none() {
+            return Seen::default();
+        }
+        self.0.deps.db.read(|c| crate::db::store::kv_get(c, SEEN_KEY)).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    async fn run(&self, all: bool) -> AccountStatus {
         let cfg = self.cfg();
         if cfg.client_id.is_empty() || !cfg.enabled || !self.0.api.signed_in() {
             return self.status();
         }
         let Some(_busy) = self.take_busy() else { return self.status() };
         self.set_phase(Phase::Reading { done: 0, total: 0 });
-        let r = match self.fetch(&cfg.client_id).await {
-            Ok(parsed) => self.store(parsed).await,
+        let was = self.seen();
+        let full = all || self.now() - was.full_at >= FULL_MS;
+        let r = match self.fetch(&cfg.client_id, &was, full).await {
+            Ok((parsed, seen)) => self.store(parsed, seen, full).await,
             Err(f) => Err(f),
         };
         self.set_phase(match r {
@@ -411,8 +467,36 @@ impl AccountImport {
         self.status()
     }
 
-    /// Everything readable, as an import.
-    async fn fetch(&self, client_id: &str) -> Result<Parsed, Fail> {
+    /// A newest-first list of the user's own (liked songs, saved albums), or
+    /// None when it's as it was or can't be taken: not allowed, or empty
+    /// where there were some before, which is more likely the service than
+    /// the user.
+    async fn own_list(&self, client_id: &str, path: &str, seen: &mut Option<String>, full: bool) -> Result<Option<Vec<Value>>, Fail> {
+        let api = &self.0.api;
+        let page = match api.get(client_id, &format!("{}{path}?limit={PAGE}", api.ends.api)).await {
+            Ok(p) => p,
+            Err(Fail::Forbidden(_)) => {
+                self.0.more_access.store(true, Ordering::SeqCst);
+                return Ok(None);
+            }
+            Err(f) => return Err(f),
+        };
+        let mark = list_mark(&page);
+        if !full && mark.is_some() && mark == *seen {
+            return Ok(None);
+        }
+        let items = api.items_from(client_id, page).await?;
+        if items.is_empty() && seen.as_deref().is_some_and(|s| !s.starts_with("0|")) {
+            tracing::warn!("connected account: {path} came back empty, keeping what was read before");
+            return Ok(None);
+        }
+        *seen = mark;
+        Ok(Some(items))
+    }
+
+    /// Everything readable that's new since `was` (everything when `full`),
+    /// as an import, and what was seen.
+    async fn fetch(&self, client_id: &str, was: &Seen, full: bool) -> Result<(Parsed, Seen), Fail> {
         let api = &self.0.api;
         let base = api.ends.api.clone();
         let me = match api.get(client_id, &format!("{base}/me")).await {
@@ -425,20 +509,47 @@ impl AccountImport {
         };
         let my_id = me.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         *self.0.name.lock() = me.get("display_name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).or(Some(my_id.clone()));
-        let lists = api.all_items(client_id, &format!("{base}/me/playlists?limit={PAGE}"), |_| {}).await?;
+        let mut out = Parsed::default();
+        let mut seen = Seen { playlists: Default::default(), full_at: if full { self.now() } else { was.full_at }, ..was.clone() };
+        self.0.more_access.store(false, Ordering::SeqCst);
+        if let Some(items) = self.own_list(client_id, "/me/tracks", &mut seen.liked, full).await? {
+            out.liked = Some(songs_of(&items, &mut out.skipped));
+        }
+        let own_likes = !self.0.more_access.load(Ordering::SeqCst);
+        if let Some(items) = self.own_list(client_id, "/me/albums", &mut seen.albums, full).await? {
+            out.albums = Some(items.iter().filter_map(album_of).collect());
+        }
+        let lists = api.all_items(client_id, &format!("{base}/me/playlists?limit={PAGE}")).await?;
         let total = lists.len() as u64;
         self.set_phase(Phase::Reading { done: 0, total });
-        let mut out = Parsed::default();
+        // Playlists with one name are told apart by their order, so they're
+        // only ever read together.
+        let mut names: std::collections::HashMap<String, u32> = Default::default();
+        for pl in &lists {
+            if let Some(n) = pl.get("name").and_then(Value::as_str) {
+                *names.entry(super::store::name_key(n)).or_default() += 1;
+            }
+        }
         for (i, pl) in lists.iter().enumerate() {
             let name = pl.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
             let id = pl.get("id").and_then(Value::as_str).filter(|s| !s.is_empty());
             let owner = pl.pointer("/owner/id").and_then(Value::as_str).unwrap_or_default();
             let collaborative = pl.get("collaborative").and_then(Value::as_bool).unwrap_or(false);
             match (name, id) {
+                // The liked songs themselves were read.
+                (Some(name), Some(_)) if own_likes && super::is_liked_list(name) => {}
                 (Some(name), Some(id)) if owner == my_id || collaborative => {
+                    let version = pl.get("snapshot_id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(|s| format!("{s}|{name}"));
+                    let alone = names.get(&super::store::name_key(name)).is_none_or(|n| *n == 1);
+                    if !full && alone && version.is_some() && was.playlists.get(id) == version.as_ref() {
+                        seen.playlists.extend(version.map(|v| (id.to_string(), v)));
+                        self.set_phase(Phase::Reading { done: i as u64 + 1, total });
+                        continue;
+                    }
                     let url = format!("{base}/playlists/{}/items?limit={PAGE}&additional_types=track", url_part(id));
-                    match api.all_items(client_id, &url, |_| {}).await {
+                    match api.all_items(client_id, &url).await {
                         Ok(items) => {
+                            seen.playlists.extend(version.map(|v| (id.to_string(), v)));
                             let songs = songs_of(&items, &mut out.skipped);
                             if super::is_liked_list(name) {
                                 // The liked songs, copied into a playlist by the user.
@@ -456,18 +567,26 @@ impl AccountImport {
             }
             self.set_phase(Phase::Reading { done: i as u64 + 1, total });
         }
-        Ok(out)
+        Ok((out, seen))
     }
 
     /// Matches and writes on one blocking thread. Playlists that are gone
     /// from the account stay; ones it still has are brought up to date.
-    async fn store(&self, parsed: Parsed) -> Result<(), Fail> {
+    async fn store(&self, mut parsed: Parsed, seen: Seen, full: bool) -> Result<(), Fail> {
         let db = self.0.deps.db.clone();
         let now = self.now();
         tokio::task::spawn_blocking(move || -> crate::error::AppResult<()> {
+            if !full {
+                // The report keeps counting what the skipped playlists left out.
+                let before = db.read(|c| super::store::last_skipped(c, SOURCE))?;
+                parsed.skipped.podcasts = parsed.skipped.podcasts.max(before.podcasts);
+                parsed.skipped.incomplete_rows = parsed.skipped.incomplete_rows.max(before.incomplete_rows);
+            }
             let ranks = db.source_ranks();
             let prepared = db.read(|c| super::store::prepare(c, SOURCE, parsed, ranks))?;
             db.write(|c| super::store::write(c, SOURCE, None, prepared, false, now))?;
+            let json = serde_json::to_string(&seen).map_err(|e| AppError::Internal(e.to_string()))?;
+            db.write(|c| crate::db::store::kv_set(c, SEEN_KEY, &json))?;
             let ranks = db.source_ranks();
             db.write(|c| {
                 super::played::keep_up(c, ranks, now);
@@ -479,7 +598,7 @@ impl AccountImport {
         .map_err(|e| Fail::Other(e.to_string()))
     }
 
-    /// Whether a daily read is due now.
+    /// Whether a look is due now.
     pub fn due(&self) -> bool {
         let cfg = self.cfg();
         if !cfg.enabled || !cfg.recheck || cfg.client_id.is_empty() || !self.0.api.signed_in() || self.0.busy.load(Ordering::SeqCst) {
@@ -489,10 +608,10 @@ impl AccountImport {
         if matches!(st.state, State::RateLimited | State::Expired | State::Refused) {
             return false;
         }
-        st.last_read.is_none_or(|t| self.now() - t >= DAY_MS)
+        st.last_read.is_none_or(|t| self.now() - t >= LOOK_MS)
     }
 
-    /// The daily re-check while the app runs.
+    /// Keeps in step while the app runs.
     pub fn spawn_recheck(&self) {
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -500,7 +619,7 @@ impl AccountImport {
             tokio::time::sleep(Duration::from_secs(120)).await;
             loop {
                 if me.due() {
-                    me.read().await;
+                    me.look().await;
                 }
                 tokio::time::sleep(CHECK_EVERY).await;
             }
@@ -528,6 +647,13 @@ pub fn song_of(t: &Value) -> Option<SongIn> {
         isrc: t.pointer("/external_ids/isrc").and_then(Value::as_str).and_then(crate::tags::clean_isrc),
         service_id: t.get("uri").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
     })
+}
+
+/// A saved album's artist and title.
+fn album_of(item: &Value) -> Option<super::AlbumIn> {
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let a = item.get("album")?;
+    Some(super::AlbumIn { artist: text(a.pointer("/artists/0/name"))?, album: text(a.get("name"))? })
 }
 
 /// The songs of a playlist's items. Episodes are counted as podcasts and

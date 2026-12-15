@@ -1421,7 +1421,7 @@ export interface Settings {
   allowStreamDeck: boolean;
   /** Library import sources turned on ("streaming", "transfer", "lists"). All off until picked. */
   importSources: string[];
-  /** Read the connected account's playlists again once a day while the app runs. Synced. */
+  /** Look for changes in the connected account every hour while the app runs. Synced. */
   streamingRecheck: boolean;
   /** The Missing page lists songs and albums from imported listening history that aren't in the library. Synced. */
   showPlayedALot: boolean;

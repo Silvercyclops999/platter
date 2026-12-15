@@ -92,13 +92,13 @@ describe("step 1: where from", () => {
     await userEvent.click(within(group).getByRole("button", { name: /Spotify/ }));
     expect(screen.getByRole("button", { name: "Open the request page" })).toBeTruthy();
     expect(screen.getByText(/usually ready in a few days/)).toBeTruthy();
-    // The playlists can come over now, through a connected account.
+    // The music can come over now, through a connected account.
     await userEvent.click(
       screen.getByRole("button", {
-        name: "Bring playlists now, the rest when your file arrives",
+        name: "Bring your music now, your history when the file arrives",
       }),
     );
-    expect(await screen.findByTestId("bring-playlists-now")).toHaveTextContent("Liked Songs for Platter");
+    expect(await screen.findByTestId("bring-playlists-now")).toHaveTextContent("liked songs, saved albums and playlists");
     await waitFor(() => expect(useSettings.getState().settings?.importSources).toContain("streaming-account"));
   });
 

@@ -234,7 +234,7 @@ fn the_callback_checks_the_state() {
 }
 
 #[test]
-fn the_sign_in_link_asks_only_to_read_playlists() {
+fn the_sign_in_link_asks_only_to_read() {
     let api = api::Api::new(
         Arc::new(crate::web::fake::FakeWeb::new()),
         Arc::new(MemoryStore::new()),
@@ -243,7 +243,7 @@ fn the_sign_in_link_asks_only_to_read_playlists() {
     );
     let url = api.authorize_url(CLIENT, "http://127.0.0.1:5000/callback", "chal", "st");
     assert!(url.starts_with("https://accounts.spotify.com/authorize?"));
-    assert_eq!(query(&url, "scope").as_deref(), Some("playlist-read-private playlist-read-collaborative"));
+    assert_eq!(query(&url, "scope").as_deref(), Some("playlist-read-private playlist-read-collaborative user-library-read"));
     assert_eq!(query(&url, "code_challenge_method").as_deref(), Some("S256"));
     assert_eq!(query(&url, "response_type").as_deref(), Some("code"));
     assert_eq!(query(&url, "redirect_uri").as_deref(), Some("http://127.0.0.1:5000/callback"));
@@ -468,15 +468,167 @@ async fn reading_again_adds_and_updates_without_removing() {
         json!({ "items": [item(track("Quiet, Please", "Low Tide", None)), item(track("Not Here", "Nobody", None)), item(track("New One", "Nobody", None))], "next": null }),
     )
     .await;
-    r.clock.fetch_add(DAY_MS + 1, Ordering::SeqCst);
+    r.clock.fetch_add(FULL_MS + 1, Ordering::SeqCst);
     assert!(r.acct.due());
     r.acct.read().await;
     assert_eq!(imported_lists(&r.db), [("Evening".to_string(), 1), ("Road Trip".to_string(), 3)], "Evening stays");
     assert!(!r.acct.due(), "just read");
 }
 
+fn liked(total: usize, songs: &[(&str, &str)]) -> Value {
+    let items: Vec<Value> = songs.iter().map(|(t, at)| json!({ "added_at": at, "track": track(t, "Low Tide", None) })).collect();
+    json!({ "items": items, "next": null, "total": total })
+}
+
+fn versioned(id: &str, name: &str, snapshot: &str) -> Value {
+    let mut p = playlist(id, name, "me", false);
+    p["snapshot_id"] = json!(snapshot);
+    p
+}
+
+fn likes_of(db: &DbHandle) -> Vec<String> {
+    db.read(|c| {
+        let mut st = c.prepare("SELECT s.title FROM import_likes l JOIN import_songs s ON s.id = l.song_id WHERE l.source = ?1 ORDER BY l.position")?;
+        Ok(st.query_map([SOURCE], |r| r.get(0))?.collect::<Result<Vec<_>, _>>()?)
+    })
+    .unwrap()
+}
+
+/// Signed in, with the account and one song in each of `lists`.
+async fn account_with(r: &Rig, liked_page: Value, lists: &[Value]) {
+    r.server.reset().await;
+    r.token_answers("acc-1", None).await;
+    r.me().await;
+    r.get("/me/tracks", liked_page).await;
+    r.get("/me/albums", json!({ "items": [{ "added_at": "x", "album": { "name": "Saved One", "uri": "x:album:1", "artists": [{ "name": "Cold Coast" }] } }], "next": null, "total": 1 })).await;
+    r.get("/me/playlists", json!({ "items": lists, "next": null })).await;
+    for l in lists {
+        let id = l["id"].as_str().unwrap();
+        r.get(&format!("/playlists/{id}/items"), json!({ "items": [item(track(&format!("Song of {id}"), "Nobody", None))], "next": null })).await;
+    }
+}
+
 #[tokio::test]
-async fn the_daily_check_follows_its_setting() {
+async fn liked_songs_and_saved_albums_come_in_newest_first() {
+    let r = rig().await;
+    r.library();
+    r.signed_in("ref-1");
+    // The playlist made of the liked songs steps aside for the real ones.
+    account_with(&r, liked(2, &[("Golden Hour", "2"), ("Not Here", "1")]), &[playlist("pl", crate::import::LIKED_LIST_NAME, "me", false)]).await;
+    let st = r.acct.read().await;
+    assert_eq!((st.state, st.more_access), (State::Connected, false));
+    assert_eq!(likes_of(&r.db), ["Golden Hour", "Not Here"]);
+    assert!(imported_lists(&r.db).is_empty());
+    assert_eq!(r.requests_to("/v1/playlists/pl/items").await, 0);
+    let album: String = r.db.read(|c| Ok(c.query_row("SELECT artist || ' - ' || album FROM import_albums WHERE source = ?1", [SOURCE], |x| x.get(0))?)).unwrap();
+    assert_eq!(album, "Cold Coast - Saved One");
+}
+
+#[tokio::test]
+async fn an_older_sign_in_keeps_playlists_and_asks_for_more_access() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    r.token_answers("acc-1", None).await;
+    r.me().await;
+    for p in ["/v1/me/tracks", "/v1/me/albums"] {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": { "status": 403, "message": "Insufficient client scope" } })))
+            .mount(&r.server)
+            .await;
+    }
+    let lists = [playlist("p1", "Evening", "me", false), playlist("pl", crate::import::LIKED_LIST_NAME, "me", false)];
+    r.get("/me/playlists", json!({ "items": lists, "next": null })).await;
+    r.get("/playlists/p1/items", json!({ "items": [item(track("Golden Hour", "Low Tide", None))], "next": null })).await;
+    r.get("/playlists/pl/items", json!({ "items": [item(track("Not Here", "Nobody", None))], "next": null })).await;
+    let st = r.acct.read().await;
+    assert_eq!((st.state, st.more_access), (State::Connected, true));
+    assert_eq!(imported_lists(&r.db), [("Evening".to_string(), 1)]);
+    assert_eq!(likes_of(&r.db), ["Not Here"], "the playlist stands in for the liked songs");
+    // Signing in again clears it.
+    r.token_answers("acc-2", Some("ref-2")).await;
+    assert!(!r.acct.sign_in().await.more_access);
+}
+
+#[tokio::test]
+async fn a_look_reads_only_what_changed_and_everything_once_a_day() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    let first = [versioned("p1", "Evening", "a"), versioned("p2", "Road Trip", "a")];
+    account_with(&r, liked(1, &[("Golden Hour", "1")]), &first).await;
+    r.acct.look().await;
+    assert_eq!(imported_lists(&r.db).len(), 2, "the first look reads everything");
+
+    // An hour later only Road Trip changed, and there's a new like.
+    account_with(&r, liked(2, &[("Not Here", "2"), ("Golden Hour", "1")]), &[first[0].clone(), versioned("p2", "Road Trip", "b")]).await;
+    r.clock.fetch_add(LOOK_MS, Ordering::SeqCst);
+    assert!(r.acct.due());
+    r.acct.look().await;
+    assert_eq!(r.requests_to("/v1/playlists/p1/items").await, 0);
+    assert_eq!(r.requests_to("/v1/playlists/p2/items").await, 1);
+    assert_eq!(likes_of(&r.db), ["Not Here", "Golden Hour"]);
+    assert_eq!(imported_lists(&r.db), [("Evening".to_string(), 1), ("Road Trip".to_string(), 1)]);
+
+    // Nothing changed: nothing is read, and nothing is lost.
+    r.server.reset().await;
+    account_with(&r, liked(2, &[("Not Here", "2"), ("Golden Hour", "1")]), &[first[0].clone(), versioned("p2", "Road Trip", "b")]).await;
+    r.clock.fetch_add(LOOK_MS, Ordering::SeqCst);
+    r.acct.look().await;
+    assert_eq!(r.requests_to("/v1/playlists/p2/items").await, 0);
+    assert_eq!((likes_of(&r.db).len(), imported_lists(&r.db).len()), (2, 2));
+
+    // A day after the last full read, everything is.
+    r.clock.fetch_add(FULL_MS, Ordering::SeqCst);
+    r.acct.look().await;
+    assert_eq!(r.requests_to("/v1/playlists/p1/items").await, 1);
+    assert_eq!(r.requests_to("/v1/playlists/p2/items").await, 1);
+}
+
+#[tokio::test]
+async fn playlists_with_one_name_are_always_read_together() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    account_with(&r, liked(0, &[]), &[versioned("p1", "Mix", "a"), versioned("p2", "Mix", "a")]).await;
+    r.acct.look().await;
+    let lists = || imported_lists(&r.db).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    assert_eq!(lists(), ["Mix", "Mix (2)"]);
+    account_with(&r, liked(0, &[]), &[versioned("p1", "Mix", "a"), versioned("p2", "Mix", "b")]).await;
+    r.clock.fetch_add(LOOK_MS, Ordering::SeqCst);
+    r.acct.look().await;
+    assert_eq!(r.requests_to("/v1/playlists/p1/items").await, 1, "read with its namesake");
+    let first: String = r
+        .db
+        .read(|c| Ok(c.query_row("SELECT s.title FROM import_playlists p JOIN import_playlist_items i ON i.playlist_id = p.id JOIN import_songs s ON s.id = i.song_id WHERE p.name = 'Mix'", [], |x| x.get(0))?))
+        .unwrap();
+    assert_eq!(first, "Song of p1");
+}
+
+#[tokio::test]
+async fn an_empty_answer_never_clears_the_liked_songs() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    account_with(&r, liked(1, &[("Golden Hour", "1")]), &[]).await;
+    r.acct.read().await;
+    account_with(&r, liked(0, &[]), &[]).await;
+    let st = r.acct.read().await;
+    assert_eq!(st.state, State::Connected);
+    assert_eq!(likes_of(&r.db), ["Golden Hour"]);
+}
+
+#[tokio::test]
+async fn after_removing_what_was_imported_a_look_reads_everything() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    let lists = [versioned("p1", "Evening", "a")];
+    account_with(&r, liked(1, &[("Golden Hour", "1")]), &lists).await;
+    r.acct.read().await;
+    r.db.write(|c| crate::import::store::forget(c, SOURCE)).unwrap();
+    r.acct.look().await;
+    assert_eq!((likes_of(&r.db).len(), imported_lists(&r.db).len()), (1, 1));
+}
+
+#[tokio::test]
+async fn looking_again_follows_its_setting() {
     let r = rig().await;
     assert!(!r.acct.due(), "not signed in");
     r.signed_in("ref-1");

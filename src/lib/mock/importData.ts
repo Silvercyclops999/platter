@@ -238,16 +238,17 @@ export class MockImport {
     return this.report(source)!;
   }
 
-  /** A read from the connected account: two playlists of its own, two by other people left out. Returns when. */
-  accountRun(): number {
+  /** A read from the connected account: two playlists of its own, liked songs when it may, two playlists by other people left out. Returns when. */
+  accountRun(likes = true): number {
     const source: ImportSourceId = "streaming-account";
     const t = this.fx.tracks;
     const road = [...t.slice(0, 5).map((x) => this.matched(source, x)), this.missing(source, 0)];
     const late = [...t.slice(40, 44).map((x) => this.matched(source, x)), this.missing(source, 3)];
     this.putList(source, "Road Trip", false, road);
     this.putList(source, "Late Night", false, late);
+    if (likes) this.putList(source, "Liked songs", true, [...t.slice(60, 66).map((x) => this.matched(source, x)), this.missing(source, 4)]);
     const now = Date.now();
-    this.runs.set(source, { importedAt: now, fileName: null, albums: { total: 0, matched: 0 }, plays: { total: 0, matched: 0 }, playsAdded: 0, history: NO_HISTORY, skipped: { ...NONE, othersPlaylists: 2 } });
+    this.runs.set(source, { importedAt: now, fileName: null, albums: likes ? { total: 6, matched: 4 } : { total: 0, matched: 0 }, plays: { total: 0, matched: 0 }, playsAdded: 0, history: NO_HISTORY, skipped: { ...NONE, othersPlaylists: 2 } });
     return now;
   }
 

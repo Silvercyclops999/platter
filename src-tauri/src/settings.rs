@@ -926,8 +926,8 @@ pub struct Settings {
     pub allow_stream_deck: bool,
     /// Library import sources turned on (ids from `import::sources`).
     pub import_sources: Vec<String>,
-    /// Read the connected account's playlists again once a day while the
-    /// app runs.
+    /// Look for changes in the connected account every hour while the app
+    /// runs.
     pub streaming_recheck: bool,
     /// The Missing page lists songs and albums from imported listening
     /// history that aren't in the library ("Played a lot").

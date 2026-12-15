@@ -1,7 +1,7 @@
 /**
- * Connect your account: the import source that reads the streaming
- * service's playlists through its Web API with the user's own developer
- * app. The card on the import page and the setup block in Settings share
+ * Connect your account: the import source that reads the user's liked
+ * songs, saved albums and playlists through the streaming service's Web
+ * API with their own developer app. The card on the import page and the setup block in Settings share
  * the state and the buttons here. Every network step happens in the core;
  * the sign-in opens in the system browser.
  */
@@ -95,7 +95,7 @@ export function useAccount(): AccountControls {
     ),
     read: run(
       () => backend.streamingAccountRead(),
-      "Couldn't read your playlists",
+      "Couldn't read your account",
     ),
     cancel: run(() => backend.streamingAccountCancel(), "Couldn't stop"),
     signOut: run(() => backend.streamingAccountSignOut(), "Couldn't sign out"),
@@ -123,19 +123,20 @@ export function accountLine(s: AccountStatus): string {
       return "Finish signing in in your browser. Platter waits here.";
     case "reading":
       return s.total
-        ? `Reading your playlists: ${s.done.toLocaleString()} of ${s.total.toLocaleString()}.`
-        : "Reading your playlists.";
+        ? `Reading your account: ${s.done.toLocaleString()} of ${s.total.toLocaleString()} playlists.`
+        : "Reading your account.";
     case "connected": {
       const who = s.name ? `Connected as ${s.name}.` : "Connected.";
       const when = s.lastRead
-        ? ` Playlists read ${day(s.lastRead)}.`
-        : " Your playlists haven't been read yet.";
-      return `${who}${when}${s.message ? ` ${s.message}` : ""}`;
+        ? ` Last read ${day(s.lastRead)}, ${clock(s.lastRead)}.`
+        : " Your music hasn't been read yet.";
+      const more = s.moreAccess ? " Sign in again to bring your liked songs and saved albums too." : "";
+      return `${who}${when}${more}${s.message ? ` ${s.message}` : ""}`;
     }
     case "refused":
       return s.message ?? "The service refused the sign-in. Try again.";
     case "expired":
-      return "Your sign-in ran out (the service ends them after a while). Sign in again to keep your playlists up to date.";
+      return "Your sign-in ran out (the service ends them after a while). Sign in again to keep your music in step.";
     case "rateLimited":
       return s.retryAt
         ? `The service asked Platter to slow down. Try again after ${clock(s.retryAt)}.`
@@ -186,8 +187,13 @@ export function AccountButtons({
     case "connected":
       return (
         <>
+          {s.moreAccess && (
+            <Button size="sm" variant="primary" onClick={() => void a.signIn()}>
+              Sign in again
+            </Button>
+          )}
           <Button size="sm" onClick={() => void a.read()}>
-            Read playlists now
+            Read now
           </Button>
           {signOut}
         </>
@@ -208,7 +214,7 @@ export function AccountButtons({
       return (
         <>
           <Button size="sm" disabled>
-            Read playlists now
+            Read now
           </Button>
           {signOut}
         </>
@@ -317,7 +323,7 @@ export function AccountSetup() {
   const id = useDomId();
   const a = useAccount();
   const recheck = useSettings((s) => s.settings?.streamingRecheck);
-  const uri = a.status?.redirectUri ?? "http://127.0.0.1/callback";
+  const uri = a.status?.redirectUri ?? "http://127.0.0.1:8000/callback";
   return (
     <div className="import-account-setup" data-testid="account-setup">
       <div className="setting-row">
@@ -340,8 +346,7 @@ export function AccountSetup() {
             Redirect URI
           </div>
           <p id={`${id}-uri-d`} className="setting-row__desc">
-            Add this exactly in your app's settings. Each sign-in uses a free
-            port on 127.0.0.1.
+            Add this exactly in your app's settings.
           </p>
         </div>
         <div className="setting-row__control import-account__uri">
@@ -358,11 +363,11 @@ export function AccountSetup() {
       <div className="setting-row" data-setting="streamingRecheck">
         <div className="setting-row__text">
           <div id={`${id}-re`} className="setting-row__title">
-            Re-check daily
+            Keep in step
           </div>
           <p id={`${id}-re-d`} className="setting-row__desc">
-            While Platter runs, read your playlists once a day. Nothing you
-            imported is removed. Synced.
+            While Platter runs, look for new likes, albums and playlist songs
+            every hour. Synced.
           </p>
         </div>
         <div className="setting-row__control">

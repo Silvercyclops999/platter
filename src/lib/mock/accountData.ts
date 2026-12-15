@@ -5,7 +5,7 @@
  */
 import type { AccountState, AccountStatus } from "../importTypes";
 
-export const REDIRECT_URI = "http://127.0.0.1/callback";
+export const REDIRECT_URI = "http://127.0.0.1:8000/callback";
 
 /** What a test can make the next sign-in or read do. */
 export type AccountOutcome =
@@ -24,6 +24,8 @@ export class MockAccount {
   /** Test hooks. */
   nextSignIn: AccountOutcome = "ok";
   nextRead: AccountOutcome = "ok";
+  /** The sign-in can't read liked songs yet (one from an older Platter). */
+  moreAccess = false;
   /** Sign-ins and reads stay pending until `finish()` when set. */
   hold = false;
   private phase: {
@@ -36,7 +38,7 @@ export class MockAccount {
 
   constructor(
     private enabled: () => boolean,
-    private importRead: () => number,
+    private importRead: (likes: boolean) => number,
     private lastRead: () => number | null,
   ) {}
 
@@ -46,6 +48,7 @@ export class MockAccount {
     this.nextSignIn = "ok";
     this.nextRead = "ok";
     this.hold = false;
+    this.moreAccess = false;
     this.phase = null;
     this.name = null;
     this.pending = null;
@@ -61,6 +64,7 @@ export class MockAccount {
       done: 0,
       total: 0,
       lastRead: this.lastRead(),
+      moreAccess: this.signedIn && this.moreAccess,
     };
     if (!this.clientId) return { ...base, state: "notSetUp", name: null };
     if (this.phase) {
@@ -101,7 +105,7 @@ export class MockAccount {
     if (o === "deny")
       this.phase = {
         state: "refused",
-        message: "You didn't allow Platter to read your playlists.",
+        message: "You didn't allow Platter to read your music.",
         retryAt: null,
       };
     else if (o === "invalidClient")
@@ -113,6 +117,7 @@ export class MockAccount {
     else {
       this.phase = null;
       this.signedIn = true;
+      this.moreAccess = false;
       this.name = "Sam";
     }
     return this.status();
@@ -140,7 +145,7 @@ export class MockAccount {
       this.phase = {
         state: "offline",
         message:
-          "You're offline. Platter reads your playlists again once you're back.",
+          "You're offline. Platter looks again once you're back.",
         retryAt: null,
       };
     else if (o === "refused")
@@ -150,7 +155,7 @@ export class MockAccount {
           "The service didn't let your account use this developer app. In the app's settings on the developer dashboard, add your account under User Management, then try again.",
         retryAt: null,
       };
-    else this.importRead();
+    else this.importRead(!this.moreAccess);
     return this.status();
   }
 

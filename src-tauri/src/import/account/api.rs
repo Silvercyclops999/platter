@@ -28,9 +28,9 @@ use crate::web::{Web, WebRequest};
 pub const ACCOUNTS: &str = "https://accounts.spotify.com";
 /// The Web API.
 pub const API: &str = "https://api.spotify.com/v1";
-/// Reading playlists, private and collaborative ones included. Nothing else
-/// is asked for.
-pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative";
+/// Reading playlists (private and collaborative ones included), liked songs
+/// and saved albums. Nothing that can change the account is asked for.
+pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-library-read";
 /// The keychain account holding the refresh token.
 pub const REFRESH_ACCOUNT: &str = "import-account-refresh";
 /// Longest Retry-After waited out inline, in seconds.
@@ -250,17 +250,21 @@ impl Api {
     }
 
     /// Every item of a paged list, following `next` links on the API.
-    pub async fn all_items(&self, client_id: &str, first: &str, mut on_page: impl FnMut(usize)) -> Result<Vec<Value>, Fail> {
+    pub async fn all_items(&self, client_id: &str, first: &str) -> Result<Vec<Value>, Fail> {
+        let page = self.get(client_id, first).await?;
+        self.items_from(client_id, page).await
+    }
+
+    /// Every item of a paged list whose first page is already here.
+    pub async fn items_from(&self, client_id: &str, first: Value) -> Result<Vec<Value>, Fail> {
         let mut out = Vec::new();
-        let mut url = first.to_string();
+        let mut page = first;
         for _ in 0..MAX_PAGES {
-            let page = self.get(client_id, &url).await?;
             if let Some(items) = page.get("items").and_then(Value::as_array) {
                 out.extend(items.iter().cloned());
             }
-            on_page(out.len());
             match page.get("next").and_then(Value::as_str) {
-                Some(n) if !n.is_empty() && n.starts_with(&self.ends.api) => url = n.to_string(),
+                Some(n) if !n.is_empty() && n.starts_with(&self.ends.api) => page = self.get(client_id, n).await?,
                 _ => break,
             }
         }

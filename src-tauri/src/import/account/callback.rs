@@ -145,7 +145,7 @@ pub async fn wait(listener: TcpListener, expected_state: &str, wait: Duration, c
             Answer::Error(e) => {
                 reply(&mut s, "200 OK", REFUSED_PAGE).await;
                 return Err(Fail::Refused(if e == "access_denied" {
-                    "You didn't allow Platter to read your playlists.".into()
+                    "You didn't allow Platter to read your music.".into()
                 } else {
                     "The sign-in page didn't sign you in. Try again.".into()
                 }));
