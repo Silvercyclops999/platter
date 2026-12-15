@@ -199,3 +199,98 @@ async fn a_song_back_on_a_new_album_by_the_same_artist_is_not_gone() {
     sync(&t.db, &src, false).await;
     assert!(gone(&t.db).is_empty());
 }
+
+/// Replace the first song with a new copy under a new id, `longer_ms` longer.
+fn new_copy(src: &Arc<FakeSource>, longer_ms: u64) -> (String, String) {
+    let mut l = src.lib.lock();
+    let mut tr = l.tracks.remove(0);
+    let old = tr.id.clone();
+    tr.id = format!("{}9", tr.id);
+    tr.part_key = format!("/library/parts/{}/1/file.flac", tr.id);
+    tr.duration_ms += longer_ms;
+    l.updated.insert(tr.id.clone(), now_s());
+    let new = tr.id.clone();
+    l.tracks.push(tr);
+    (old, new)
+}
+
+fn lyrics_work(db: &DbHandle, id: &str, own: bool) {
+    let id = id.to_string();
+    db.write(move |c| {
+        c.execute("INSERT INTO user_lyrics (track_id, body, prefer, updated_at, auto) VALUES (?1, 'words', 1, 5, ?2)", params![id, (!own).then_some("turbo")])?;
+        c.execute("INSERT INTO lyrics_choice (track_id, pick, offset_ms, updated_at) VALUES (?1, 'lrclib:7', 1500, 5)", params![id])?;
+        c.execute("INSERT INTO lyrics_auto_heard (track_id, heard) VALUES (?1, 4)", params![id])?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn carried(db: &DbHandle, id: &str) -> (Option<Option<String>>, Option<(String, i64)>, bool) {
+    let id = id.to_string();
+    db.read(move |c| {
+        let words = c.query_row("SELECT auto FROM user_lyrics WHERE track_id = ?1", [&id], |r| r.get::<_, Option<String>>(0)).ok();
+        let choice = c.query_row("SELECT pick, offset_ms FROM lyrics_choice WHERE track_id = ?1", [&id], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+        let heard = c.query_row("SELECT 1 FROM lyrics_auto_heard WHERE track_id = ?1", [&id], |_| Ok(())).is_ok();
+        Ok((words, choice, heard))
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn lyrics_follow_a_song_the_server_gave_a_new_id() {
+    let t = open();
+    let src = Arc::new(FakeSource::new(fake::generated(3, 2, 5)));
+    sync(&t.db, &src, false).await;
+    let first = src.lib.lock().tracks[0].id.clone();
+    // Written down from the file, with a pick and the timing moved.
+    lyrics_work(&t.db, &first, false);
+    let (_, new) = new_copy(&src, 300);
+    sync(&t.db, &src, false).await;
+    assert_eq!(carried(&t.db, &new), (Some(Some("turbo".into())), Some(("lrclib:7".into(), 1500)), true), "the same recording keeps everything");
+}
+
+#[tokio::test]
+async fn a_different_length_copy_keeps_the_listeners_own_words_and_pick_but_not_timing() {
+    let t = open();
+    let src = Arc::new(FakeSource::new(fake::generated(3, 2, 5)));
+    sync(&t.db, &src, false).await;
+    let first = src.lib.lock().tracks[0].id.clone();
+    lyrics_work(&t.db, &first, true);
+    let (_, new) = new_copy(&src, 20_000);
+    sync(&t.db, &src, false).await;
+    assert_eq!(carried(&t.db, &new), (Some(None), Some(("lrclib:7".into(), 0)), false));
+}
+
+#[tokio::test]
+async fn words_written_down_from_another_length_are_written_down_again() {
+    let t = open();
+    let src = Arc::new(FakeSource::new(fake::generated(3, 2, 5)));
+    sync(&t.db, &src, false).await;
+    let first = src.lib.lock().tracks[0].id.clone();
+    lyrics_work(&t.db, &first, false);
+    let (_, new) = new_copy(&src, 20_000);
+    sync(&t.db, &src, false).await;
+    let (words, _, heard) = carried(&t.db, &new);
+    assert_eq!((words, heard), (None, false));
+}
+
+#[tokio::test]
+async fn the_new_copys_own_lyrics_work_is_never_replaced() {
+    let t = open();
+    let src = Arc::new(FakeSource::new(fake::generated(3, 2, 5)));
+    sync(&t.db, &src, false).await;
+    let first = src.lib.lock().tracks[0].id.clone();
+    lyrics_work(&t.db, &first, true);
+    let new = format!("{first}9");
+    t.db.write({
+        let new = new.clone();
+        move |c| {
+            c.execute("INSERT INTO lyrics_choice (track_id, pick, offset_ms, updated_at) VALUES (?1, 'server', -500, 9)", params![new])?;
+            Ok(())
+        }
+    })
+    .unwrap();
+    new_copy(&src, 0);
+    sync(&t.db, &src, false).await;
+    assert_eq!(carried(&t.db, &new).1, Some(("server".into(), -500)));
+}

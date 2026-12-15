@@ -25,8 +25,8 @@ fn now_s() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-const COPY: &str = "INSERT OR REPLACE INTO tracks_gone (track_id, title, album_id, album_title, artist_title, thumb, gone_at, seen)
-     SELECT id, title, album_id, album_title, COALESCE(NULLIF(track_artist, ''), artist_title), thumb, ?1, 0 FROM tracks";
+const COPY: &str = "INSERT OR REPLACE INTO tracks_gone (track_id, title, album_id, album_title, artist_title, thumb, gone_at, seen, duration_ms)
+     SELECT id, title, album_id, album_title, COALESCE(NULLIF(track_artist, ''), artist_title), thumb, ?1, 0, duration_ms FROM tracks";
 
 /// Keep the names of these songs before the sync deletes them.
 pub fn record<'a>(tx: &Transaction<'_>, ids: impl Iterator<Item = &'a str>) -> AppResult<()> {
@@ -54,6 +54,10 @@ pub const BACK_WITHIN_S: i64 = 7 * 86_400;
 /// by the same artist on an album added lately) and ones older than 30
 /// days. Returns rows dropped.
 pub fn reconcile(c: &Connection, now: i64) -> AppResult<usize> {
+    let carried = carry_lyrics(c)?;
+    if carried > 0 {
+        tracing::info!(songs = carried, "lyrics followed songs the server gave a new id");
+    }
     Ok(c.execute(
         "DELETE FROM tracks_gone WHERE gone_at < ?1
            OR (lower(title), lower(album_title)) IN (SELECT lower(title), lower(album_title) FROM tracks)
@@ -62,6 +66,61 @@ pub fn reconcile(c: &Connection, now: i64) -> AppResult<usize> {
                  FROM tracks t JOIN albums a ON a.id = t.album_id WHERE a.added_at >= ?2)",
         params![now - KEEP_S, now - BACK_WITHIN_S],
     )?)
+}
+
+/// Two copies of a song this close in length are the same recording, so
+/// timing made for one fits the other.
+pub const SAME_LENGTH_MS: i64 = 1500;
+
+/// A song that left the server and is back under a new id (a new copy on
+/// the same album by the same artist, the only one there with its title):
+/// the listener's lyrics work on it moves to the new id, where the new one
+/// has none. Their own lyrics and their pick always go; timing (the offset
+/// they set, and lyrics written down from the old file) only when the two
+/// are the same length, otherwise the new copy is written down again.
+/// Gives how many songs took something.
+pub fn carry_lyrics(c: &Connection) -> AppResult<usize> {
+    let pairs: Vec<(String, String, bool)> = {
+        let mut st = c.prepare(
+            "SELECT g.track_id, min(t.id), abs(COALESCE(g.duration_ms, -1000000) - max(t.duration_ms)) <= ?1
+               FROM tracks_gone g
+               JOIN tracks t ON lower(t.title) = lower(g.title)
+                            AND lower(t.album_title) = lower(g.album_title)
+                            AND lower(COALESCE(NULLIF(t.track_artist, ''), t.artist_title)) = lower(g.artist_title)
+              WHERE t.id <> g.track_id
+                AND NOT EXISTS (SELECT 1 FROM tracks x WHERE x.id = g.track_id)
+              GROUP BY g.track_id
+             HAVING count(*) = 1",
+        )?;
+        st.query_map([SAME_LENGTH_MS], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.filter_map(Result::ok).collect()
+    };
+    let mut moved = 0;
+    for (old, new, same) in pairs {
+        let mut n = 0;
+        // Their own words (and, for the same recording, ones written down from it).
+        n += c.execute(
+            "INSERT OR IGNORE INTO user_lyrics (track_id, body, prefer, updated_at, auto)
+             SELECT ?2, body, prefer, updated_at, auto FROM user_lyrics WHERE track_id = ?1 AND (auto IS NULL OR ?3)",
+            params![old, new, same],
+        )?;
+        if same {
+            for (table, cols) in [("lyrics_auto_timing", "timing"), ("lyrics_auto_heard", "heard"), ("lyrics_auto_empty", "model, created_at")] {
+                n += c.execute(
+                    &format!("INSERT OR IGNORE INTO {table} (track_id, {cols}) SELECT ?2, {cols} FROM {table} WHERE track_id = ?1"),
+                    params![old, new],
+                )?;
+            }
+        }
+        n += c.execute(
+            "INSERT OR IGNORE INTO lyrics_choice (track_id, pick, offset_ms, updated_at)
+             SELECT ?2, pick, CASE WHEN ?3 THEN offset_ms ELSE 0 END, updated_at FROM lyrics_choice WHERE track_id = ?1",
+            params![old, new, same],
+        )?;
+        if n > 0 {
+            moved += 1;
+        }
+    }
+    Ok(moved)
 }
 
 /// What the library line says: songs and playlists that left the server

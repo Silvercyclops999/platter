@@ -1472,6 +1472,11 @@ ALTER TABLE tracks ADD COLUMN measured_peak REAL;
 ALTER TABLE tracks ADD COLUMN measured_key TEXT;
 UPDATE tracks SET loudness_at = NULL;
 "#,
+    // v54: a gone song's length, so lyrics work on a song the server gave a
+    // new id (a new copy of it) follows it there (db::gone::carry_lyrics).
+    r#"
+ALTER TABLE tracks_gone ADD COLUMN duration_ms INTEGER;
+"#,
 ];
 
 #[cfg(test)]
