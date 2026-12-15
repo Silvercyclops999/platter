@@ -270,6 +270,15 @@ export interface BringProgress {
   notFound: number;
 }
 
+/** Songs that left one of the account's lists, more than go without asking. */
+export interface BringLeaving {
+  target: string;
+  /** The playlist's name; null for liked songs. */
+  name: string | null;
+  songs: number;
+  of: number;
+}
+
 export interface BringStatus {
   summary: BringSummary;
   lists: BroughtList[];
@@ -277,5 +286,6 @@ export interface BringStatus {
   progress: BringProgress;
   lidarr: { ready: boolean; practiceUntil: number | null };
   /** What went to the server the last time anything was sent. */
-  sent: { liked: number; playlistsMade: number; songsAdded: number };
+  sent: { liked: number; playlistsMade: number; songsAdded: number; removed: number };
+  leaving: BringLeaving[];
 }

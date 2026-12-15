@@ -4879,6 +4879,9 @@ export class MockBackend implements Backend {
   bringAdopt(source: ImportSourceId) {
     return this.delay(() => this.bring.adopt(source, this.bringReady()));
   }
+  bringLeaving(target: string, remove: boolean) {
+    return this.delay(() => this.bring.settle(target, remove, this.bringReady()));
+  }
   bringGet(keys: string[] | null) {
     return this.delay(() => this.bring.get(keys, this.bringReady()));
   }

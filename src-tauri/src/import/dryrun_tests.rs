@@ -293,12 +293,18 @@ fn copy(e: &AppError) -> AppError {
 
 #[async_trait]
 impl Server for FakeServer {
-    async fn like(&self, ids: Vec<String>) -> AppResult<()> {
+    async fn unlike(&self, _: Vec<String>) -> AppResult<()> {
+        panic!("nothing left the account")
+    }
+    async fn take(&self, _: &str, _: Vec<String>) -> AppResult<()> {
+        panic!("nothing left the account")
+    }
+    async fn like(&self, ids: Vec<String>) -> AppResult<Vec<String>> {
         if let Some(e) = self.fail_likes.lock().as_ref() {
             return Err(copy(e));
         }
-        self.liked.lock().extend(ids);
-        Ok(())
+        self.liked.lock().extend(ids.clone());
+        Ok(ids)
     }
     async fn create(&self, name: &str, ids: Vec<String>) -> AppResult<String> {
         if let Some(e) = self.fail_create.lock().as_ref() {

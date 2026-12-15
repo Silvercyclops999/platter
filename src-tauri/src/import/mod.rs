@@ -24,6 +24,7 @@ pub mod account;
 pub mod bring;
 pub mod commands;
 pub mod files;
+pub mod leaving;
 pub mod matching;
 pub mod played;
 pub mod sources;
@@ -35,6 +36,8 @@ mod tests;
 mod bring_tests;
 #[cfg(test)]
 mod dryrun_tests;
+#[cfg(test)]
+mod leaving_tests;
 #[cfg(test)]
 mod played_tests;
 

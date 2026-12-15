@@ -29,8 +29,14 @@ struct Recorded {
 
 #[async_trait]
 impl Server for Recorded {
-    async fn like(&self, ids: Vec<String>) -> AppResult<()> {
+    async fn like(&self, ids: Vec<String>) -> AppResult<Vec<String>> {
         self.liked.lock().extend(ids);
+        Ok(Vec::new())
+    }
+    async fn unlike(&self, _: Vec<String>) -> AppResult<()> {
+        Ok(())
+    }
+    async fn take(&self, _: &str, _: Vec<String>) -> AppResult<()> {
         Ok(())
     }
     async fn create(&self, name: &str, _ids: Vec<String>) -> AppResult<String> {

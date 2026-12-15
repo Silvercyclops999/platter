@@ -200,6 +200,11 @@ export function saveMoreOpen(open: ReadonlySet<string>) {
  */
 export const ADVANCED: ReadonlySet<string> = new Set([
   // Library import: what bringing music over does as albums arrive, and its pace.
+  "streamingLiked",
+  "streamingPlaylists",
+  "streamingAlbums",
+  "streamingFollows",
+  "streamingRemove",
   "bringLikeArrivals",
   "bringFillPlaylists",
   "bringGetNew",

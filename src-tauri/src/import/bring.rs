@@ -35,7 +35,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::matching::{Matcher, Status, album_found, tier_name};
-use super::{SongIn, files, played, sources, store};
+use super::{SongIn, files, leaving, played, sources, store};
 use crate::db::DbHandle;
 use crate::db::merge::Rank;
 use crate::error::{AppError, AppResult};
@@ -126,6 +126,7 @@ pub fn forget(c: &Connection, source: &str) -> AppResult<()> {
     let len = lists.len() as i64;
     c.execute("DELETE FROM import_bring_lists WHERE substr(target, 1, ?2) = ?1", params![lists, len])?;
     c.execute("DELETE FROM import_bring_applied WHERE substr(target, 1, ?2) = ?1 OR target = ?3", params![lists, len, liked_target(source)])?;
+    c.execute("DELETE FROM import_bring_leaving WHERE substr(target, 1, ?2) = ?1 OR target = ?3", params![lists, len, liked_target(source)])?;
     // Albums asked for stay: Lidarr has them on its list either way.
     Ok(())
 }
@@ -483,8 +484,10 @@ pub fn plan(c: &Connection, like_arrivals: bool, fill_arrivals: bool, explicit_o
     Ok(out)
 }
 
-/// Remember songs sent to a target, and the playlist a list became.
-pub fn record(c: &mut Connection, target: &str, list: Option<(&str, &str)>, ids: &[String]) -> AppResult<()> {
+/// Remember songs sent to a target, and the playlist a list became. `ours`
+/// are the ones this changed (a song liked before isn't), which may be
+/// taken off again when they leave the account ([`leaving`]).
+pub fn record(c: &mut Connection, target: &str, list: Option<(&str, &str)>, ids: &[String], ours: &[String]) -> AppResult<()> {
     let tx = c.transaction()?;
     if let Some((name, playlist_id)) = list {
         tx.execute(
@@ -494,9 +497,9 @@ pub fn record(c: &mut Connection, target: &str, list: Option<(&str, &str)>, ids:
         )?;
     }
     {
-        let mut ins = tx.prepare_cached("INSERT OR IGNORE INTO import_bring_applied (target, track_id) VALUES (?1, ?2)")?;
+        let mut ins = tx.prepare_cached("INSERT OR IGNORE INTO import_bring_applied (target, track_id, ours) VALUES (?1, ?2, ?3)")?;
         for id in ids {
-            ins.execute(params![target, id])?;
+            ins.execute(params![target, id, ours.contains(id)])?;
         }
     }
     tx.commit()?;
@@ -850,11 +853,15 @@ pub fn set_album(c: &Connection, key: &str, state: AlbumState, release_group_id:
 /// reach the server when it's online.
 #[async_trait]
 pub trait Server: Send + Sync {
-    async fn like(&self, track_ids: Vec<String>) -> AppResult<()>;
+    /// Like songs; returns the ones that weren't liked before.
+    async fn like(&self, track_ids: Vec<String>) -> AppResult<Vec<String>>;
+    async fn unlike(&self, track_ids: Vec<String>) -> AppResult<()>;
     /// Make a playlist; returns its id.
     async fn create(&self, name: &str, track_ids: Vec<String>) -> AppResult<String>;
     /// Add at the end. NotFound when the playlist is gone.
     async fn add(&self, playlist_id: &str, track_ids: Vec<String>) -> AppResult<()>;
+    /// Take songs off, one row each. NotFound when the playlist is gone.
+    async fn take(&self, playlist_id: &str, track_ids: Vec<String>) -> AppResult<()>;
 }
 
 /// What a pick came to.
@@ -900,6 +907,8 @@ pub struct BringStatus {
     pub lidarr: LidarrState,
     /// Likes and songs added the last time anything was sent.
     pub sent: Sent,
+    /// Lists that lost too many songs to take them off without asking.
+    pub leaving: Vec<leaving::LeavingAsk>,
 }
 
 /// What went to the server.
@@ -909,6 +918,8 @@ pub struct Sent {
     pub liked: u64,
     pub playlists_made: u64,
     pub songs_added: u64,
+    /// Songs taken off because they left the account.
+    pub removed: u64,
 }
 
 pub struct BringDeps {
@@ -996,9 +1007,9 @@ impl Bring {
         let mut failed: Option<AppError> = None;
         for (target, ids) in plan.likes {
             match self.inner.server.like(ids.clone()).await {
-                Ok(()) => {
+                Ok(new) => {
                     sent.liked += ids.len() as u64;
-                    self.db().write_async(move |c| record(c, &target, None, &ids)).await?;
+                    self.db().write_async(move |c| record(c, &target, None, &ids, &new)).await?;
                 }
                 Err(e) => {
                     tracing::warn!(songs = ids.len(), "bring over: likes not sent: {}", e.message());
@@ -1013,7 +1024,7 @@ impl Bring {
                     Ok(id) => {
                         sent.playlists_made += 1;
                         sent.songs_added += add.len() as u64;
-                        self.db().write_async(move |c| record(c, &target, Some((&name, &id)), &add)).await?;
+                        self.db().write_async(move |c| record(c, &target, Some((&name, &id)), &add, &add)).await?;
                     }
                     Err(e) => {
                         tracing::warn!(playlist = %name, "bring over: playlist not made: {}", e.message());
@@ -1023,7 +1034,7 @@ impl Bring {
                 Some(id) => match self.inner.server.add(&id, add.clone()).await {
                     Ok(()) => {
                         sent.songs_added += add.len() as u64;
-                        self.db().write_async(move |c| record(c, &target, None, &add)).await?;
+                        self.db().write_async(move |c| record(c, &target, None, &add, &add)).await?;
                     }
                     Err(AppError::NotFound(_)) => {
                         tracing::info!(playlist = %name, "bring over: the playlist was deleted, leaving it be");
@@ -1036,6 +1047,36 @@ impl Bring {
                 },
             }
         }
+        if s.streaming_remove {
+            for l in self.db().read_async(move |c| leaving::plan(c, explicit_ok)).await? {
+                let gone = match (&l.playlist_id, l.take.is_empty()) {
+                    (_, true) => Ok(()),
+                    (None, _) => self.inner.server.unlike(l.take.clone()).await,
+                    (Some(id), _) => self.inner.server.take(id, l.take.clone()).await,
+                };
+                match gone {
+                    Ok(()) => {
+                        if !l.take.is_empty() {
+                            tracing::info!(songs = l.take.len(), liked = l.playlist_id.is_none(), "bring over: songs that left the account were taken off");
+                        }
+                        sent.removed += l.take.len() as u64;
+                        self.db().write_async(move |c| leaving::done(c, &l)).await?;
+                    }
+                    Err(AppError::NotFound(_)) if l.playlist_id.is_some() => {
+                        self.db()
+                            .write_async(move |c| {
+                                mark_gone(c, &l.target)?;
+                                leaving::done(c, &l)
+                            })
+                            .await?;
+                    }
+                    Err(e) => {
+                        tracing::warn!(list = %l.name, "bring over: songs not taken off: {}", e.message());
+                        failed.get_or_insert(e);
+                    }
+                }
+            }
+        }
         if sent != Sent::default() {
             *self.last.lock() = sent;
         }
@@ -1045,6 +1086,21 @@ impl Bring {
             Some(e) => Err(e),
             None => Ok(sent),
         }
+    }
+
+    /// Songs that left one of the account's lists, more than go without
+    /// asking: take them off (`remove`), or leave them for good.
+    pub async fn settle(&self, target: String, remove: bool) -> AppResult<BringStatus> {
+        let explicit_ok = self.explicit_ok();
+        self.db().write_async(move |c| if remove { leaving::agree(c, &target) } else { leaving::keep(c, &target, explicit_ok) }).await?;
+        if remove {
+            self.send_now().await;
+        }
+        self.status().await
+    }
+
+    fn explicit_ok(&self) -> bool {
+        crate::settings::load(self.db()).explicit_content == crate::settings::ExplicitContent::Allowed
     }
 
     /// Step 3: get albums (all not asked for yet, or those named).
@@ -1154,9 +1210,13 @@ impl Bring {
 
     pub async fn status(&self) -> AppResult<BringStatus> {
         let refused = self.inner.getter.refused();
+        let (asking, explicit_ok) = (crate::settings::load(self.db()).streaming_remove, self.explicit_ok());
         let mut st = self
             .db()
-            .read_async(|c| Ok(BringStatus { summary: summary(c)?, lists: lists(c)?, albums: albums(c)?, ..Default::default() }))
+            .read_async(move |c| {
+                let leaving = if asking { leaving::asks(c, explicit_ok)? } else { Vec::new() };
+                Ok(BringStatus { summary: summary(c)?, lists: lists(c)?, albums: albums(c)?, leaving, ..Default::default() })
+            })
             .await?;
         for a in &mut st.albums {
             if a.state != AlbumState::Asked {
@@ -1231,8 +1291,12 @@ pub struct AppServer {
 
 #[async_trait]
 impl Server for AppServer {
-    async fn like(&self, track_ids: Vec<String>) -> AppResult<()> {
-        self.likes.set(track_ids, true).await.map(|_| ())
+    async fn like(&self, track_ids: Vec<String>) -> AppResult<Vec<String>> {
+        self.likes.set(track_ids, true).await
+    }
+
+    async fn unlike(&self, track_ids: Vec<String>) -> AppResult<()> {
+        self.likes.set(track_ids, false).await.map(|_| ())
     }
 
     async fn create(&self, name: &str, track_ids: Vec<String>) -> AppResult<String> {
@@ -1241,6 +1305,10 @@ impl Server for AppServer {
 
     async fn add(&self, playlist_id: &str, track_ids: Vec<String>) -> AppResult<()> {
         self.playlists.add(playlist_id.to_string(), track_ids, crate::db::playlists::Place::End).await.map(|_| ())
+    }
+
+    async fn take(&self, playlist_id: &str, track_ids: Vec<String>) -> AppResult<()> {
+        self.playlists.take(playlist_id.to_string(), track_ids).await
     }
 }
 

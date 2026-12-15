@@ -134,6 +134,23 @@ pub struct Config {
     pub client_id: String,
     /// Keep in step: look again by itself.
     pub recheck: bool,
+    pub parts: Parts,
+}
+
+/// What comes over, and whether what leaves there leaves here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parts {
+    pub liked: bool,
+    pub playlists: bool,
+    pub albums: bool,
+    pub follows: bool,
+    pub remove: bool,
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Parts { liked: true, playlists: true, albums: true, follows: true, remove: true }
+    }
 }
 
 impl Config {
@@ -142,6 +159,13 @@ impl Config {
             enabled: s.import_sources.iter().any(|x| x == SOURCE),
             client_id: String::new(),
             recheck: s.streaming_recheck,
+            parts: Parts {
+                liked: s.streaming_liked,
+                playlists: s.streaming_playlists,
+                albums: s.streaming_albums,
+                follows: s.streaming_follows,
+                remove: s.streaming_remove,
+            },
         }
     }
 }
@@ -241,6 +265,23 @@ struct Found {
     artists: Option<Vec<follows::Artist>>,
     /// Songs by the service's artist id ([`follows::songs_by`]).
     songs_by: std::collections::HashMap<String, Vec<String>>,
+    whole: Whole,
+}
+
+/// The lists read in full, down to the last row, so a song missing from one
+/// was taken off it.
+#[derive(Debug, Clone, Default)]
+struct Whole {
+    liked: bool,
+    /// By name key.
+    playlists: Vec<String>,
+}
+
+impl Whole {
+    /// Nothing to compare when what leaves there stays here.
+    fn kept(self, remove: bool) -> Self {
+        if remove { self } else { Whole::default() }
+    }
 }
 
 #[derive(Clone)]
@@ -486,8 +527,8 @@ impl AccountImport {
         self.set_phase(Phase::Reading { done: 0, total: 0 });
         let was = self.seen();
         let full = all || self.now() - was.full_at >= FULL_MS;
-        let r = match self.fetch(&cfg.client_id, &was, full).await {
-            Ok(Found { parsed, seen, artists, songs_by }) => match self.store(parsed, seen, full).await {
+        let r = match self.fetch(&cfg.client_id, &was, full, cfg.parts).await {
+            Ok(Found { parsed, seen, artists, songs_by, whole }) => match self.store(parsed, seen, full, whole.kept(cfg.parts.remove)).await {
                 Ok(()) => {
                     if let Some(a) = artists {
                         self.follow(a, &songs_by).await;
@@ -534,7 +575,7 @@ impl AccountImport {
 
     /// Everything readable that's new since `was` (everything when `full`),
     /// as an import, and what was seen.
-    async fn fetch(&self, client_id: &str, was: &Seen, full: bool) -> Result<Found, Fail> {
+    async fn fetch(&self, client_id: &str, was: &Seen, full: bool, parts: Parts) -> Result<Found, Fail> {
         let api = &self.0.api;
         let base = api.ends.api.clone();
         let me = match api.get(client_id, &format!("{base}/me")).await {
@@ -549,17 +590,31 @@ impl AccountImport {
         *self.0.name.lock() = me.get("display_name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).or(Some(my_id.clone()));
         let mut out = Parsed::default();
         let mut songs_by = Default::default();
+        let mut whole = Whole::default();
         let mut seen = Seen { playlists: Default::default(), full_at: if full { self.now() } else { was.full_at }, ..was.clone() };
         self.0.more_access.store(false, Ordering::SeqCst);
-        if let Some(items) = self.own_list(client_id, "/me/tracks", &mut seen.liked, full).await? {
+        if parts.liked
+            && let Some(items) = self.own_list(client_id, "/me/tracks", &mut seen.liked, full).await?
+        {
             follows::songs_by(&items, &mut songs_by);
+            let rows = out.skipped.incomplete_rows;
             out.liked = Some(songs_of(&items, &mut out.skipped));
+            // Compared only with the liked songs themselves, not a copy of
+            // them in a playlist.
+            whole.liked = was.liked.is_some() && out.skipped.incomplete_rows == rows;
         }
         let own_likes = !self.0.more_access.load(Ordering::SeqCst);
-        if let Some(items) = self.own_list(client_id, "/me/albums", &mut seen.albums, full).await? {
+        if parts.albums
+            && let Some(items) = self.own_list(client_id, "/me/albums", &mut seen.albums, full).await?
+        {
             out.albums = Some(items.iter().filter_map(album_of).collect());
         }
-        let lists = api.all_items(client_id, &format!("{base}/me/playlists?limit={PAGE}")).await?;
+        let lists = if parts.playlists {
+            api.all_items(client_id, &format!("{base}/me/playlists?limit={PAGE}")).await?
+        } else {
+            seen.playlists = was.playlists.clone();
+            Vec::new()
+        };
         let total = lists.len() as u64;
         self.set_phase(Phase::Reading { done: 0, total });
         // Playlists with one name are told apart by their order, so they're
@@ -577,7 +632,7 @@ impl AccountImport {
             let collaborative = pl.get("collaborative").and_then(Value::as_bool).unwrap_or(false);
             match (name, id) {
                 // The liked songs themselves were read.
-                (Some(name), Some(_)) if own_likes && super::is_liked_list(name) => {}
+                (Some(name), Some(_)) if (own_likes || !parts.liked) && super::is_liked_list(name) => {}
                 (Some(name), Some(id)) if owner == my_id || collaborative => {
                     let version = pl.get("snapshot_id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(|s| format!("{s}|{name}"));
                     let alone = names.get(&super::store::name_key(name)).is_none_or(|n| *n == 1);
@@ -591,11 +646,19 @@ impl AccountImport {
                         Ok(items) => {
                             seen.playlists.extend(version.map(|v| (id.to_string(), v)));
                             follows::songs_by(&items, &mut songs_by);
+                            let rows = out.skipped.incomplete_rows;
                             let songs = songs_of(&items, &mut out.skipped);
+                            // A song the service dropped leaves an empty row:
+                            // the user didn't take that one off.
+                            let full_list = out.skipped.incomplete_rows == rows;
                             if super::is_liked_list(name) {
                                 // The liked songs, copied into a playlist by the user.
                                 out.liked.get_or_insert_with(Vec::new).extend(songs);
+                                seen.liked = None;
                             } else {
+                                if alone && full_list {
+                                    whole.playlists.push(super::store::name_key(name));
+                                }
                                 out.playlists.push(PlaylistIn { name: name.to_string(), songs });
                             }
                         }
@@ -608,8 +671,8 @@ impl AccountImport {
             }
             self.set_phase(Phase::Reading { done: i as u64 + 1, total });
         }
-        let artists = self.followed_artists(client_id).await?;
-        Ok(Found { parsed: out, seen, artists, songs_by })
+        let artists = if parts.follows { self.followed_artists(client_id).await? } else { None };
+        Ok(Found { parsed: out, seen, artists, songs_by, whole })
     }
 
     /// The artists the account follows, or None when it may not say.
@@ -650,6 +713,19 @@ impl AccountImport {
             .map(|a| (a.id.clone(), follows::One { name: a.name.clone(), ..was.get(&a.id).cloned().unwrap_or_default() }))
             .collect();
         let mut asked = 0;
+        let new = known.values().any(|o| !o.followed);
+        let left_out = if new {
+            match f.left_out().await {
+                Ok(l) => l,
+                // Not known now: nobody is followed until it is.
+                Err(e) => {
+                    tracing::info!("connected account: followed artists wait for Lidarr: {}", e.message());
+                    return;
+                }
+            }
+        } else {
+            Default::default()
+        };
         for a in &artists {
             if self.0.api.cancel.load(Ordering::SeqCst) {
                 break;
@@ -687,6 +763,10 @@ impl AccountImport {
                 (None, Some(id)) => crate::social::follows::FollowedArtist { id, title: a.name.clone(), thumb: None, followed_at: now / 1000, just_show: false, mbid: None },
                 (None, None) => continue,
             };
+            one.left_out = left_out.has(&artist.title, artist.mbid.as_deref());
+            if one.left_out {
+                continue;
+            }
             match f.follow(artist) {
                 Ok(took) => one.followed = took,
                 Err(e) => {
@@ -705,7 +785,7 @@ impl AccountImport {
 
     /// Matches and writes on one blocking thread. Playlists that are gone
     /// from the account stay; ones it still has are brought up to date.
-    async fn store(&self, mut parsed: Parsed, seen: Seen, full: bool) -> Result<(), Fail> {
+    async fn store(&self, mut parsed: Parsed, seen: Seen, full: bool, whole: Whole) -> Result<(), Fail> {
         let db = self.0.deps.db.clone();
         let now = self.now();
         tokio::task::spawn_blocking(move || -> crate::error::AppResult<()> {
@@ -717,7 +797,15 @@ impl AccountImport {
             }
             let ranks = db.source_ranks();
             let prepared = db.read(|c| super::store::prepare(c, SOURCE, parsed, ranks))?;
-            db.write(|c| super::store::write(c, SOURCE, None, prepared, false, now))?;
+            db.write(|c| {
+                let was = super::leaving::before(c, SOURCE, &whole.playlists, whole.liked)?;
+                super::store::write(c, SOURCE, None, prepared, false, now)?;
+                let left = super::leaving::note(c, &was, now)?;
+                if left > 0 {
+                    tracing::info!(songs = left, "connected account: songs were taken off there");
+                }
+                Ok(())
+            })?;
             let json = serde_json::to_string(&seen).map_err(|e| AppError::Internal(e.to_string()))?;
             db.write(|c| crate::db::store::kv_set(c, SEEN_KEY, &json))?;
             let ranks = db.source_ranks();

@@ -929,6 +929,16 @@ pub struct Settings {
     /// Look for changes in the connected account every hour while the app
     /// runs.
     pub streaming_recheck: bool,
+    /// Connected account: liked songs come over.
+    pub streaming_liked: bool,
+    /// Connected account: playlists come over.
+    pub streaming_playlists: bool,
+    /// Connected account: saved albums join the albums to get.
+    pub streaming_albums: bool,
+    /// Connected account: followed artists are followed here.
+    pub streaming_follows: bool,
+    /// Connected account: songs taken off a list there are taken off here.
+    pub streaming_remove: bool,
     /// The Missing page lists songs and albums from imported listening
     /// history that aren't in the library ("Played a lot").
     pub show_played_a_lot: bool,
@@ -1425,6 +1435,11 @@ impl Default for Settings {
             allow_stream_deck: false,
             import_sources: Vec::new(),
             streaming_recheck: true,
+            streaming_liked: true,
+            streaming_playlists: true,
+            streaming_albums: true,
+            streaming_follows: true,
+            streaming_remove: true,
             show_played_a_lot: true,
             played_min_plays: crate::import::played::MIN_PLAYS_DEFAULT,
             played_period: "all".into(),
@@ -1675,6 +1690,11 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "hintKey",
     "importSources",
     "streamingRecheck",
+    "streamingLiked",
+    "streamingPlaylists",
+    "streamingAlbums",
+    "streamingFollows",
+    "streamingRemove",
     "showPlayedALot",
     "playedMinPlays",
     "playedPeriod",
@@ -2108,6 +2128,11 @@ pub struct SettingsPatch {
     pub allow_stream_deck: Option<bool>,
     pub import_sources: Option<Vec<String>>,
     pub streaming_recheck: Option<bool>,
+    pub streaming_liked: Option<bool>,
+    pub streaming_playlists: Option<bool>,
+    pub streaming_albums: Option<bool>,
+    pub streaming_follows: Option<bool>,
+    pub streaming_remove: Option<bool>,
     pub show_played_a_lot: Option<bool>,
     pub played_min_plays: Option<u32>,
     pub played_period: Option<String>,
@@ -2731,6 +2756,11 @@ impl Settings {
                 crate::import::sources::SOURCES.iter().map(|s| s.id).filter(|id| ids.iter().any(|x| x == id)).map(String::from).collect();
         }
         set(&mut self.streaming_recheck, p.streaming_recheck);
+        set(&mut self.streaming_liked, p.streaming_liked);
+        set(&mut self.streaming_playlists, p.streaming_playlists);
+        set(&mut self.streaming_albums, p.streaming_albums);
+        set(&mut self.streaming_follows, p.streaming_follows);
+        set(&mut self.streaming_remove, p.streaming_remove);
         set(&mut self.show_played_a_lot, p.show_played_a_lot);
         set(&mut self.played_min_plays, p.played_min_plays);
         set(&mut self.played_skip_sleep, p.played_skip_sleep);

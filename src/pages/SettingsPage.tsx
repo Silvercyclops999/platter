@@ -37,6 +37,7 @@ import type {
 import { useApp } from "../stores/app";
 import { fullWindow, useFullWindow } from "../stores/fullWindow";
 import { LyricsChoicesControl } from "../shell/LyricsTrust";
+import { ACCOUNT_SOURCE } from "./AccountConnect";
 import { PlexEditSettings, plexEditMatches } from "./PlexEditSettings";
 import { useHomeUsers } from "../shell/HomeUsers";
 import { OutputDeviceSelect } from "../shell/OutputSetting";
@@ -3114,6 +3115,60 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             control: () => <GuideButton id="lidarr" />,
           },
         ] satisfies RowDef[])),
+    ...(s?.importSources.includes(ACCOUNT_SOURCE)
+      ? ([
+          {
+            key: "streamingLiked",
+            section: "Integrations",
+            page: "libraryImport",
+            group: "Connected account",
+            title: "Liked songs",
+            description: "Songs you like in the account are liked here.",
+            more: "Songs you like in the connected account are liked here too, once they're in your library.",
+            control: (ids) => toggle(s, "streamingLiked", ids),
+          },
+          {
+            key: "streamingPlaylists",
+            section: "Integrations",
+            page: "libraryImport",
+            group: "Connected account",
+            title: "Playlists",
+            description: "The account's own playlists come over and stay up to date.",
+            more: "Playlists you own or share in the connected account are made here and get its new songs. Other people's playlists can't be read.",
+            control: (ids) => toggle(s, "streamingPlaylists", ids),
+          },
+          {
+            key: "streamingAlbums",
+            section: "Integrations",
+            page: "libraryImport",
+            group: "Connected account",
+            title: "Saved albums",
+            description: "Albums you save in the account join the albums to get.",
+            more: "Albums you save in the connected account that your library lacks join the list of albums to get.",
+            control: (ids) => toggle(s, "streamingAlbums", ids),
+          },
+          {
+            key: "streamingFollows",
+            section: "Integrations",
+            page: "libraryImport",
+            group: "Connected account",
+            title: "Followed artists",
+            description: "Artists you follow in the account are followed here.",
+            more: "Artists you follow in the connected account are followed here when it's certain who they are. Anyone on Lidarr's exclusion list is left out.",
+            control: (ids) => toggle(s, "streamingFollows", ids),
+          },
+          {
+            key: "streamingRemove",
+            section: "Integrations",
+            page: "libraryImport",
+            group: "Connected account",
+            title: "Take off what I take off there",
+            description: "Unlike a song there, or take it off a playlist, and it goes here too.",
+            more: "Only songs Platter added itself are taken off, never files. When more than a tenth of a list goes at once, the Bring music over page asks first.",
+            control: (ids) => toggle(s, "streamingRemove", ids),
+          },
+        ] satisfies RowDef[])
+      : []),
     {
       key: "bringLikeArrivals",
       section: "Integrations",

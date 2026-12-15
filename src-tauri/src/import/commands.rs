@@ -312,6 +312,12 @@ pub async fn bring_get(bring: State<'_, super::bring::Bring>, keys: Option<Vec<S
     bring.get(keys).await
 }
 
+/// Songs that left one of the account's lists, waiting for a yes or a no.
+#[tauri::command]
+pub async fn bring_leaving(bring: State<'_, super::bring::Bring>, target: String, remove: bool) -> AppResult<super::bring::BringStatus> {
+    bring.settle(target, remove).await
+}
+
 /// Where Lidarr probably is, for the inline setup.
 #[tauri::command]
 pub async fn bring_lidarr_guesses(plex: State<'_, crate::plex::PlexState>) -> AppResult<Vec<String>> {

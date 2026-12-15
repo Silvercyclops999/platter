@@ -21,7 +21,7 @@ import { ChipRow } from "../components/Tabs";
 import { backend } from "../lib/backend";
 import { failText } from "../lib/errorText";
 import { BRING_CHOICES, type BringChoice } from "../lib/importStrings";
-import type { BringAlbum, BringStatus, ImportSourceId } from "../lib/importTypes";
+import type { BringAlbum, BringLeaving, BringStatus, ImportSourceId } from "../lib/importTypes";
 import type { LidarrReport } from "../lib/types";
 import { useDomId } from "../lib/domId";
 import { usePhoneForm } from "../phone/form";
@@ -157,6 +157,39 @@ function WhereFrom({ onBrought, title }: { onBrought: (s: BringStatus) => void; 
         </div>
       )}
     </section>
+  );
+}
+
+// ------------------------------------------------------------------ what left there
+
+/** A list in the account lost more songs than go without asking. */
+function Leaving({ l, onSettled }: { l: BringLeaving; onSettled: (s: BringStatus) => void }) {
+  const [busy, setBusy] = useState(false);
+  const settle = (remove: boolean) => {
+    setBusy(true);
+    backend.bringLeaving(l.target, remove).then(onSettled, (e) => {
+      setBusy(false);
+      toast.error(failText(remove ? "Couldn't take them off" : "Couldn't keep them", e));
+    });
+  };
+  const it = l.songs === 1 ? "it" : "them";
+  return (
+    <div className="bring-leaving" role="group" aria-label={l.name ?? "Liked songs"}>
+      <p className="bring-text">
+        {l.name
+          ? `${n(l.songs)} of the ${n(l.of)} songs in ${l.name} were taken off in your account.`
+          : `${n(l.songs)} of your ${n(l.of)} liked songs aren't liked in your account any more.`}{" "}
+        Take {it} off here too? The files stay in your library.
+      </p>
+      <div className="bring-leaving__actions">
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => settle(true)}>
+          Take {it} off
+        </Button>
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => settle(false)}>
+          Keep {it}
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -447,6 +480,7 @@ export function BringPage() {
   if (sent?.liked) done.push(`Liked ${plural(sent.liked, "song")}`);
   if (sent?.playlistsMade) done.push(`made ${plural(sent.playlistsMade, "playlist")}`);
   if (sent?.songsAdded && !sent.playlistsMade) done.push(`added ${plural(sent.songsAdded, "song")} to your playlists`);
+  if (sent?.removed) done.push(`${done.length ? "took" : "Took"} off ${plural(sent.removed, "song")}`);
   const toGet = st?.progress.toGet ?? 0;
   const unsure = st?.summary.unsure ?? 0;
   const headLines = (
@@ -543,6 +577,7 @@ export function BringPage() {
             </button>
           </p>
         )}
+        {st?.leaving.map((l) => <Leaving key={l.target} l={l} onSettled={setSt} />)}
         {st && !some && <WhereFrom onBrought={brought} title="Where's your music now?" />}
         {some && st.albums.length > 0 && <Albums st={st} onRetry={(k) => get([k])} />}
         {some && st.lists.length > 0 && <Playlists st={st} />}

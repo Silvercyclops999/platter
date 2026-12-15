@@ -7,7 +7,7 @@
 //! by name instead. Each artist is followed once, so unfollowing them in
 //! Platter sticks.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -37,6 +37,31 @@ pub trait Follower: Send + Sync {
     /// Follow them, unless they are already. False when the place is taken
     /// by another artist of the same name.
     fn follow(&self, artist: FollowedArtist) -> AppResult<bool>;
+    /// The artists the user keeps out of Lidarr. Following one would ask
+    /// Lidarr for their new albums, so they aren't followed from here.
+    async fn left_out(&self) -> AppResult<LeftOut>;
+}
+
+/// Artists on Lidarr's exclusion list.
+#[derive(Debug, Clone, Default)]
+pub struct LeftOut {
+    pub mbids: HashSet<String>,
+    /// Folded names, for an artist whose MusicBrainz id isn't known.
+    pub names: HashSet<String>,
+}
+
+impl LeftOut {
+    pub fn add(&mut self, mbid: &str, name: &str) {
+        self.mbids.insert(mbid.trim().to_ascii_lowercase());
+        self.names.insert(fold_artist(name));
+    }
+
+    pub fn has(&self, name: &str, mbid: Option<&str>) -> bool {
+        match mbid {
+            Some(m) => self.mbids.contains(&m.to_ascii_lowercase()),
+            None => self.names.contains(&fold_artist(name)),
+        }
+    }
 }
 
 /// The app's: MusicBrainz through the artist info service, follows through
@@ -44,6 +69,7 @@ pub trait Follower: Send + Sync {
 pub struct AppFollower {
     pub info: crate::artistinfo::ArtistInfoService,
     pub social: crate::social::Social,
+    pub lidarr: crate::lidarr::Lidarr,
 }
 
 #[async_trait]
@@ -62,6 +88,14 @@ impl Follower for AppFollower {
 
     fn follow(&self, artist: FollowedArtist) -> AppResult<bool> {
         self.social.follow_sure(artist)
+    }
+
+    async fn left_out(&self) -> AppResult<LeftOut> {
+        let mut out = LeftOut::default();
+        for e in self.lidarr.excluded().await? {
+            out.add(&e.foreign_id, &e.artist_name);
+        }
+        Ok(out)
     }
 }
 
@@ -91,6 +125,8 @@ pub fn artist_of(v: &Value) -> Option<Artist> {
 pub struct One {
     pub name: String,
     pub followed: bool,
+    /// Kept out of Lidarr by the user, so not followed.
+    pub left_out: bool,
     /// Unix ms of the last MusicBrainz answer.
     pub looked_at: Option<i64>,
 }
@@ -100,7 +136,7 @@ pub type Known = BTreeMap<String, One>;
 
 /// The followed count and the names that couldn't be matched.
 pub fn summary(known: &Known) -> (u64, Vec<String>) {
-    let mut left: Vec<String> = known.values().filter(|o| !o.followed && o.looked_at.is_some()).map(|o| o.name.clone()).collect();
+    let mut left: Vec<String> = known.values().filter(|o| !o.followed && !o.left_out && o.looked_at.is_some()).map(|o| o.name.clone()).collect();
     left.sort_by_key(|n| n.to_lowercase());
     (known.values().filter(|o| o.followed).count() as u64, left)
 }

@@ -1477,6 +1477,20 @@ UPDATE tracks SET loudness_at = NULL;
     r#"
 ALTER TABLE tracks_gone ADD COLUMN duration_ms INTEGER;
 "#,
+    // v55: songs that left the connected account's lists (import::leaving),
+    // and which songs on a brought-over list bringing it over put there.
+    // The playlists were made by it; a liked song may have been liked before.
+    r#"
+ALTER TABLE import_bring_applied ADD COLUMN ours INTEGER NOT NULL DEFAULT 0;
+UPDATE import_bring_applied SET ours = 1 WHERE substr(target, 1, 3) = 'pl:';
+CREATE TABLE IF NOT EXISTS import_bring_leaving (
+    target   TEXT NOT NULL,
+    track_id TEXT NOT NULL,
+    left_at  INTEGER NOT NULL,
+    agreed   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (target, track_id)
+) WITHOUT ROWID;
+"#,
 ];
 
 #[cfg(test)]

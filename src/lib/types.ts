@@ -1423,6 +1423,13 @@ export interface Settings {
   importSources: string[];
   /** Look for changes in the connected account every hour while the app runs. Synced. */
   streamingRecheck: boolean;
+  /** What comes over from the connected account. Synced. */
+  streamingLiked: boolean;
+  streamingPlaylists: boolean;
+  streamingAlbums: boolean;
+  streamingFollows: boolean;
+  /** Songs taken off a list in the account are taken off here. Synced. */
+  streamingRemove: boolean;
   /** The Missing page lists songs and albums from imported listening history that aren't in the library. Synced. */
   showPlayedALot: boolean;
   /** Artists played almost only late at night (sleep and background music) are left out of Played a lot and Bring in my listening. */
@@ -2022,6 +2029,11 @@ export const DEFAULT_SETTINGS: Settings = {
   allowStreamDeck: false,
   importSources: [],
   streamingRecheck: true,
+  streamingLiked: true,
+  streamingPlaylists: true,
+  streamingAlbums: true,
+  streamingFollows: true,
+  streamingRemove: true,
   showPlayedALot: true,
   playedSkipSleep: true,
   playedMinPlays: 5,

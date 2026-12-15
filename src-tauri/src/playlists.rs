@@ -317,6 +317,24 @@ impl Playlists {
         self.db().read_async(move |c| local::duplicates(c, &id, &track_ids)).await
     }
 
+    /// Take songs off a playlist, one row each. Songs it doesn't have are
+    /// ignored.
+    pub async fn take(&self, id: String, track_ids: Vec<String>) -> AppResult<()> {
+        let (list, rows) = self
+            .db()
+            .read_async(move |c| {
+                let p = local::editable(c, &id)?;
+                let items = local::items(c, &p.id)?;
+                let rows: Vec<String> = track_ids.iter().filter_map(|t| items.iter().find(|i| &i.track_id == t).map(|i| i.item_id.clone())).collect();
+                Ok((p.id, rows))
+            })
+            .await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        self.remove(list, rows).await.map(|_| ())
+    }
+
     /// Remove rows; returns what was removed and where (for undo).
     pub async fn remove(&self, id: String, item_ids: Vec<String>) -> AppResult<Vec<ItemRef>> {
         let removed = self

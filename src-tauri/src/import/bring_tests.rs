@@ -85,9 +85,15 @@ struct FakeServer {
 
 #[async_trait]
 impl Server for FakeServer {
-    async fn like(&self, ids: Vec<String>) -> AppResult<()> {
-        self.liked.lock().extend(ids);
-        Ok(())
+    async fn unlike(&self, _: Vec<String>) -> AppResult<()> {
+        panic!("nothing left the account")
+    }
+    async fn take(&self, _: &str, _: Vec<String>) -> AppResult<()> {
+        panic!("nothing left the account")
+    }
+    async fn like(&self, ids: Vec<String>) -> AppResult<Vec<String>> {
+        self.liked.lock().extend(ids.clone());
+        Ok(ids)
     }
     async fn create(&self, name: &str, ids: Vec<String>) -> AppResult<String> {
         let mut m = self.made.lock();

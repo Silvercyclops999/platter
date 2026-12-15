@@ -541,6 +541,18 @@ impl Lidarr {
         Ok(out)
     }
 
+    /// The artists the user keeps out of Lidarr (its import list
+    /// exclusions). None when this person has no Lidarr here; an error when
+    /// there is one and it can't be asked.
+    pub async fn excluded(&self) -> AppResult<Vec<api::Exclusion>> {
+        let s = self.status();
+        if s.not_owner || !(s.url_set || s.away_set || s.home_side || s.home_quiet) {
+            return Ok(Vec::new());
+        }
+        let (client, _, _) = Self::connect(self.routes()?).await?;
+        client.exclusions().await
+    }
+
     /// The first route that answers like a Lidarr Platter can check. When
     /// none does, the home address's error unless it simply wasn't reachable.
     pub async fn connect(routes: Vec<Arc<dyn LidarrRoute>>) -> AppResult<(LidarrClient, SystemStatus, Arc<dyn LidarrRoute>)> {

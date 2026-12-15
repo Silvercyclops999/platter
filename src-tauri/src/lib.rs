@@ -1026,6 +1026,7 @@ pub fn run() {
             let radar_lidarr = lidarr_service.clone();
             let discover_lidarr = lidarr_service.clone();
             let asks_lidarr = lidarr_service.clone();
+            let follows_lidarr = lidarr_service.clone();
             app.manage(lidarr_service);
             let smart_service = smart::Smart::new(smart::SmartDeps {
                 db: db.clone(),
@@ -1301,7 +1302,7 @@ pub fn run() {
             });
             social::commands::spawn_watch(social.clone(), db.clone());
             if let Some(account) = app.try_state::<import::account::AccountImport>() {
-                account.set_follower(Arc::new(import::account::follows::AppFollower { info: artist_info.clone(), social: social.clone() }));
+                account.set_follower(Arc::new(import::account::follows::AppFollower { info: artist_info.clone(), social: social.clone(), lidarr: follows_lidarr }));
             }
             app.manage(social);
 
@@ -1778,7 +1779,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            import::commands::import_overview, import::commands::import_choose, import::commands::import_run, import::commands::import_review_queue, import::commands::import_review, import::commands::import_list_page, import::commands::import_missing, import::commands::import_missing_albums, import::commands::import_missing_album_add, import::commands::import_missing_album_remove, import::commands::import_open_link, import::commands::import_forget, import::commands::import_list_remove, import::commands::import_played, import::commands::import_played_hide, import::commands::import_played_hidden, import::commands::import_played_sleep, import::commands::import_played_keep, import::commands::bring_status, import::commands::bring_read, import::commands::bring_adopt, import::commands::bring_get, import::commands::bring_lidarr_guesses, import::commands::bring_waiting_rows, import::commands::bring_read_dropped, import::account::commands::streaming_account_status, import::account::commands::streaming_account_sign_in, import::account::commands::streaming_account_read, import::account::commands::streaming_account_cancel, import::account::commands::streaming_account_sign_out, import::account::commands::streaming_account_client_id_set,
+            import::commands::import_overview, import::commands::import_choose, import::commands::import_run, import::commands::import_review_queue, import::commands::import_review, import::commands::import_list_page, import::commands::import_missing, import::commands::import_missing_albums, import::commands::import_missing_album_add, import::commands::import_missing_album_remove, import::commands::import_open_link, import::commands::import_forget, import::commands::import_list_remove, import::commands::import_played, import::commands::import_played_hide, import::commands::import_played_hidden, import::commands::import_played_sleep, import::commands::import_played_keep, import::commands::bring_status, import::commands::bring_read, import::commands::bring_adopt, import::commands::bring_get, import::commands::bring_leaving, import::commands::bring_lidarr_guesses, import::commands::bring_waiting_rows, import::commands::bring_read_dropped, import::account::commands::streaming_account_status, import::account::commands::streaming_account_sign_in, import::account::commands::streaming_account_read, import::account::commands::streaming_account_cancel, import::account::commands::streaming_account_sign_out, import::account::commands::streaming_account_client_id_set,
             platform::route_picker::show_route_picker,
             platform::haptics::haptic,
             audio::hifi::headphone_detect,

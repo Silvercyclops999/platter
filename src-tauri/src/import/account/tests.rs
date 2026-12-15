@@ -62,7 +62,7 @@ async fn rig() -> Rig {
     let db = DbHandle::open(dir.path().join("a.db")).unwrap();
     let keys = Arc::new(MemoryStore::new());
     let events = Arc::new(Events(Mutex::new(Vec::new())));
-    let cfg = Arc::new(Mutex::new(Config { enabled: true, client_id: String::new(), recheck: true }));
+    let cfg = Arc::new(Mutex::new(Config { enabled: true, client_id: String::new(), recheck: true, parts: Default::default() }));
     keys.set(CLIENT_ACCOUNT, &Token::new(CLIENT).unwrap()).unwrap();
     let clock = Arc::new(AtomicI64::new(1_700_000_000_000));
     let opened = Arc::new(Mutex::new(Vec::new()));
@@ -638,6 +638,9 @@ struct Fans {
     busy: AtomicBool,
     asked: Mutex<Vec<String>>,
     list: Mutex<Vec<crate::social::follows::FollowedArtist>>,
+    /// Kept out of Lidarr.
+    out: Mutex<follows::LeftOut>,
+    lidarr_away: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -655,6 +658,12 @@ impl follows::Follower for Fans {
     fn follow(&self, a: crate::social::follows::FollowedArtist) -> crate::error::AppResult<bool> {
         self.list.lock().push(a);
         Ok(true)
+    }
+    async fn left_out(&self) -> crate::error::AppResult<follows::LeftOut> {
+        if self.lidarr_away.load(Ordering::SeqCst) {
+            return Err(AppError::Network("Lidarr can't be reached.".into()));
+        }
+        Ok(self.out.lock().clone())
     }
 }
 
@@ -752,6 +761,99 @@ async fn followed_artists_wait_while_musicbrainz_is_busy() {
     assert_eq!(likes_of(&r.db).len(), 1, "the rest came in");
     fans.busy.store(false, Ordering::SeqCst);
     assert_eq!(r.acct.look().await.followed, 1);
+}
+
+#[tokio::test]
+async fn an_artist_kept_out_of_lidarr_isnt_followed() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    let fans = Arc::new(Fans::default());
+    fans.links.lock().insert(fan_page("s1"), MB.into());
+    fans.links.lock().insert(fan_page("s2"), "ac4a8058-6e1c-42d3-b867-b176efcb8a51".into());
+    fans.out.lock().add(MB, "Low Tide");
+    r.acct.set_follower(fans.clone());
+    account_with(&r, liked(0, &[]), &[]).await;
+    follows_are(&r, &[("s1", "Low Tide"), ("s2", "Echo Field")]).await;
+    // Lidarr can't say who's left out: nobody is followed yet.
+    fans.lidarr_away.store(true, Ordering::SeqCst);
+    assert_eq!(r.acct.read().await.followed, 0);
+    fans.lidarr_away.store(false, Ordering::SeqCst);
+    let st = r.acct.read().await;
+    assert_eq!((st.followed, st.unmatched.len()), (1, 0));
+    assert_eq!(fans.list.lock().iter().map(|a| a.title.clone()).collect::<Vec<_>>(), ["Echo Field"]);
+}
+
+/// Songs noted as taken off in the account.
+fn left(db: &DbHandle) -> i64 {
+    db.read(|c| Ok(c.query_row("SELECT count(*) FROM import_bring_leaving", [], |r| r.get(0))?)).unwrap()
+}
+
+/// Every imported song matched to a library song, with the account brought over.
+fn all_matched(db: &DbHandle) {
+    db.write(|c| {
+        c.execute("UPDATE import_songs SET status = 'matched', track_id = 'aaaaaaaa:' || id, reviewed = 1", [])?;
+        crate::import::bring::mark_brought(c, SOURCE, 1)
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn songs_taken_off_there_are_noted() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    let lists = [versioned("p1", "Evening", "a")];
+    account_with(&r, liked(2, &[("Golden Hour", "2"), ("Undertow", "1")]), &lists).await;
+    follows_are(&r, &[]).await;
+    r.acct.read().await;
+    all_matched(&r.db);
+    r.acct.read().await;
+    assert_eq!(left(&r.db), 0);
+    account_with(&r, liked(1, &[("Golden Hour", "2")]), &lists).await;
+    follows_are(&r, &[]).await;
+    r.acct.look().await;
+    assert_eq!(left(&r.db), 1);
+}
+
+#[tokio::test]
+async fn a_song_the_service_dropped_wasnt_taken_off() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    account_with(&r, liked(2, &[("Golden Hour", "2"), ("Undertow", "1")]), &[]).await;
+    follows_are(&r, &[]).await;
+    r.acct.read().await;
+    all_matched(&r.db);
+    let mut page = liked(2, &[("Golden Hour", "2")]);
+    page["items"].as_array_mut().unwrap().push(json!({ "added_at": "1", "track": null }));
+    account_with(&r, page, &[]).await;
+    follows_are(&r, &[]).await;
+    r.acct.read().await;
+    assert_eq!(likes_of(&r.db), ["Golden Hour"]);
+    assert_eq!(left(&r.db), 0);
+}
+
+#[tokio::test]
+async fn what_is_switched_off_is_left_as_it_was() {
+    let r = rig().await;
+    r.signed_in("ref-1");
+    let lists = [versioned("p1", "Evening", "a"), versioned("p2", "Liked Songs for Platter", "a")];
+    account_with(&r, liked(1, &[("Golden Hour", "1")]), &lists).await;
+    follows_are(&r, &[]).await;
+    r.acct.read().await;
+    all_matched(&r.db);
+    r.cfg.lock().parts = Parts { liked: false, playlists: false, albums: false, follows: false, remove: true };
+    account_with(&r, liked(0, &[]), &[]).await;
+    let st = r.acct.read().await;
+    assert_eq!(st.state, State::Connected);
+    assert_eq!((likes_of(&r.db).len(), imported_lists(&r.db).len(), left(&r.db)), (1, 1, 0));
+    // Nothing more than who it is was asked.
+    let asked: Vec<String> = r.server.received_requests().await.unwrap().iter().map(|q| q.url.path().to_string()).filter(|p| p.starts_with("/v1/")).collect();
+    assert_eq!(asked, ["/v1/me"]);
+    // Off for removals only.
+    r.cfg.lock().parts = Parts { remove: false, ..Default::default() };
+    account_with(&r, liked(1, &[("Undertow", "2")]), &lists).await;
+    follows_are(&r, &[]).await;
+    r.acct.read().await;
+    assert_eq!((likes_of(&r.db), left(&r.db)), (vec!["Undertow".to_string()], 0));
 }
 
 #[tokio::test]

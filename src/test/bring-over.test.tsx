@@ -30,6 +30,35 @@ async function settings(patch: Record<string, unknown> = {}) {
   await loadSettings();
 }
 
+describe("songs taken off in the account", () => {
+  it("asks before taking many off, and says what it did", async () => {
+    mock.bring.adopt("streaming-account", true);
+    mock.bring.leave("Road Trip", 9, 48);
+    mock.bring.leave(null, 120, 812);
+    render(<BringPage />);
+    const list = await screen.findByRole("group", { name: "Road Trip" });
+    expect(list.textContent).toContain("9 of the 48 songs in Road Trip were taken off in your account.");
+    fireEvent.click(within(list).getByRole("button", { name: "Take them off" }));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Road Trip" })).toBeNull());
+    expect(screen.getByText("Took off 9 songs.")).toBeTruthy();
+    const liked = screen.getByRole("group", { name: "Liked songs" });
+    fireEvent.click(within(liked).getByRole("button", { name: "Keep them" }));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Liked songs" })).toBeNull());
+  });
+
+  it("keeps the question when it can't be done", async () => {
+    mock.bring.adopt("streaming-account", true);
+    mock.bring.leave("Road Trip", 9, 48);
+    const real = mock.bringLeaving;
+    mock.bringLeaving = () => Promise.reject({ kind: "network", message: "away" });
+    render(<BringPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Take them off" }));
+    await waitFor(() => expect(useToasts.getState().toasts.length).toBe(1));
+    expect(screen.getByRole("group", { name: "Road Trip" })).toBeTruthy();
+    mock.bringLeaving = real;
+  });
+});
+
 beforeEach(async () => {
   mock.bring.reset();
   mock.lidarr.reset("demo");

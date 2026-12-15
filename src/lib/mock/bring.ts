@@ -54,7 +54,8 @@ export class MockBring {
       albums: [],
       progress: { toGet: 0, onTheWay: 0, here: 0, notFound: 0 },
       lidarr: { ready: false, practiceUntil: null },
-      sent: { liked: 0, playlistsMade: 0, songsAdded: 0 },
+      sent: { liked: 0, playlistsMade: 0, songsAdded: 0, removed: 0 },
+      leaving: [],
     };
   }
 
@@ -154,7 +155,7 @@ export class MockBring {
         },
       ],
       albums,
-      sent: this.scenario === "none" ? { liked: 0, playlistsMade: 0, songsAdded: 0 } : { liked: likedFound, playlistsMade: 3, songsAdded: 131 },
+      sent: this.scenario === "none" ? { liked: 0, playlistsMade: 0, songsAdded: 0, removed: 0 } : { liked: likedFound, playlistsMade: 3, songsAdded: 131, removed: 0 },
     };
   }
 
@@ -174,6 +175,18 @@ export class MockBring {
         a.thumb = `/library/metadata/mock-bring-${i}/thumb/${(i % 9) + 1}`;
       }
     }
+    return this.status(lidarrReady);
+  }
+
+  /** Songs left one of the account's lists (tests and the demo). */
+  leave(name: string | null, songs: number, of: number) {
+    this.st.leaving.push({ target: name ? `pl:streaming-account:${name.toLowerCase()}` : "liked:streaming-account", name, songs, of });
+  }
+
+  settle(target: string, remove: boolean, lidarrReady: boolean): BringStatus {
+    const l = this.st.leaving.find((x) => x.target === target);
+    this.st.leaving = this.st.leaving.filter((x) => x !== l);
+    if (l && remove) this.st.sent = { liked: 0, playlistsMade: 0, songsAdded: 0, removed: l.songs };
     return this.status(lidarrReady);
   }
 
