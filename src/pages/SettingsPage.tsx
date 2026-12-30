@@ -1,6 +1,6 @@
 import { useLibraryChips } from "../lib/libraryChips";
 import { AUTO_CAP_OPTIONS } from "../lib/radar";
-import { ChevronLeft, ChevronRight, CloudOff, EyeOff, MoreHorizontal, RotateCcw, Server } from "lucide-react";
+import { ChevronLeft, ChevronRight, CloudOff, EyeOff, MoreHorizontal, RotateCcw, Search, Server } from "lucide-react";
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { Dialog } from "../components/Dialog";
@@ -4691,6 +4691,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
         <>
           <h1 className="ph-title">Settings</h1>
           <label className="ph-field ph-set-search">
+            <Search size={18} aria-hidden="true" />
             <span className="sr-only">Search settings</span>
             <input
               type="search"

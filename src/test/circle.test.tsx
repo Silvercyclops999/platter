@@ -76,7 +76,7 @@ function Hosts() {
 const unsharedId = "500";
 
 describe("inviting to your playlist", () => {
-  it("has a person-with-a-plus button between download and more, with the same item in the more menu", async () => {
+  it("has a person-with-a-plus button after download and Mix, before more, with the same item in the more menu", async () => {
     const user = userEvent.setup();
     render(
       <>
@@ -89,7 +89,8 @@ describe("inviting to your playlist", () => {
     const row = invite.closest(".action-row")!;
     const buttons = Array.from(row.querySelectorAll("button")).map((b) => b.getAttribute("aria-label") ?? "");
     const at = buttons.indexOf(`Invite collaborators to ${title}`);
-    expect(buttons[at - 1]).toMatch(/[Dd]ownload/);
+    expect(buttons[at - 1]).toBe("Mix");
+    expect(buttons[at - 2]).toMatch(/[Dd]ownload/);
     expect(buttons[at + 1]).toBe(`More options for ${title}`);
     await user.click(screen.getByRole("button", { name: `More options for ${title}` }));
     await user.click(await screen.findByRole("menuitem", { name: "Invite collaborators" }));

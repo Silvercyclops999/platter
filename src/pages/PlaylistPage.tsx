@@ -419,6 +419,7 @@ export function PlaylistPage({ id }: { id: string }) {
               <DownloadButton kind="playlist" id={id} title={pl?.title ?? "this playlist"} disabled={!pl} />
             </>
           )}
+          {own && pl && !empty && <MixPill mixed={mixed} onToggle={mixSwitch.toggle} />}
           {own && pl && inviting && (
             <IconButton
               label={`Invite collaborators to ${pl.title}`}
@@ -427,7 +428,6 @@ export function PlaylistPage({ id }: { id: string }) {
               onClick={() => openCircleDialog({ kind: "invite", playlistId: pl.id, title: pl.title })}
             />
           )}
-          {own && pl && !empty && <MixPill mixed={mixed} onToggle={mixSwitch.toggle} />}
           <IconButton
             label={`More options for ${pl?.title ?? "playlist"}`}
             size="lg"
