@@ -185,7 +185,8 @@ pub fn write(c: &mut Connection, source: &str, file_name: Option<&str>, p: Prepa
                  tier = CASE WHEN reviewed = 1 THEN tier ELSE excluded.tier END,
                  confidence = CASE WHEN reviewed = 1 THEN confidence ELSE excluded.confidence END,
                  candidates = CASE WHEN reviewed = 1 THEN candidates ELSE excluded.candidates END,
-                 matched_at = CASE WHEN reviewed = 1 THEN matched_at ELSE excluded.matched_at END
+                 matched_at = CASE WHEN reviewed = 1 OR (status = 'matched' AND excluded.status = 'matched') THEN matched_at
+                                   WHEN excluded.status = 'matched' THEN ?17 END
              RETURNING id",
         )?;
         for (k, s, o) in &p.songs {
@@ -207,6 +208,9 @@ pub fn write(c: &mut Connection, source: &str, file_name: Option<&str>, p: Prepa
                     o.tier.map(tier_name),
                     o.confidence as i64,
                     serde_json::to_string(&o.candidates).unwrap_or_else(|_| "[]".into()),
+                    // In the library when the account's look first saw it, so
+                    // it didn't arrive. A file says so by when it was brought.
+                    o.track_id.as_ref().filter(|_| source != super::account::SOURCE).map(|_| now_ms),
                     o.track_id.as_ref().map(|_| now_ms),
                 ],
                 |r| r.get(0),

@@ -305,12 +305,8 @@ pub async fn bring_read(bring: State<'_, super::bring::Bring>, at: State<'_, AtS
 
 /// Bring over a source imported another way (the connected account).
 #[tauri::command]
-pub async fn bring_adopt(bring: State<'_, super::bring::Bring>, at: State<'_, AtServer>, source: String) -> AppResult<Value> {
-    // The server brings a connected account over by itself.
-    if source != super::account::SOURCE || at.holder().is_none() {
-        bring.adopt(&source).await?;
-    }
-    at.bring_status().await
+pub async fn bring_adopt(at: State<'_, AtServer>, source: String) -> AppResult<Value> {
+    at.adopt(&source).await
 }
 
 /// Step 3: get the albums not asked for yet: the ones that go first, with

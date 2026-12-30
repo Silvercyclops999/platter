@@ -134,7 +134,7 @@ pub fn mark_brought(c: &Connection, source: &str, now_ms: i64) -> AppResult<()> 
 }
 
 /// A service's data download, and the same service through a connected account.
-const DOWNLOAD: &str = "streaming";
+pub const DOWNLOAD: &str = "streaming";
 const ACCOUNT: &str = super::account::SOURCE;
 
 /// The playlists `from` made that `to` has too go on as `to`'s, with the
@@ -187,6 +187,40 @@ pub fn brought(c: &Connection) -> AppResult<Vec<String>> {
     Ok(st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
 }
 
+/// The server keeps the connected account in step now: nothing here counts
+/// for it any more. What was sent goes back to a data download that has the
+/// same lists. Returns the albums on the queue here only for the account.
+fn leave_to_server(c: &mut Connection) -> AppResult<Vec<BringAlbum>> {
+    let tx = c.transaction()?;
+    if tx.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [DOWNLOAD], |r| r.get(0))? {
+        forget(&tx, ACCOUNT)?;
+    } else {
+        tx.execute("DELETE FROM import_bring_sources WHERE source = ?1", [ACCOUNT])?;
+    }
+    let only = albums(&tx, &LeftOut::default())?.into_iter().filter(|a| a.unwanted() && matches!(a.state, AlbumState::Picking | AlbumState::Asked)).collect();
+    tx.commit()?;
+    Ok(only)
+}
+
+/// What the server brought over from the account, as its page says: a data
+/// download here doesn't do the same again.
+pub fn server_has(c: &Connection, likes: bool, lists: &[String]) -> AppResult<()> {
+    use crate::db::store::kv_set;
+    let keys: Vec<String> = lists.iter().map(|l| store::name_key(l)).collect();
+    kv_set(c, AWAY_LISTS, &serde_json::to_string(&keys).map_err(|e| AppError::Internal(e.to_string()))?)?;
+    if likes { kv_set(c, ACCOUNT_LIKES, "1") } else { Ok(()) }
+}
+
+/// The server doesn't have the account any more. It counts here again once
+/// it's brought over again.
+pub fn server_gone(c: &Connection) -> AppResult<()> {
+    c.execute("DELETE FROM kv WHERE key IN (?1, ?2)", [super::server::AWAY_KEY, AWAY_LISTS])?;
+    if !c.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [ACCOUNT], |r| r.get::<_, bool>(0))? {
+        c.execute("DELETE FROM kv WHERE key = ?1", [ACCOUNT_LIKES])?;
+    }
+    Ok(())
+}
+
 /// Forget what bringing a source over kept (`store::forget` calls it).
 pub fn forget(c: &Connection, source: &str) -> AppResult<()> {
     if source == ACCOUNT {
@@ -205,7 +239,7 @@ pub fn forget(c: &Connection, source: &str) -> AppResult<()> {
 
 // ------------------------------------------------------------------ step 2
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
     pub total: u64,
@@ -213,8 +247,8 @@ pub struct Counts {
 }
 
 /// What the files brought, against the library.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Summary {
     pub sources: Vec<String>,
     pub liked: Counts,
@@ -303,6 +337,15 @@ macro_rules! brought_sql {
     };
 }
 const BROUGHT: &str = brought_sql!();
+/// Whether the connected account is brought over, here or by the server.
+macro_rules! account_sql {
+    () => {
+        "(EXISTS (SELECT 1 FROM import_bring_sources WHERE source = 'streaming-account') OR EXISTS (SELECT 1 FROM kv WHERE key = 'bring.away'))"
+    };
+}
+/// The playlists the server brought over (JSON list of folded names), so a
+/// data download here leaves those to it.
+const AWAY_LISTS: &str = "bring.awayLists";
 
 /// The brought sources' likes. A data download is a picture of the account
 /// from the day it was made: once the connected account's own likes are
@@ -312,7 +355,9 @@ const LIKES: &str = concat!(
                       WHERE x.source IN ",
     brought_sql!(),
     " AND NOT (x.source = 'streaming'
-                        AND EXISTS (SELECT 1 FROM import_bring_sources WHERE source = 'streaming-account')
+                        AND ",
+    account_sql!(),
+    "
                         AND (EXISTS (SELECT 1 FROM import_likes WHERE source = 'streaming-account')
                           OR EXISTS (SELECT 1 FROM kv WHERE key = 'bring.accountLikes'))))"
 );
@@ -323,8 +368,11 @@ const LISTS: &str = concat!(
                       WHERE x.source IN ",
     brought_sql!(),
     " AND NOT (x.source = 'streaming'
-                        AND EXISTS (SELECT 1 FROM import_bring_sources WHERE source = 'streaming-account')
-                        AND EXISTS (SELECT 1 FROM import_playlists y WHERE y.source = 'streaming-account' AND y.name_key = x.name_key)))"
+                        AND ",
+    account_sql!(),
+    "
+                        AND (EXISTS (SELECT 1 FROM import_playlists y WHERE y.source = 'streaming-account' AND y.name_key = x.name_key)
+                          OR EXISTS (SELECT 1 FROM json_each((SELECT value FROM kv WHERE key = 'bring.awayLists')) j WHERE j.value = x.name_key))))"
 );
 /// Their saved albums, as for likes.
 const SAVED: &str = concat!(
@@ -332,8 +380,11 @@ const SAVED: &str = concat!(
                       WHERE x.source IN ",
     brought_sql!(),
     " AND NOT (x.source = 'streaming'
-                        AND EXISTS (SELECT 1 FROM import_bring_sources WHERE source = 'streaming-account')
-                        AND EXISTS (SELECT 1 FROM import_albums WHERE source = 'streaming-account')))"
+                        AND ",
+    account_sql!(),
+    "
+                        AND (EXISTS (SELECT 1 FROM import_albums WHERE source = 'streaming-account')
+                          OR EXISTS (SELECT 1 FROM kv WHERE key = 'bring.away'))))"
 );
 
 /// The songs a brought source's likes or playlists want.
@@ -348,8 +399,7 @@ fn wanted() -> String {
 pub fn liking(c: &Connection) -> AppResult<Vec<String>> {
     let live: bool =
         c.query_row(
-            "SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)
-                AND (EXISTS (SELECT 1 FROM import_likes WHERE source = ?1) OR EXISTS (SELECT 1 FROM kv WHERE key = ?2))",
+            concat!("SELECT ", account_sql!(), " AND (EXISTS (SELECT 1 FROM import_likes WHERE source = ?1) OR EXISTS (SELECT 1 FROM kv WHERE key = ?2))"),
             params![ACCOUNT, ACCOUNT_LIKES],
             |r| r.get(0),
         )?;
@@ -1438,6 +1488,24 @@ impl Bring {
             .map_err(|e| AppError::Internal(format!("import task: {e}")))??;
         self.send_now().await;
         self.status().await
+    }
+
+    /// Nothing is sent while this is held.
+    pub async fn quiet(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lock.lock().await
+    }
+
+    /// The server keeps the connected account in step now: its albums leave
+    /// the queue here, since the server asks for them.
+    pub async fn leave_to_server(&self) -> AppResult<()> {
+        let only = self.db().write_async(leave_to_server).await?;
+        for a in only {
+            if let Some(rg) = &a.release_group_id {
+                self.inner.getter.unqueue(rg)?;
+            }
+            self.db().write_async(move |c| Ok(c.execute("DELETE FROM import_bring_albums WHERE key = ?1", [&a.key])?)).await?;
+        }
+        Ok(())
     }
 
     /// Send what was found, leaving what didn't go for the next look.

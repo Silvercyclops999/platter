@@ -459,6 +459,10 @@ impl Bridge {
             limiter: Arc::new(crate::artistinfo::limit::Limiter::per_second(0.5)),
             clock: Arc::new(|| crate::db::queries::now_s() * 1000),
             ends: Default::default(),
+            lidarr_on: {
+                let me = Arc::downgrade(self);
+                Arc::new(move || me.upgrade().is_some_and(|b| b.lidarr_on()))
+            },
         })))
     }
 
@@ -1494,6 +1498,7 @@ impl Bridge {
                 }
                 _ = beat.tick() => self.send_status().await,
                 _ = async { if let Some(h) = &imports { h.news().await } else { std::future::pending::<()>().await } } => self.send_status().await,
+                _ = async { if let Some(h) = &imports { h.wants_library().await } else { std::future::pending::<()>().await } } => self.sync_library().await,
                 _ = async { if let Some(t) = arrived { tokio::time::sleep_until(t).await } else { std::future::pending::<()>().await } } => {
                     arrived = None;
                     self.sync_library().await;

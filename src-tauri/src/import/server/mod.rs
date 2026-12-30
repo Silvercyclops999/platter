@@ -34,7 +34,7 @@ use super::account::{SOURCE, State};
 use super::bring::Ask;
 use crate::db::store::{kv_get, kv_set};
 use crate::error::{AppError, AppResult};
-use crate::settings::{ExplicitContent, Settings};
+use crate::settings::{ExplicitContent, LikedMeans, Settings};
 use crate::social::follows::FollowedArtist;
 
 /// Set on a device while a Bridge keeps the account in step: the account's
@@ -60,6 +60,8 @@ pub struct Prefs {
     pub fill_playlists: bool,
     pub get_new: bool,
     pub explicit: ExplicitContent,
+    /// Which stars are a like already.
+    pub liked_means: LikedMeans,
     pub per_day: u32,
     pub min_free_gb: u32,
     pub max_queue: u32,
@@ -84,6 +86,7 @@ impl Prefs {
             fill_playlists: s.bring_fill_playlists,
             get_new: s.bring_get_new,
             explicit: s.explicit_content,
+            liked_means: s.liked_means,
             per_day: s.bring_in_per_day,
             min_free_gb: s.bring_in_min_free_gb,
             max_queue: s.bring_in_max_queue,
@@ -101,6 +104,7 @@ impl Prefs {
         s.bring_fill_playlists = self.fill_playlists;
         s.bring_get_new = self.get_new;
         s.explicit_content = self.explicit;
+        s.liked_means = self.liked_means;
         s.bring_in_per_day = self.per_day.clamp(1, crate::lidarr::waves::MAX_PER_DAY);
         s.bring_in_min_free_gb = self.min_free_gb.min(100_000);
         s.bring_in_max_queue = self.max_queue.clamp(1, 1_000);
@@ -138,6 +142,8 @@ impl std::fmt::Debug for Handover {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Kept {
+    /// The user brought the account over: its music goes to the server.
+    pub brought: bool,
     pub lists: Vec<KeptList>,
     /// Songs sent, by target.
     pub sent: BTreeMap<String, KeptSongs>,
@@ -175,6 +181,8 @@ pub enum Request {
     Take { handover: Box<Handover> },
     /// The page.
     View,
+    /// Bring the account over: its likes and playlists go to the server.
+    Adopt,
     Get { ask: Ask },
     /// Songs that left one of the account's lists: take them off, or keep them.
     Settle { target: String, remove: bool },
@@ -226,6 +234,16 @@ fn ours(target: &str) -> bool {
     target == super::bring::liked_target(SOURCE) || target.starts_with(&super::bring::list_target(SOURCE, ""))
 }
 
+/// The account's target for one of the same service's data download, so what
+/// was sent for that isn't sent again.
+fn from_download(target: &str) -> Option<String> {
+    use super::bring::{DOWNLOAD, liked_target, list_target};
+    if target == liked_target(DOWNLOAD) {
+        return Some(liked_target(SOURCE));
+    }
+    target.strip_prefix(&list_target(DOWNLOAD, "")).map(|k| list_target(SOURCE, k))
+}
+
 /// What was done here for the account, to hand over. `None` while something
 /// is still on its way to the server: a playlist not made there yet would be
 /// made a second time.
@@ -235,9 +253,16 @@ pub fn kept(c: &Connection) -> AppResult<Option<Kept>> {
         return Ok(None);
     }
     let mut out = Kept { follows: kv_json(c, super::account::follows::KNOWN_KEY)?, got_all: super::bring::gets_new(c, SOURCE)?, ..Default::default() };
+    // Also while a handover is under way, when it doesn't count here.
+    out.brought = c.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [SOURCE], |r| r.get(0))?;
+    // The account's own first ("pl:streaming-account:" sorts before
+    // "pl:streaming:"), then the download's it doesn't have.
     let mut st = c.prepare("SELECT target, name, playlist_id, gone FROM import_bring_lists ORDER BY target")?;
     for l in st.query_map([], |r| Ok(KeptList { target: r.get(0)?, name: r.get(1)?, playlist_id: r.get(2)?, gone: r.get(3)? }))? {
         let mut l = l?;
+        if let Some(t) = from_download(&l.target).filter(|t| out.lists.iter().all(|x| x.target != *t)) {
+            l.target = t;
+        }
         if ours(&l.target) {
             l.playlist_id = l.playlist_id.map(|p| crate::db::playlists::resolve_id(c, &p)).transpose()?;
             out.lists.push(l);
@@ -246,6 +271,7 @@ pub fn kept(c: &Connection) -> AppResult<Option<Kept>> {
     let mut st = c.prepare("SELECT target, track_id, ours FROM import_bring_applied ORDER BY target, track_id")?;
     for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)))? {
         let (target, id, mine) = r?;
+        let target = from_download(&target).unwrap_or(target);
         if ours(&target) {
             let s = out.sent.entry(target).or_default();
             if mine { s.ours.push(id) } else { s.others.push(id) }

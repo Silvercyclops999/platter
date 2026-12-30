@@ -37,6 +37,14 @@ const TAKEN_KEY: &str = "import.server.taken";
 const HOLDING_KEY: &str = "import.server.holding";
 /// When the sign-in held was made (unix ms).
 const SIGNED_KEY: &str = "import.server.signedAt";
+/// When it was taken, and when the user last signed out (unix ms, here).
+const TAKEN_AT_KEY: &str = "import.server.takenAt";
+const SIGNED_OUT_KEY: &str = "import.server.signedOutAt";
+/// A sign-in made this long before a sign-out may still be a newer one, by
+/// a device whose clock is behind.
+const CLOCK_SLACK_MS: i64 = 60 * 1000;
+/// The library is read again before the account when it's older than this.
+const LIBRARY_FOR_MS: i64 = 50 * 60 * 1000;
 /// Between two rounds: a look at the account when one is due, then what
 /// arrived in the library since.
 pub const ROUND: Duration = Duration::from_secs(10 * 60);
@@ -92,6 +100,8 @@ pub struct HostDeps {
     /// Unix ms.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     pub ends: Endpoints,
+    /// The user lets the Bridge use Lidarr.
+    pub lidarr_on: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// Nothing shows the Bridge's own changes; devices read them from Plex.
@@ -159,6 +169,8 @@ pub struct Host {
     likes: Likes,
     playlists: Playlists,
     waves: Waves,
+    lidarr: Lidarr,
+    lidarr_on: Arc<dyn Fn() -> bool + Send + Sync>,
     who: Arc<dyn Who>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     wake: Arc<Notify>,
@@ -167,8 +179,10 @@ pub struct Host {
     said: Arc<Mutex<Option<Line>>>,
     /// One handover or sign-out at a time.
     turn: Arc<tokio::sync::Mutex<()>>,
-    /// When the library was last read (unix s), so a round knows it can match.
+    /// When the library was last read (unix ms), so a round knows it can match.
     library: Arc<AtomicI64>,
+    /// The library has to be read first.
+    stale: Arc<Notify>,
 }
 
 impl Host {
@@ -191,7 +205,7 @@ impl Host {
         let bring = Bring::new(BringDeps {
             db: d.db.clone(),
             server: Arc::new(AppServer { likes: likes.clone(), playlists: playlists.clone() }),
-            getter: Arc::new(AppGetter { lidarr: d.lidarr, waves: d.waves.clone() }),
+            getter: Arc::new(AppGetter { lidarr: d.lidarr.clone(), waves: d.waves.clone() }),
             clock_ms: d.clock.clone(),
         });
         Self {
@@ -201,6 +215,8 @@ impl Host {
             likes,
             playlists,
             waves: d.waves,
+            lidarr: d.lidarr,
+            lidarr_on: d.lidarr_on,
             who: d.who,
             clock: d.clock,
             wake: Arc::default(),
@@ -208,6 +224,7 @@ impl Host {
             said: Arc::default(),
             turn: Arc::default(),
             library: Arc::default(),
+            stale: Arc::default(),
         }
     }
 
@@ -255,8 +272,33 @@ impl Host {
 
     /// The library was read again: what arrived can be matched.
     pub fn library_read(&self) {
-        self.library.store((self.clock)() / 1000, Ordering::SeqCst);
+        self.library.store((self.clock)(), Ordering::SeqCst);
         self.wake.notify_one();
+    }
+
+    /// Waits until a round needs the library read ([`Self::library_read`]).
+    pub async fn wants_library(&self) {
+        self.stale.notified().await;
+    }
+
+    /// Whether the library is known well enough for a round: read since the
+    /// account was taken, as a playlist a device made just before isn't known
+    /// till then, and lately when the account is about to be read.
+    fn library_known(&self) -> bool {
+        let read = self.library.load(Ordering::SeqCst);
+        let taken: i64 = self.kv(TAKEN_AT_KEY).and_then(|s| s.parse().ok()).unwrap_or(0);
+        read > 0 && read >= taken && (!self.account.due() || (self.clock)() - read < LIBRARY_FOR_MS)
+    }
+
+    /// Asking for albums needs Lidarr's setup check, which nothing else may
+    /// have run here yet.
+    async fn check_lidarr(&self) {
+        let st = self.lidarr.status();
+        if (self.lidarr_on)() && st.url_set && st.has_key && self.lidarr.last_check().is_none()
+            && let Err(e) = self.lidarr.check().await
+        {
+            tracing::info!("Lidarr's setup check: {}", e.message());
+        }
     }
 
     /// The settings a device sent.
@@ -273,13 +315,30 @@ impl Host {
     pub async fn answer(&self, ask: Request) -> AppResult<Value> {
         match ask {
             Request::Take { handover } => {
-                self.take(*handover).await?;
+                if !self.take(*handover).await? {
+                    return Ok(json!({ "signedOut": true }));
+                }
                 Ok(json!({ "taken": self.kv(TAKEN_KEY) }))
+            }
+            // Also when it isn't held: a device may not know whether its
+            // handover got here.
+            Request::SignOut => {
+                self.let_go().await?;
+                Ok(json!({}))
             }
             Request::Unknown => Err(AppError::Invalid("Platter Bridge is older than this Platter. Update it.".into())),
             _ if !self.holding() => Err(AppError::Invalid(NOT_HERE.into())),
             Request::View => self.view(None).await,
+            Request::Adopt => {
+                let st = self.bring.adopt(SOURCE).await?;
+                self.wake.notify_one();
+                self.view(Some(st)).await
+            }
             Request::Get { ask } => {
+                if !(self.lidarr_on)() {
+                    return Err(AppError::Invalid("Lidarr from anywhere is off. Turn it on in Settings > Bridge.".into()));
+                }
+                self.check_lidarr().await;
                 let st = self.bring.get(ask).await?;
                 self.wake.notify_one();
                 self.view(Some(st)).await
@@ -296,6 +355,9 @@ impl Host {
                 tokio::spawn(async move {
                     me.account.read().await;
                     me.wake.notify_one();
+                    // Someone is waiting for it, so not with the next status.
+                    *me.said.lock() = me.line();
+                    me.changed.notify_one();
                 });
                 // Long enough for the page to say it's reading.
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -304,10 +366,6 @@ impl Host {
             Request::Stop => {
                 self.account.cancel();
                 self.view(None).await
-            }
-            Request::SignOut => {
-                self.let_go().await?;
-                Ok(json!({}))
             }
             Request::Waiting { playlist_id } => {
                 let mut rows = self.db.read_async(move |c| waiting_rows(c, &playlist_id)).await?;
@@ -321,7 +379,13 @@ impl Host {
     pub async fn let_go(&self) -> AppResult<()> {
         let _one = self.turn.lock().await;
         self.account.sign_out();
-        self.db.write_async(|c| kv_set(c, HOLDING_KEY, "0")).await?;
+        let now = (self.clock)().to_string();
+        self.db
+            .write_async(move |c| {
+                kv_set(c, HOLDING_KEY, "0")?;
+                kv_set(c, SIGNED_OUT_KEY, &now)
+            })
+            .await?;
         tracing::info!("Signed out of the connected account.");
         self.say();
         Ok(())
@@ -329,11 +393,16 @@ impl Host {
 
     /// Takes the sign-in over, unless it's too late, for someone else, or
     /// older than the one held. What the device did already is kept either
-    /// way. The same handover again is only confirmed.
-    async fn take(&self, h: Handover) -> AppResult<()> {
+    /// way. The same handover again is only confirmed. False when the user
+    /// signed out since: that goes for this sign-in too.
+    async fn take(&self, h: Handover) -> AppResult<bool> {
         let _one = self.turn.lock().await;
-        if self.holding() && self.kv(TAKEN_KEY).as_deref() == Some(h.id.as_str()) {
-            return Ok(());
+        if self.kv(TAKEN_KEY).as_deref() == Some(h.id.as_str()) {
+            return Ok(self.holding());
+        }
+        let out: i64 = self.kv(SIGNED_OUT_KEY).and_then(|s| s.parse().ok()).unwrap_or(0);
+        if out > 0 && h.signed_in_at + CLOCK_SLACK_MS < out {
+            return Ok(false);
         }
         if (self.clock)() > h.good_until {
             return Err(AppError::Invalid(TOO_LATE.into()));
@@ -358,12 +427,15 @@ impl Host {
             .write_async(move |c| {
                 let tx = c.transaction()?;
                 super::take_kept(&tx, &h.kept)?;
-                mark_brought(&tx, SOURCE, now)?;
+                if h.kept.brought {
+                    mark_brought(&tx, SOURCE, now)?;
+                }
                 if newer {
                     kv_set(&tx, SIGNED_KEY, &h.signed_in_at.to_string())?;
                 }
                 kv_set(&tx, HOLDING_KEY, "1")?;
                 kv_set(&tx, TAKEN_KEY, &h.id)?;
+                kv_set(&tx, TAKEN_AT_KEY, &now.to_string())?;
                 tx.commit()?;
                 Ok(())
             })
@@ -371,7 +443,7 @@ impl Host {
         tracing::info!("Keeping the connected account in step from here.");
         self.say();
         self.wake.notify_one();
-        Ok(())
+        Ok(true)
     }
 
     /// The page for a device: the connection, and what was brought over
@@ -398,6 +470,11 @@ impl Host {
         if songs == 0 {
             return;
         }
+        if !self.library_known() {
+            self.stale.notify_one();
+            return;
+        }
+        self.check_lidarr().await;
         if self.account.due() {
             let st = self.account.look().await;
             tracing::info!(state = ?st.state, "Looked at the connected account");

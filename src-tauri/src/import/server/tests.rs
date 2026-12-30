@@ -320,6 +320,7 @@ async fn home() -> Home {
         limiter: Arc::new(Limiter::per_second(1000.0)),
         clock: clock_of(&clock),
         ends: ends(&service),
+        lidarr_on: Arc::new(|| true),
     });
     Home { service, plex, host, host_keys, who, clock, r }
 }
@@ -354,6 +355,7 @@ pub(crate) fn bare_host(db: &DbHandle, keys: Arc<MemoryStore>, lidarr: &crate::l
         limiter: Arc::new(Limiter::per_second(1000.0)),
         clock: Arc::new(|| crate::db::queries::now_s() * 1000),
         ends: Endpoints { accounts: "http://127.0.0.1:9".into(), api: "http://127.0.0.1:9/v1".into() },
+        lidarr_on: Arc::new(|| true),
     })
 }
 
@@ -362,6 +364,12 @@ pub(crate) fn a_handover(id: &str, user: &str, refresh: &str) -> Handover {
 }
 
 impl Home {
+    /// The library is read, then a round.
+    async fn round(&self) {
+        self.host.library_read();
+        self.host.round().await;
+    }
+
     fn now(&self) -> i64 {
         self.clock.load(Ordering::SeqCst)
     }
@@ -436,7 +444,17 @@ impl Device {
     fn signs_in(&self, token: &str, at: i64) {
         self.keys.set(CLIENT_ACCOUNT, &Token::new(CLIENT).unwrap()).unwrap();
         self.keys.set(REFRESH_ACCOUNT, &Token::new(token).unwrap()).unwrap();
-        self.db.write(|c| kv_set(c, crate::import::account::SIGNED_KEY, &at.to_string())).unwrap();
+        self.db
+            .write(|c| {
+                kv_set(c, crate::import::account::SIGNED_KEY, &at.to_string())?;
+                crate::import::bring::mark_brought(c, SOURCE, at)
+            })
+            .unwrap();
+    }
+
+    /// Whether the account's music counts on this device.
+    fn counts(&self) -> bool {
+        !self.db.read(crate::import::bring::brought).unwrap().is_empty()
     }
 
     fn token(&self) -> Option<String> {
@@ -457,11 +475,11 @@ async fn the_bridge_takes_the_account_over_and_brings_it_in() {
 
     // One holder: the device's copy is gone.
     assert_eq!((d.token(), h.held().as_deref()), (None, Some("one")));
-    h.host.round().await;
+    h.round().await;
     assert_eq!(h.plex.liked(), ["t1"]);
     assert_eq!(*h.plex.lists.lock(), [("pl1".to_string(), "Evening".to_string(), vec!["t1".to_string(), "t2".to_string()])]);
     // Again changes nothing.
-    h.host.round().await;
+    h.round().await;
     assert_eq!(h.plex.lists.lock().len(), 1);
 
     // The device that signed in and one that never did show the same.
@@ -501,7 +519,7 @@ async fn a_bridge_out_of_reach_leaves_the_sign_in_here() {
     *d.post.link.lock() = Link::Fine;
     d.at.keep_up().await;
     assert_eq!((d.token(), h.held().as_deref()), (None, Some("one")));
-    h.host.round().await;
+    h.round().await;
     assert_eq!(h.plex.lists.lock().len(), 1);
 }
 
@@ -583,7 +601,7 @@ async fn a_sign_in_that_stopped_working_shows_everywhere_and_a_new_one_mends_it(
     h.service.reset().await;
     let no = json!({ "error": "invalid_grant" });
     Mock::given(method("POST")).and(path("/api/token")).respond_with(ResponseTemplate::new(400).set_body_json(no)).mount(&h.service).await;
-    h.host.round().await;
+    h.round().await;
     let phone = h.device(true);
     d.post.status(h.now());
     assert_eq!((d.state().await, phone.state().await), ("expired".to_string(), "expired".to_string()));
@@ -602,7 +620,7 @@ async fn a_bridge_quiet_for_a_day_is_said_to_be() {
     let d = h.device(true);
     d.signs_in("one", START);
     d.at.hand_over().await.unwrap();
-    h.host.round().await;
+    h.round().await;
     d.at.bring_status().await.unwrap();
     *d.post.link.lock() = Link::Down;
     h.later(SILENT_MS + MINUTE);
@@ -650,7 +668,9 @@ async fn signing_out_on_any_device_signs_the_bridge_out() {
     d.at.keep_up().await;
     assert_eq!(d.state().await, "signedOut");
     // And it does nothing more.
-    h.host.round().await;
+    let liked = h.plex.liked();
+    h.round().await;
+    assert_eq!(h.plex.liked(), liked);
     assert!(h.plex.liked().is_empty());
 }
 
@@ -679,13 +699,13 @@ async fn a_follow_the_bridge_found_is_taken_once() {
     let d = h.device(true);
     d.signs_in("one", START);
     d.at.hand_over().await.unwrap();
-    h.host.round().await;
+    h.round().await;
     d.at.keep_up().await;
     assert_eq!(d.followed.lock().iter().map(|f| f.mbid.clone().unwrap()).collect::<Vec<_>>(), [NORTHLIGHT]);
     // Unfollowed since: neither device follows them again.
     let phone = h.device(true);
     h.later(61 * MINUTE);
-    h.host.round().await;
+    h.round().await;
     d.at.keep_up().await;
     phone.at.keep_up().await;
     assert_eq!((d.followed.lock().len(), phone.followed.lock().len()), (1, 0));
@@ -711,7 +731,7 @@ async fn a_playlist_the_server_has_is_filled_and_not_made_again() {
     let d = h.device(true);
     d.signs_in("one", START);
     d.at.hand_over().await.unwrap();
-    h.host.round().await;
+    h.round().await;
     let lists = h.plex.lists.lock().clone();
     assert_eq!(lists.len(), 2, "{lists:?}");
     assert_eq!(lists[0].2, ["t1", "t2"], "the one that's mostly this list");
@@ -721,12 +741,168 @@ async fn a_playlist_the_server_has_is_filled_and_not_made_again() {
 #[tokio::test]
 async fn nothing_is_read_before_the_bridge_knows_the_library() {
     let h = home().await;
+    // Not read since the account came over, so a playlist made a moment
+    // before isn't known here.
+    let d = h.device(true);
+    d.signs_in("one", START);
+    h.host.library_read();
+    h.later(MINUTE);
+    d.at.hand_over().await.unwrap();
+    h.host.round().await;
+    assert!(h.service.received_requests().await.unwrap().is_empty());
+    tokio::time::timeout(std::time::Duration::from_secs(1), h.host.wants_library()).await.unwrap();
+
+    let h = home().await;
     h.r.db.write(|c| Ok(c.execute("DELETE FROM tracks", [])?)).unwrap();
     let d = h.device(true);
     d.signs_in("one", START);
     d.at.hand_over().await.unwrap();
-    h.host.round().await;
+    h.round().await;
     assert!(h.service.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_sign_out_wins_over_a_handover_under_way() {
+    let h = home().await;
+    let (a, b) = (h.device(true), h.device(true));
+    // Taken, and the answer lost; signed out on another device before the
+    // first one hears of it.
+    *a.post.link.lock() = Link::NoAnswer;
+    a.signs_in("one", START);
+    a.at.hand_over().await.unwrap();
+    assert!(!a.counts(), "it steps aside while it isn't known");
+    b.post.status(h.now());
+    h.later(4 * MINUTE);
+    b.at.sign_out().await.unwrap();
+    assert_eq!(h.held(), None);
+    *a.post.link.lock() = Link::Fine;
+    assert!(!a.at.hand_over().await.unwrap());
+    assert_eq!((a.token(), h.held(), h.host.holding()), (None, None, false));
+
+    // A third with a sign-in from before is signed out too, not in again.
+    let c = h.device(true);
+    c.signs_in("old", START - MINUTE);
+    assert!(!c.at.hand_over().await.unwrap());
+    assert_eq!((c.token(), h.held()), (None, None));
+    // A new sign-in is a new start.
+    a.signs_in("new", h.now());
+    assert!(a.at.hand_over().await.unwrap());
+
+    // Signing out on the device whose handover got no answer reaches the Bridge.
+    let h = home().await;
+    let d = h.device(true);
+    *d.post.link.lock() = Link::NoAnswer;
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    assert!(d.at.sign_out().await.is_err(), "not known to have worked, so not said");
+    *d.post.link.lock() = Link::Fine;
+    d.at.sign_out().await.unwrap();
+    assert_eq!((d.token(), h.held()), (None, None));
+}
+
+#[tokio::test]
+async fn signing_in_again_during_a_handover_keeps_the_new_sign_in() {
+    let h = home().await;
+    let d = h.device(true);
+    *d.post.link.lock() = Link::NoAnswer;
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    d.post.status(h.now());
+    *d.post.link.lock() = Link::Fine;
+    d.signs_in("two", START + MINUTE);
+    assert!(d.at.hand_over().await.unwrap());
+    assert_eq!((d.token(), h.held().as_deref()), (None, Some("two")));
+}
+
+#[tokio::test]
+async fn an_unanswered_handover_is_sent_twice_at_most() {
+    let h = home().await;
+    let d = h.device(true);
+    *h.who.0.lock() = None;
+    *d.post.link.lock() = Link::NoAnswer;
+    d.signs_in("one", START);
+    for _ in 0..60 {
+        d.at.keep_up().await;
+        h.later(MINUTE);
+    }
+    assert_eq!(d.post.asks.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn nothing_goes_to_the_server_before_the_user_brings_it_over() {
+    let h = home().await;
+    let d = h.device(true);
+    d.signs_in("one", START);
+    d.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
+    d.at.hand_over().await.unwrap();
+    h.round().await;
+    assert!(h.plex.liked().is_empty() && h.plex.lists.lock().is_empty());
+    let st = d.at.adopt(SOURCE).await.unwrap();
+    assert_eq!(st["summary"]["liked"]["total"], 2, "{st}");
+    h.round().await;
+    assert_eq!((h.plex.liked().len(), h.plex.lists.lock().len()), (1, 1));
+}
+
+#[tokio::test]
+async fn what_a_data_download_sent_isnt_sent_again() {
+    let h = home().await;
+    let d = h.device(true);
+    d.signs_in("one", START);
+    // The download liked Dawn and made Evening; both undone in Platter since.
+    d.db.write(|c| {
+        crate::import::bring::mark_brought(c, "streaming", START)?;
+        crate::import::bring::record(c, "liked:streaming", None, &["t1".into()], &["t1".into()])?;
+        crate::import::bring::record(c, "pl:streaming:evening", Some(("Evening", "gone1")), &["t1".into()], &["t1".into()])?;
+        crate::import::bring::mark_gone(c, "pl:streaming:evening")
+    })
+    .unwrap();
+    d.at.hand_over().await.unwrap();
+    h.round().await;
+    assert!(h.plex.liked().is_empty(), "{:?}", h.plex.liked());
+    assert!(h.plex.lists.lock().is_empty());
+}
+
+#[tokio::test]
+async fn with_arrivals_off_what_was_here_all_along_still_goes() {
+    let h = home().await;
+    let d = h.device(true);
+    let mut s = crate::settings::load(&d.db);
+    (s.bring_like_arrivals, s.bring_fill_playlists) = (false, false);
+    crate::settings::save(&d.db, &s).unwrap();
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    h.later(5 * MINUTE);
+    h.round().await;
+    assert_eq!((h.plex.liked().len(), h.plex.lists.lock().len()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_page_seen_while_reading_moves_on_when_the_read_is_done() {
+    let h = home().await;
+    let d = h.device(true);
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    d.at.account_status().await;
+    let mut p: Value = d.db.read(|c| Ok(serde_json::from_str(&kv_get(c, "import.device.page")?.unwrap()).unwrap())).unwrap();
+    p["view"]["account"]["state"] = json!("reading");
+    d.db.write(|c| kv_set(c, "import.device.page", &p.to_string())).unwrap();
+    h.later(MINUTE);
+    h.round().await;
+    *d.post.link.lock() = Link::Down;
+    d.post.status(h.now());
+    assert_eq!(d.state().await, "connected");
+}
+
+#[tokio::test]
+async fn getting_albums_runs_lidarrs_check_first() {
+    let h = home().await;
+    assert!(h.r.lidarr.last_check().is_none());
+    let d = h.device(true);
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    h.round().await;
+    assert!(h.r.lidarr.last_check().is_some());
+    assert_eq!(d.at.bring_status().await.unwrap()["lidarr"]["ready"], true);
 }
 
 #[tokio::test]

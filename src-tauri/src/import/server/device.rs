@@ -35,6 +35,11 @@ const PICKING_FOR_MS: i64 = 2 * 60 * 1000;
 const MISSED_FOR_MS: i64 = 90 * 1000;
 /// A refused handover is tried again after this long, or after a new sign-in.
 const REFUSED_FOR_MS: i64 = 6 * 60 * 60 * 1000;
+/// One nobody answered.
+const UNANSWERED_FOR_MS: i64 = 60 * 60 * 1000;
+const RESEND_AFTER_MS: i64 = 3 * 60 * 1000;
+/// The account card waits this long for the Bridge before showing what's known.
+const CARD_WAIT: Duration = Duration::from_secs(4);
 /// Between two looks at whether there's something to do.
 const LOOK_EVERY: Duration = Duration::from_secs(5 * 60);
 /// A Bridge quiet for longer than this is said to be.
@@ -128,6 +133,11 @@ struct Pending {
     id: String,
     link: String,
     until: i64,
+    /// The sign-in it's about.
+    signed_in_at: i64,
+    /// When it was last sent, and how often.
+    at: i64,
+    sent: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -137,6 +147,9 @@ struct Refused {
     at: i64,
     /// The sign-in it was about.
     signed_in_at: i64,
+    /// How long until it's tried again (ms). With no `why` (nobody
+    /// answered), sooner once the Bridge is heard from.
+    wait: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -203,7 +216,7 @@ impl AtServer {
         if on == self.away() {
             return;
         }
-        let r = self.0.d.db.write(|c| if on { kv_set(c, AWAY_KEY, "1") } else { c.execute("DELETE FROM kv WHERE key = ?1", [AWAY_KEY]).map(|_| ()).map_err(Into::into) });
+        let r = self.0.d.db.write(|c| if on { kv_set(c, AWAY_KEY, "1") } else { crate::import::bring::server_gone(c) });
         if let Err(e) = r {
             tracing::warn!("connected account: {e}");
         }
@@ -215,11 +228,32 @@ impl AtServer {
     /// Everything there is to do now: finish or start a handover, and take
     /// the follows the Bridge found.
     pub async fn keep_up(&self) {
-        self.set_away(self.holder().is_some());
+        self.set_away(self.holder().is_some() || self.pending().is_some());
         if let Err(e) = self.hand_over().await {
             tracing::info!("connected account: not handed to the server: {}", e.message());
         }
+        // Another device handed it over: nothing goes on for it here.
+        if self.holder().is_some() && self.pending().is_none() && self.0.d.account.sign_in_kept().is_none() {
+            self.leave().await;
+        }
         self.take_follows();
+    }
+
+    async fn leave(&self) {
+        if let Err(e) = self.0.d.bring.leave_to_server().await {
+            tracing::warn!("connected account: its albums are still on the queue here: {}", e.message());
+        }
+    }
+
+    fn pending(&self) -> Option<Pending> {
+        Some(self.kept::<Pending>(PENDING_KEY)).filter(|p| !p.id.is_empty())
+    }
+
+    /// The handover came to nothing: this device goes on by itself.
+    fn drop_pending(&self) {
+        self.drop_key(PENDING_KEY);
+        self.0.d.account.hold(false);
+        self.set_away(self.holder().is_some());
     }
 
     /// Hands the sign-in to a Bridge that can have it. Returns whether a
@@ -227,54 +261,88 @@ impl AtServer {
     pub async fn hand_over(&self) -> AppResult<bool> {
         let _one = self.0.turn.lock().await;
         let d = &self.0.d;
-        let pending: Option<Pending> = Some(self.kept::<Pending>(PENDING_KEY)).filter(|p| !p.id.is_empty());
+        let signed = d.account.sign_in_kept();
+        let mut pending = self.pending();
+        if let (Some(p), Some((_, _, at))) = (&pending, &signed)
+            && p.signed_in_at != *at
+        {
+            // Signed in again since. The Bridge keeps the newer of the two.
+            self.drop_pending();
+            pending = None;
+        }
         if let Some(p) = &pending {
             // Its status says it took this one: only the answer was lost.
             if self.holder().and_then(|s| s.line).is_some_and(|l| l.taken == p.id) {
-                self.handed_over();
+                self.handed_over().await;
                 return Ok(true);
             }
             if self.now() > p.until + 60_000 {
-                // It can't be taken any more: this device goes on by itself.
-                self.drop_key(PENDING_KEY);
-                d.account.hold(false);
+                // It can't be taken any more.
+                self.drop_pending();
+                self.keep(REFUSED_KEY, &Refused { why: String::new(), at: self.now(), signed_in_at: p.signed_in_at, wait: UNANSWERED_FOR_MS })?;
                 return Ok(false);
             }
             d.account.hold(true);
+            // Sent once more in case it got lost, not over and over.
+            if p.sent > 1 || self.now() - p.at < RESEND_AFTER_MS {
+                return Ok(false);
+            }
         }
-        let Some((client_id, refresh, signed_in_at)) = d.account.sign_in_kept() else {
+        let Some((client_id, refresh, signed_in_at)) = signed else {
             return Ok(self.holder().is_some());
         };
         let prefs = Prefs::of(&crate::settings::load(&d.db));
-        let Some(to) = self.able().filter(|_| prefs.keep) else { return Ok(false) };
+        let Some(to) = self.able().filter(|_| prefs.keep || self.holder().is_some()) else { return Ok(false) };
         let refused: Refused = self.kept(REFUSED_KEY);
-        if !refused.why.is_empty() && refused.signed_in_at == signed_in_at && self.now() - refused.at < REFUSED_FOR_MS {
+        let again = refused.why.is_empty() && to.last_heard > refused.at;
+        if pending.is_none() && refused.at > 0 && !again && refused.signed_in_at == signed_in_at && self.now() - refused.at < refused.wait {
             return Ok(false);
         }
         let Some((plex_user, plex_server)) = d.me.plex().await else { return Ok(false) };
-        // What's still on its way to the server from here goes first.
-        let Some(kept): Option<Kept> = d.db.read_async(super::kept).await? else { return Ok(false) };
-        // A read under way finishes first: it may be renewing the sign-in.
-        if !d.account.hold(true) {
-            return Ok(false);
-        }
-        let p = pending.unwrap_or_else(|| Pending { id: crate::remote::peer::auth::hex(&crate::social::listen::seal::random16()), link: to.link.clone(), until: self.now() + GOOD_FOR_MS });
-        self.keep(PENDING_KEY, &p)?;
+        let (p, kept) = {
+            // Nothing is sent from here between what's told and stepping aside.
+            let _quiet = d.bring.quiet().await;
+            // What's still on its way to the server goes first.
+            let Some(kept): Option<Kept> = d.db.read_async(super::kept).await? else { return Ok(false) };
+            // A read under way finishes first: it may be renewing the sign-in.
+            if !d.account.hold(true) {
+                return Ok(false);
+            }
+            let mut p = pending.unwrap_or_else(|| Pending {
+                id: crate::remote::peer::auth::hex(&crate::social::listen::seal::random16()),
+                link: to.link.clone(),
+                until: self.now() + GOOD_FOR_MS,
+                signed_in_at,
+                ..Default::default()
+            });
+            (p.at, p.sent) = (self.now(), p.sent + 1);
+            self.keep(PENDING_KEY, &p)?;
+            self.set_away(true);
+            (p, kept)
+        };
         let handover = Handover { id: p.id.clone(), good_until: p.until, signed_in_at, client_id, refresh, plex_user, plex_server, prefs, kept };
         match d.courier.ask(&p.link, Request::Take { handover: Box::new(handover) }).await {
+            Ok(v) if v.get("signedOut") == Some(&Value::Bool(true)) => {
+                // The user signed out on another device since.
+                d.account.sign_out();
+                self.drop_pending();
+                self.emit();
+                Ok(false)
+            }
             Ok(_) => {
                 d.courier.note(&p.link, Some(Line { taken: p.id.clone(), ..Default::default() }));
-                self.handed_over();
+                self.handed_over().await;
                 Ok(true)
             }
             // The Bridge may have it. Nobody reads until that's known: its
             // next status says so, or its time runs out.
             Err(Miss::NoAnswer) => Ok(false),
             Err(m) => {
-                self.drop_key(PENDING_KEY);
-                d.account.hold(false);
+                self.drop_pending();
                 if let Miss::Refused(why) = &m {
-                    self.keep(REFUSED_KEY, &Refused { why: why.clone(), at: self.now(), signed_in_at })?;
+                    // Plex may only be starting: that one passes.
+                    let (why, wait) = if why == super::host::NO_PLEX { (String::new(), RESEND_AFTER_MS) } else { (why.clone(), REFUSED_FOR_MS) };
+                    self.keep(REFUSED_KEY, &Refused { why, at: self.now(), signed_in_at, wait })?;
                     self.emit();
                 }
                 Err(m.into())
@@ -283,7 +351,7 @@ impl AtServer {
     }
 
     /// The Bridge has it: this device's copy goes.
-    fn handed_over(&self) {
+    async fn handed_over(&self) {
         let d = &self.0.d;
         self.set_away(true);
         d.account.sign_out();
@@ -292,6 +360,7 @@ impl AtServer {
         self.drop_key(REFUSED_KEY);
         self.drop_key(PAGE_KEY);
         *self.0.missed.lock() = None;
+        self.leave().await;
         tracing::info!("connected account: the server keeps it in step now");
         self.emit();
     }
@@ -335,6 +404,9 @@ impl AtServer {
         if v.get("bring").is_some() {
             self.keep(PAGE_KEY, &Page { at: self.now(), line: self.holder().and_then(|s| s.line), view: v.clone() })?;
             *self.0.missed.lock() = None;
+            let likes = v.pointer("/bring/summary/liked/total").and_then(Value::as_u64) > Some(0);
+            let lists: Vec<String> = v.pointer("/bring/lists").and_then(Value::as_array).into_iter().flatten().filter_map(|l| Some(l.get("name")?.as_str()?.to_string())).collect();
+            self.0.d.db.write_async(move |c| crate::import::bring::server_has(c, likes, &lists)).await?;
         }
         Ok(v)
     }
@@ -388,6 +460,9 @@ impl AtServer {
         }
         if line.last_read > st.get("lastRead").and_then(Value::as_i64) {
             st["lastRead"] = json!(line.last_read);
+            if st["state"] == json!(State::Reading) {
+                st["state"] = json!(State::Connected);
+            }
         }
         st["server"] = json!({
             "name": side.name,
@@ -399,7 +474,7 @@ impl AtServer {
 
     pub async fn account_status(&self) -> Value {
         if self.holder().is_some() {
-            self.page().await;
+            let _ = tokio::time::timeout(CARD_WAIT, self.page()).await;
         }
         self.account_now()
     }
@@ -436,10 +511,15 @@ impl AtServer {
     }
 
     pub async fn sign_out(&self) -> AppResult<Value> {
-        if let Some(side) = self.holder() {
-            self.ask(Request::SignOut).await?;
-            self.0.d.courier.note(&side.link, None);
+        let _one = self.0.turn.lock().await;
+        // Also one that may have it without having said so.
+        let pending = self.pending();
+        if let Some(link) = self.holder().map(|s| s.link).or(pending.map(|p| p.link)) {
+            self.0.d.courier.ask(&link, Request::SignOut).await?;
+            self.0.d.courier.note(&link, None);
         }
+        self.drop_key(PENDING_KEY);
+        self.0.d.account.hold(false);
         self.0.d.account.sign_out();
         self.set_away(self.holder().is_some());
         self.emit();
@@ -459,6 +539,17 @@ impl AtServer {
             Some(there) => together(there, here),
             None => here,
         })
+    }
+
+    /// A source read another way is brought over: the account by whoever
+    /// keeps it in step.
+    pub async fn adopt(&self, source: &str) -> AppResult<Value> {
+        if source == super::SOURCE && self.holder().is_some() {
+            let view = self.ask(Request::Adopt).await?;
+            return self.whole(Some(view)).await;
+        }
+        self.0.d.bring.adopt(source).await?;
+        self.bring_status().await
     }
 
     pub async fn get(&self, ask: Ask) -> AppResult<Value> {
@@ -530,6 +621,10 @@ impl AtServer {
                 _ = self.0.wake.notified() => {}
                 _ = self.0.d.courier.news() => {
                     if self.holder().and_then(|s| s.line) != before {
+                        // The page someone is watching it read on.
+                        if self.kept::<Page>(PAGE_KEY).view.pointer("/account/state") == Some(&json!(State::Reading)) {
+                            self.page().await;
+                        }
                         self.emit();
                     }
                 }
@@ -565,6 +660,9 @@ fn together(mut there: Value, here: Value) -> Value {
             ("summary" | "progress", Some(t)) => add_up(t, v),
             _ => {}
         }
+    }
+    if let Ok(s) = serde_json::from_value::<crate::import::bring::Summary>(there["summary"].clone()) {
+        there["summary"]["sentence"] = json!(crate::import::bring::sentence(&s));
     }
     there
 }
