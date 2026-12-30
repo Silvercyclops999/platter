@@ -336,6 +336,7 @@ export const ADVANCED: ReadonlySet<string> = new Set([
   "betterCopiesAim",
   "upgradesAsk",
   "followSingles",
+  "followRecent",
   "autoRequestCap",
   "discordClearOnPause",
   "discordStatusLine",

@@ -477,7 +477,7 @@ impl Lidarr {
     }
 
     /// Whether a release group was asked for before and didn't fail.
-    pub(super) fn asked_before(&self, rgid: &str) -> bool {
+    pub(crate) fn asked_before(&self, rgid: &str) -> bool {
         self.asked_all().iter().any(|a| a.release_group_id.eq_ignore_ascii_case(rgid.trim()) && a.state != RequestState::Failed)
     }
 
