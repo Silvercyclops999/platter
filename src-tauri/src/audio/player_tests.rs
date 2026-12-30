@@ -2400,7 +2400,7 @@ async fn a_server_out_of_reach_is_waited_for_and_the_music_plays_on_by_itself() 
     assert_eq!((s.status, s.position_ms), (PlayerStatus::Buffering, 0));
     assert_eq!(next_ids(&s), vec!["c"]);
     let errs = wait_errors(&r, 1).await;
-    assert_eq!((errs[0].kind.as_str(), errs[0].message.as_str()), ("network", WAITING_MESSAGE));
+    assert_eq!((errs[0].kind.as_str(), errs[0].message.as_str()), ("waiting", WAITING_MESSAGE));
     assert_eq!(errs[0].track_id.as_deref(), Some("b"));
     // Two more tries, still nothing: it goes on waiting, and says no more.
     tokio::time::sleep(Duration::from_millis(3_300)).await;
@@ -2428,7 +2428,7 @@ async fn songs_that_keep_stopping_to_load_ask_for_smaller_streams() {
     let mut r = rig(&["a"], 20.0, true, config).await;
     // Slower than it plays: under a tenth of a second of music at a time.
     for route in r.server.state.routes.lock().values_mut() {
-        route.chunk_delay = Some(Duration::from_millis(130));
+        route.chunk_delay = Some(Duration::from_millis(200));
     }
     r.player.play_context(ctx(&["a"]), None, None).await.unwrap();
     next_tracking(&mut r.tracking, started("a")).await;
@@ -2512,6 +2512,45 @@ async fn unreachable_server_while_offline_moves_on_to_songs_on_this_computer() {
     let errs = r.sink.errors.lock().clone();
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert_eq!((errs[0].kind.as_str(), errs[0].message.as_str()), ("network", OFFLINE_SKIP_MESSAGE));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pausing_keeps_it_paused_even_when_another_song_could_play() {
+    let r = rig(&["a", "b", "c"], 0.3, false, PlayerConfig::default()).await;
+    r.resolver.unreachable.lock().insert("a".into());
+    *r.resolver.playable.lock() = Some(["a".to_string(), "c".to_string()].into_iter().collect());
+    *r.resolver.slow_playable.lock() = Duration::from_millis(400);
+    r.player.play_context(ctx(&["a", "b", "c"]), None, Some(false)).await.unwrap();
+    wait_state(&r.player, |s| s.waiting).await;
+    // Paused before it's known that c is here.
+    r.player.pause().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let s = r.player.state().await.unwrap();
+    assert_eq!((s.status, tid(&s.track)), (PlayerStatus::Paused, "a".into()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jumping_around_in_a_song_isnt_a_weak_signal() {
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = told.clone();
+    let config = PlayerConfig {
+        weak_signal: super::player::WeakSignal(Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })),
+        ..Default::default()
+    };
+    let mut r = rig(&["a"], 60.0, true, config).await;
+    for route in r.server.state.routes.lock().values_mut() {
+        route.chunk_delay = Some(Duration::from_millis(10));
+    }
+    r.player.play_context(ctx(&["a"]), None, None).await.unwrap();
+    next_tracking(&mut r.tracking, started("a")).await;
+    for to in [40_000, 20_000, 50_000, 5_000] {
+        r.player.seek(to).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    wait_state(&r.player, |s| s.status == PlayerStatus::Playing).await;
+    assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

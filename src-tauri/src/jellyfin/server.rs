@@ -828,15 +828,15 @@ impl TrackResolver for Core {
         let conn = Some(connection_for(self.base()));
         let cap = crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away());
         match cap {
-            Some(kbps) if self.may_transcode() => Ok(StreamSource { reduced: true, ..self.universal(track, kbps)?.0 }),
+            Some(kbps) if self.may_transcode() => Ok(StreamSource { reduced: Some(kbps), ..self.universal(track, kbps)?.0 }),
             _ => self.static_stream(track),
         }
     }
 
-    async fn reduced_now(&self, track: &Track) -> Option<bool> {
+    async fn reduced_now(&self, track: &Track) -> Option<Option<u32>> {
         let conn = Some(connection_for(self.base()));
         let cap = crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away());
-        Some(cap.is_some() && self.may_transcode())
+        Some(cap.filter(|_| self.may_transcode()))
     }
 
     async fn transcode(&self, track: &Track) -> AppResult<StreamSource> {

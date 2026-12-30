@@ -32,7 +32,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::automix::{self, BlendPlan, Curve, Echo};
-use super::cache::{DiskCache, PrecacheHost, cache_key, low_key};
+use super::cache::{DiskCache, PrecacheHost, cache_key, good_enough, low_key};
 use super::convert::Converter;
 use super::decode::{DecodeError, TrackDecoder, extension_hint};
 use super::dsp::{self, Chain, Crossfade, DspSettings, SilenceMeter, TrackAudio, level_gain};
@@ -47,6 +47,8 @@ use super::source::{LocalFiles, StreamSource, TrackResolver};
 use crate::error::{AppError, AppResult};
 use crate::model::Track;
 
+/// How much of a song that ran dry is ready before it plays on.
+const REFILL_MS: u64 = 1_500;
 /// How long a loader waits for a track's loudness data.
 const INFO_WAIT: Duration = Duration::from_millis(1500);
 /// A song nothing is known about is leveled from this much of its opening
@@ -537,6 +539,9 @@ struct Mix {
     tail: VecDeque<f32>,
     fade_in: usize,
     underrun: bool,
+    /// Ran dry mid-song: wait for a little more than the next instant of
+    /// it, so a slow connection gives a pause now and then, not a stutter.
+    refill: bool,
     /// Level while the stream runs dry: it fades out over the last few ms
     /// before an underrun and back in after, instead of cutting.
     starve_gain: f32,
@@ -1058,6 +1063,20 @@ impl Mix {
         }
     }
 
+    /// Whether the front song ran dry and is still coming in. A song just
+    /// started or seeked plays from the first bit of it.
+    fn refilling(&mut self, ms: u64) -> bool {
+        if !self.refill {
+            return false;
+        }
+        let need = self.ms_to_frames(ms) as usize * self.ch();
+        self.refill = self
+            .segments
+            .front()
+            .is_some_and(|s| s.started && s.consumed > 0 && !s.done && s.replay.is_none() && s.samples.len() < need);
+        self.refill
+    }
+
     /// Takes the next frame of the front segment into `o` (leveling gain
     /// applied), retiring finished segments on the way.
     #[inline]
@@ -1361,6 +1380,8 @@ impl Renderer for Core {
         let fade_len = m.declick_frames(&self.cfg).max(1);
         let declick = self.cfg.declick_ms > 0;
         let quiet = !m.can_clip();
+        // Never more than is decoded ahead, or it would wait for good.
+        let refill_ms = REFILL_MS.min(self.cfg.buffer_ahead_ms / 2);
         // The visualizer's copy, only while a window watches: atomics into
         // a ring made in advance, never a lock or an allocation here.
         let mut tap = self.vis.writer(m.format.sample_rate, frames);
@@ -1401,7 +1422,8 @@ impl Renderer for Core {
                     && m.segments.front().is_some_and(|s| {
                         !s.done && s.replay.is_none() && s.samples.len() / ch <= fade_len
                     });
-                match m.next_frame(o, &mut events) {
+                let got = if m.refilling(refill_ms) { Fetch::Underrun } else { m.next_frame(o, &mut events) };
+                match got {
                     Fetch::Got if declick && !m.bit_perfect => {
                         let step = 1.0 / fade_len as f32;
                         m.starve_gain = if starving {
@@ -1419,6 +1441,7 @@ impl Renderer for Core {
                     Fetch::Got => {}
                     Fetch::Underrun => {
                         underrun = true;
+                        m.refill = true;
                         break;
                     }
                     Fetch::Empty if m.fading.is_some() => o.fill(0.0),
@@ -1581,6 +1604,7 @@ impl Engine {
                 tail: VecDeque::new(),
                 fade_in: 0,
                 underrun: false,
+                refill: false,
                 starve_gain: 1.0,
                 drained_sent: true,
                 handoff: None,
@@ -1930,6 +1954,7 @@ impl Engine {
             }
             m.drained_sent = false;
             m.underrun = false;
+            m.refill = false;
             m.starve_gain = 1.0;
         }
         self.core().cv.notify_all();
@@ -2313,8 +2338,8 @@ struct Opened {
     codec: Option<String>,
     /// Bytes to store in the disk cache once fully fetched.
     cache_from: Option<HttpStats>,
-    /// Not the file but a smaller version of it (a quality limit).
-    reduced: bool,
+    /// Not the file but a smaller version of it (a quality limit, in kbps).
+    reduced: Option<u32>,
 }
 
 /// Asks the resolver where a failed stream of `track` is now.
@@ -2338,7 +2363,9 @@ fn open_from(
         .codec_hint
         .clone()
         .or_else(|| extension_hint(track.codec.as_deref(), track.container.as_deref()));
-    let reduced = src.reduced || (origin == Origin::Stream && capped_stream(track, src.codec_hint.as_deref()));
+    let reduced = src
+        .reduced
+        .or_else(|| (origin == Origin::Stream && capped_stream(track, src.codec_hint.as_deref())).then_some(0));
     let http = HttpSource::open_following(
         env.rt.clone(),
         env.client.clone(),
@@ -2379,9 +2406,10 @@ fn capped_stream(track: &Track, given: Option<&str>) -> bool {
 fn source_info(o: &Opened, fallback: bool, audio: Option<TrackAudio>) -> SourceInfo {
     SourceInfo {
         from: o.from,
-        transcoded: fallback || o.origin == Origin::Transcode || o.reduced,
+        transcoded: fallback || o.origin == Origin::Transcode || o.reduced.is_some(),
         fallback: fallback || o.origin == Origin::Transcode,
         codec: o.codec.clone(),
+        kbps: o.reduced.filter(|k| *k > 0),
         rate: o.dec.rate,
         channels: o.dec.channels,
         audio,
@@ -2457,7 +2485,7 @@ fn open_track(
                     from: SourceFrom::Download,
                     codec: hint,
                     cache_from: None,
-                    reduced: false,
+                    reduced: None,
                 });
             }
             Err(e) => tracing::debug!("downloaded copy of {} unusable: {e}", track.id),
@@ -2477,7 +2505,7 @@ fn open_track(
                     from: SourceFrom::Cache,
                     codec: None,
                     cache_from: None,
-                    reduced: false,
+                    reduced: None,
                 });
             }
             Err(e) => tracing::debug!("cached copy of {} unusable: {e}", track.id),
@@ -2485,9 +2513,9 @@ fn open_track(
     }
     // The smaller version kept from an earlier play away from home: only
     // while the connection gives no better.
-    let low = env.cache.as_ref().filter(|c| c.contains(&low_key(track)));
-    if low.is_some()
-        && env.rt.block_on(env.resolver.reduced_now(track)) != Some(false)
+    let low = env.cache.as_ref().and_then(|c| c.low_copy(track));
+    if let Some((_, kbps)) = &low
+        && good_enough(*kbps, env.rt.block_on(env.resolver.reduced_now(track)))
         && let Some(o) = open_low(env, track)
     {
         return Ok(o);
@@ -2509,9 +2537,11 @@ fn open_track(
     }
 }
 
-/// The smaller version of a track in the disk cache.
+/// The best smaller version of a track in the disk cache.
 fn open_low(env: &Env, track: &Track) -> Option<Opened> {
-    let path = env.cache.as_ref()?.get(&low_key(track))?;
+    let cache = env.cache.as_ref()?;
+    let (key, kbps) = cache.low_copy(track)?;
+    let path = cache.get(&key)?;
     let hint = Some("mp3".to_string());
     match TrackDecoder::open(Box::new(std::fs::File::open(path).ok()?), hint.as_deref()) {
         Ok(dec) => Some(Opened {
@@ -2521,7 +2551,7 @@ fn open_low(env: &Env, track: &Track) -> Option<Opened> {
             from: SourceFrom::Cache,
             codec: hint,
             cache_from: None,
-            reduced: true,
+            reduced: Some(kbps),
         }),
         Err(e) => {
             tracing::debug!("smaller copy of {} unusable: {e}", track.id);
@@ -3082,7 +3112,7 @@ fn run_loader(env: Arc<Env>, key: u64, track: Track, start_ms: u64, ctl: Arc<Loa
                     && let Some(bytes) = st.completed_bytes()
                 {
                     cached = true;
-                    let name = if opened.reduced { low_key(&track) } else { cache_key(&track) };
+                    let name = opened.reduced.map_or_else(|| cache_key(&track), |kbps| low_key(&track, kbps));
                     if let Err(e) = cache.insert_bytes(&name, &bytes) {
                         tracing::debug!("could not cache {}: {e}", track.id);
                     }

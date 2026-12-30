@@ -566,9 +566,11 @@ fn source_of(req: crate::plex::client::StreamRequest, codec: Option<String>) -> 
 
 /// `url` at another of the server's addresses; None when it's there already
 /// (or either has a path of its own, so the two can't be told to match).
+/// `path` is the stream's path on a server at the root of its address.
 fn rebased(url: &str, base: &url::Url) -> Option<String> {
     let mut to = url::Url::parse(url).ok()?;
-    if to.origin() == base.origin() || !matches!(base.path(), "" | "/") {
+    let at_root = ["/library/", "/music/", "/video/", "/audio/"].iter().any(|p| to.path().starts_with(p));
+    if to.origin() == base.origin() || !at_root || !matches!(base.path(), "" | "/") {
         return None;
     }
     to.set_scheme(base.scheme()).ok()?;
@@ -594,7 +596,7 @@ impl TrackResolver for PlexStreams {
         if let Some(kbps) = stream_cap_kbps(client.connection(), track.bitrate, prefs.home(), prefs.away()) {
             let session = transcode_session(&client, &track.id, false).await;
             let req = client.transcode_request(&track.id, kbps, &session)?;
-            return Ok(StreamSource { reduced: true, ..source_of(req, Some("mp3".into())) });
+            return Ok(StreamSource { reduced: Some(kbps), ..source_of(req, Some("mp3".into())) });
         }
         let req = client.stream_request(&track.part_key)?;
         Ok(source_of(req, track.codec.clone()))
@@ -617,9 +619,9 @@ impl TrackResolver for PlexStreams {
         Some(client.stream_request(&track.part_key).map(|req| source_of(req, track.codec.clone())))
     }
 
-    async fn reduced_now(&self, track: &Track) -> Option<bool> {
+    async fn reduced_now(&self, track: &Track) -> Option<Option<u32>> {
         let client = self.0.client_for(&track.id).await.ok()?;
-        Some(stream_cap_kbps(client.connection(), track.bitrate, self.1.home(), self.1.away()).is_some())
+        Some(stream_cap_kbps(client.connection(), track.bitrate, self.1.home(), self.1.away()))
     }
 
     /// The same path at the address the server answers at now.

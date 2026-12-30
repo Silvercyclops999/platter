@@ -3,16 +3,14 @@ import { useEffect, useState } from "react";
 import { IconButton } from "../components/Button";
 import { Skeleton } from "../components/Skeleton";
 import type { OutputDevice } from "../lib/types";
-import { useApp } from "../stores/app";
 import { loadOutput, outputChoices, selectOutput, useOutput } from "../stores/output";
 import { usePlayer } from "../stores/player";
-import { useSettings } from "../stores/settings";
 import { useUi } from "../stores/ui";
 import { ListenOn, RemoteCurrent } from "./ListenOn";
 import { ResumeFrom } from "./ResumeFrom";
 import { SessionCard } from "./ListenStrip";
 import { HifiLine } from "./HifiMark";
-import { streamQuality } from "./streamQuality";
+import { useStreamLabel } from "./SignalPath";
 import "./output.css";
 
 /** How often the list refreshes while the picker is open (devices plugged in). */
@@ -36,10 +34,7 @@ export function splitDeviceName(name: string): { name: string; detail?: string }
  * computer's other outputs right under it.
  */
 function CurrentDevice({ device, open, onToggle }: { device: OutputDevice; open: boolean; onToggle: () => void }) {
-  const track = usePlayer((s) => s.state?.track);
-  const settings = useSettings((s) => s.settings);
-  const connection = useApp((s) => s.health?.connection ?? s.auth?.server?.connection ?? null);
-  const quality = track ? streamQuality(track, connection, settings) : null;
+  const quality = useStreamLabel();
   const short = splitDeviceName(device.name).name;
   return (
     <div className="output-current" aria-labelledby="output-current-label" role="group">

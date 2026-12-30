@@ -910,7 +910,7 @@ async fn a_smaller_copy_plays_only_while_nothing_better_can() {
     r.engine.load(tr.clone(), "1".into(), 0, true).unwrap();
     collect_until(&mut r.events, is_drained, Duration::from_secs(10)).await;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !cache.contains(&super::cache::low_key(&tr)) {
+    while !cache.contains(&super::cache::low_key(&tr, 128)) {
         assert!(Instant::now() < deadline, "never kept");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -937,7 +937,7 @@ async fn a_smaller_copy_plays_only_while_nothing_better_can() {
         assert!(Instant::now() < deadline, "never kept");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(!cache.contains(&super::cache::low_key(&tr)));
+    assert!(!cache.contains(&super::cache::low_key(&tr, 128)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1224,6 +1224,23 @@ async fn running_dry_fades_out_and_back_in_instead_of_clicking() {
     assert!(got.iter().any(|s| *s < 0.25), "never faded at a dry spell");
     let step = got.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
     assert!(step < 0.01, "a jump of {step}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_connection_gives_a_few_pauses_not_a_stutter() {
+    let mut r = rig_local(RATE, cfg(), None, None, true).await;
+    // 6 s that take about 10 to arrive.
+    let body = wav_tone(RATE, 2, RATE as usize * 6, 440.0, 0.5);
+    let (want, _, _) = decode_all(&body, "wav");
+    r.server.add("/t/a", Route { body, chunk_delay: Some(Duration::from_millis(150)), ..Default::default() });
+    r.engine.load(t("a"), "ia".into(), 0, true).unwrap();
+    let events = collect_until(&mut r.events, is_drained, Duration::from_secs(30)).await;
+    let stops = events.iter().filter(|e| matches!(e, EngineEvent::Buffering(true))).count();
+    assert!((1..=5).contains(&stops), "stopped {stops} times");
+    // Nothing of the song is lost over it.
+    let heard = r.cap.samples().iter().filter(|s| **s != 0.0).count();
+    let all = want.iter().filter(|s| **s != 0.0).count();
+    assert!(heard >= all - all / 100, "{heard} of {all}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

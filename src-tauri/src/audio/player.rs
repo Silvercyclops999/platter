@@ -16,12 +16,12 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 
-use super::cache::{DiskCache, PrecacheHost, Precacher, cache_key, low_key};
+use super::cache::{DiskCache, PrecacheHost, Precacher, all_keys, cache_key};
 use super::engine::{EndedEarly, Engine, EngineConfig, EngineDeps, EngineEvent, unreachable};
 use super::gate::TransferGate;
 use super::events::{
     AbLoop, ErrorPayload, EventSink, OutputLost, PlayerState, PlayerStatus, PositionPayload, Problem,
-    NO_SOUND_MESSAGE, OFFLINE_SKIP_MESSAGE, SKIPPED_MESSAGE, STOPPED_MESSAGE, TrackingEvent, UNREACHABLE_MESSAGE, WAITING_MESSAGE, perceptual_gain,
+    NO_SOUND_MESSAGE, OFFLINE_SKIP_MESSAGE, SKIPPED_MESSAGE, STOPPED_MESSAGE, TrackingEvent, UNREACHABLE_MESSAGE, WAITING_KIND, WAITING_MESSAGE, perceptual_gain,
 };
 use super::output::{AudioOutput, OutputState};
 use super::persist::{self, PersistedRef};
@@ -130,6 +130,7 @@ const WAIT_SLOW_AFTER: Duration = Duration::from_secs(60);
 const WAIT_SLOW: Duration = Duration::from_secs(10);
 /// Two stops to load within this long, or one of [`STALL_LONG`], mean the
 /// signal is weak.
+const SEEK_SETTLES: Duration = Duration::from_secs(2);
 const STALL_SPAN: Duration = Duration::from_secs(3 * 60);
 const STALL_LONG: Duration = Duration::from_secs(3);
 /// The notice that the server is waited for is shown at most this often,
@@ -527,6 +528,7 @@ impl PlayerHandle {
             output_stale: false,
             sound_seen: (0, 0, 0),
             stalled: None,
+            seeked_at: None,
             waiting: None,
             wait_said_at: None,
             carried_ms: 0,
@@ -585,7 +587,7 @@ impl PlayerHandle {
     /// audio cache.
     pub fn on_device(&self, track: &Track) -> bool {
         self.files.local.as_ref().is_some_and(|l| l.0.path(track).is_some())
-            || self.files.cache.as_ref().is_some_and(|c| c.contains(&cache_key(track)) || c.contains(&low_key(track)))
+            || self.files.cache.as_ref().is_some_and(|c| all_keys(track).any(|k| c.contains(&k)))
     }
 
     /// Puts each track's whole file in the audio cache, one after the
@@ -606,7 +608,7 @@ impl PlayerHandle {
             }
             return Err(AppError::Invalid("The audio cache is off, so the files can't be prepared.".into()));
         };
-        cache.hold(tracks.iter().map(cache_key));
+        cache.hold(tracks.iter().flat_map(all_keys));
         for (i, t) in tracks.iter().enumerate() {
             if f.local.as_ref().is_some_and(|l| l.0.path(t).is_some()) || cache.contains(&cache_key(t)) {
                 progress(i, 1.0);
@@ -1111,6 +1113,7 @@ struct Actor {
     sound_seen: (u64, u32, u32),
     /// When the playing song last stopped to load, and whether it still is.
     stalled: Option<(Instant, bool)>,
+    seeked_at: Option<Instant>,
     /// The server is out of reach and the song is tried again until it's
     /// back. The status stays active and the output open meanwhile, so a
     /// phone in a pocket isn't put to sleep before the signal returns.
@@ -1168,11 +1171,14 @@ struct Actor {
 }
 
 /// The entry a lost connection paused on.
+#[derive(Clone)]
 struct Unreachable {
     item_id: String,
     /// Its play had been reported as started, with this much listened.
     started: bool,
     listened_ms: u64,
+    /// It was playing, and nothing paused it since: another song may play.
+    wanted: bool,
 }
 
 /// See [`Actor::waiting`].
@@ -1862,7 +1868,7 @@ impl Actor {
                 .map(|i| i.track),
         );
         if let Some(c) = &self.cache {
-            c.set_pinned(want.iter().flat_map(|t| [cache_key(t), low_key(t)]));
+            c.set_pinned(want.iter().flat_map(all_keys));
         }
         if let Some(p) = &self.precacher {
             // Downloaded songs are on this computer already.
@@ -2549,6 +2555,9 @@ impl Actor {
 
     fn do_pause(&mut self) -> AppResult<()> {
         self.cancel_output_retry();
+        if let Some(u) = &mut self.unreachable_at {
+            u.wanted = false;
+        }
         if !self.is_active() {
             return Ok(());
         }
@@ -2704,6 +2713,10 @@ impl Actor {
     /// can die without an error (the system stopped it while the app slept),
     /// and the song would sit there silent. Opened again, a few times.
     fn check_sound(&mut self) {
+        // Closed on purpose (waiting for more songs).
+        if self.engine.output_is_idle() {
+            return;
+        }
         let n = self.engine.renders();
         let (seen, still, reopens) = self.sound_seen;
         if n != seen {
@@ -2820,6 +2833,7 @@ impl Actor {
     fn load_again(&mut self) -> AppResult<()> {
         let pos = self.restore_pos;
         let lost = self.unreachable_at.take();
+        let kept = lost.clone();
         let r = self.start_current(true, pos);
         if let (Ok(()), Some(u), Some(key)) = (&r, lost, self.cur_key)
             && u.started
@@ -2828,6 +2842,9 @@ impl Actor {
             self.continuing = true;
             self.carried_ms = u.listened_ms;
             self.engine.credit_listened(key, u.listened_ms);
+        } else if r.is_err() {
+            // No sound to be had: the next Play still carries this one on.
+            self.unreachable_at = kept;
         }
         r
     }
@@ -2850,6 +2867,7 @@ impl Actor {
             self.clear_loop();
         }
         let from = self.position_ms();
+        self.seeked_at = Some(Instant::now());
         if self.cur_key.is_some() && self.engine.seek(ms) {
             if let Some(t) = self.current_track() {
                 self.track_event(TrackingEvent::Seeked {
@@ -3175,6 +3193,7 @@ impl Actor {
             item_id: item.item_id.clone(),
             started,
             listened_ms,
+            wanted: was_active,
         });
         let now = Instant::now();
         let (since, tries) = again.as_ref().map_or((now, 0), |w| (w.since, w.tries));
@@ -3220,14 +3239,15 @@ impl Actor {
 
     /// After a lost connection: offline, on to the next song on this device
     /// if there is one; otherwise say what's happening.
-    fn on_unreachable(&mut self, item_id: &str, track_id: String, kind: &str, playable: Option<HashSet<String>>) {
+    fn on_unreachable(&mut self, item_id: &str, track_id: String, mut kind: &str, playable: Option<HashSet<String>>) {
         if self.unreachable_at.as_ref().is_none_or(|u| u.item_id != item_id)
             || self.cur_key.is_some()
             || (self.status != PlayerStatus::Paused && self.waiting.is_none())
         {
             return;
         }
-        let target = playable.and_then(|ok| {
+        let wanted = self.unreachable_at.as_ref().is_some_and(|u| u.wanted);
+        let target = playable.filter(|_| wanted).and_then(|ok| {
             self.queue
                 .upcoming_iter()
                 .find(|i| ok.contains(&i.track.id) && !self.skip_ids.contains(&i.item_id))
@@ -3247,6 +3267,7 @@ impl Actor {
                     return;
                 }
                 self.wait_said_at = Some(Instant::now());
+                kind = WAITING_KIND;
                 WAITING_MESSAGE
             }
             None => UNREACHABLE_MESSAGE,
@@ -3309,6 +3330,11 @@ impl Actor {
     /// The playing song stopped to load (or got going again).
     fn note_stall(&mut self, stopped: bool) {
         let now = Instant::now();
+        // A jump to a part that isn't here yet stops for a moment on any
+        // connection.
+        if stopped && (self.ab.is_some() || self.seeked_at.is_some_and(|at| now - at < SEEK_SETTLES)) {
+            return;
+        }
         match (stopped, self.stalled) {
             (true, Some((at, false))) if now - at < STALL_SPAN => {
                 (self.config.weak_signal.0)();

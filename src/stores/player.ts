@@ -128,7 +128,7 @@ export function connectPlayer(b: Backend = backend): () => void {
   let skipToast: number | undefined;
   b.listen("player://error", (e) => {
     // Said in the player itself for as long as it lasts (see playbackNote).
-    if (usePlayer.getState().local?.waiting) return;
+    if (e.kind === "waiting") return;
     if (e.message.startsWith("Stopped")) {
       useToasts.getState().push({ kind: "error", message: e.message }, 6000, skipToast);
       skipToast = undefined;

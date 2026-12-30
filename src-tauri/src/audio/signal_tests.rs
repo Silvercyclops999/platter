@@ -47,6 +47,7 @@ fn source(rate: u32) -> SourceInfo {
         transcoded: false,
         fallback: false,
         codec: Some("flac".into()),
+        kbps: None,
         rate,
         channels: 2,
         audio: None,
