@@ -3777,7 +3777,8 @@ sounds like the seed: the server's answer when it has one (Plex sonic
 analysis, Jellyfin instant mix, OpenSubsonic similar songs), else the song
 analysis the sound map is made from. A slow server never holds a radio up for
 more than about two seconds. Songs heard in the last three days or skipped in
-the last two weeks come up less. While only music on this device can play,
+the last two weeks come up less in what's added as you listen (a radio's own
+page is the same each time for one `salt`). While only music on this device can play,
 radio is made of that music.
 
 Skips under 30 s count against a song and plays for it. No artist plays more

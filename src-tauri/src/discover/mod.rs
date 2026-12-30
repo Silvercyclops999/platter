@@ -537,6 +537,16 @@ struct StoredNew {
     artists: Vec<NewArtist>,
 }
 
+/// How far a look for songs got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Whole,
+    /// The time ran out before every artist was asked.
+    Part,
+    /// ListenBrainz stopped answering.
+    GaveUp,
+}
+
 /// The day's "Songs to try" and what came up before.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -1231,6 +1241,10 @@ impl Discover {
         Ok(out)
     }
 
+    async fn stored_new(&self) -> Option<StoredNew> {
+        self.inner.db.read_async(|c| kv_get(c, NEW_KEY)).await.ok().flatten().and_then(|s| serde_json::from_str(&s).ok())
+    }
+
     /// "New to you": worked out at most every [`NEW_TTL`], filtered again
     /// on every read (the library and the dismissed list change).
     pub async fn new_to_you(&self) -> AppResult<NewToYou> {
@@ -1239,14 +1253,18 @@ impl Discover {
             return Ok(NewToYou::default());
         }
         let now = (self.inner.clock)();
-        let stored: Option<StoredNew> =
-            self.inner.db.read_async(|c| kv_get(c, NEW_KEY)).await.ok().flatten().and_then(|s| serde_json::from_str(&s).ok());
+        let stored = self.stored_new().await;
         let list = match stored {
             Some(s) if now - s.at < NEW_TTL => s.artists,
             old if !self.online() => old.map(|s| s.artists).unwrap_or_default(),
             old => {
                 let _one = self.new_lock.lock().await;
-                match self.work_out_new().await {
+                // Someone else may have worked it out while this one waited.
+                let made = match self.stored_new().await {
+                    Some(s) if now - s.at < NEW_TTL => Ok(s.artists),
+                    _ => self.work_out_new().await,
+                };
+                match made {
                     Ok(list) if !list.is_empty() => {
                         let json = serde_json::to_string(&StoredNew { at: now, artists: list.clone() }).unwrap_or_default();
                         let _ = self.inner.db.write_async(move |c| kv_set(c, NEW_KEY, &json)).await;
@@ -1293,13 +1311,15 @@ impl Discover {
         if (stored.day == day && !stored.songs.is_empty()) || !self.online() {
             return Ok(SongsToTry { shown: true, songs: self.still_new(stored.songs, &prefs).await?, more: false });
         }
-        let (songs, more) = self.look_for_songs(day, &stored.seen, &prefs).await?;
-        if more {
-            return Ok(SongsToTry { shown: true, songs, more });
+        let (songs, look) = self.look_for_songs(day, &stored.seen, &prefs).await?;
+        if look == Look::Part {
+            return Ok(SongsToTry { shown: true, songs, more: true });
         }
-        if songs.is_empty() {
-            // Nobody answered, or nothing's new: the last list stands.
-            return Ok(SongsToTry { shown: true, songs: self.still_new(stored.songs, &prefs).await?, more: false });
+        if songs.is_empty() || look == Look::GaveUp {
+            // Nobody answered, or nothing's new: the last list stands, and
+            // the next visit looks again.
+            let last = self.still_new(stored.songs, &prefs).await?;
+            return Ok(SongsToTry { shown: true, songs: if last.is_empty() { songs } else { last }, more: false });
         }
         let mut seen: Vec<String> = songs.iter().map(try_key).collect();
         seen.extend(stored.seen);
@@ -1327,17 +1347,17 @@ impl Discover {
             .await
     }
 
-    /// The day's songs, and whether the time ran out before every artist was
-    /// asked. The same day asks the same artists in the same order, and
-    /// answers are kept, so the next call picks up where this one stopped.
-    async fn look_for_songs(&self, day: i64, seen: &[String], prefs: &Prefs) -> AppResult<(Vec<TrySong>, bool)> {
+    /// The day's songs, and how far the look got. The same day asks the same
+    /// artists in the same order, and answers are kept, so the next call
+    /// picks up where this one stopped.
+    async fn look_for_songs(&self, day: i64, seen: &[String], prefs: &Prefs) -> AppResult<(Vec<TrySong>, Look)> {
         struct From {
             mbid: String,
             name: String,
             because: Option<String>,
         }
-        let until = tokio::time::Instant::now() + TRY_LOOK;
         let new = self.new_to_you().await?.artists;
+        let until = tokio::time::Instant::now() + TRY_LOOK;
         let mut new = day_order(new, day, |a| &a.mbid)
             .into_iter()
             .map(|a| From { mbid: a.mbid, name: a.name, because: a.because.into_iter().next() })
@@ -1346,13 +1366,14 @@ impl Discover {
         let seen: HashSet<&String> = seen.iter().collect();
         let mut first: Vec<TrySong> = Vec::new();
         let mut second: Vec<TrySong> = Vec::new();
-        let mut failed = 0;
+        let mut listed: HashSet<String> = HashSet::new();
+        let (mut failed, mut unanswered, mut answered) = (0, 0, 0);
         for i in 0..TRY_ARTISTS {
             if failed >= 3 {
-                break;
+                return Ok((first, Look::GaveUp));
             }
             if tokio::time::Instant::now() >= until {
-                return Ok((first, true));
+                return Ok((first, Look::Part));
             }
             let from = if (i % 3 == 2 && own.peek().is_some()) || new.peek().is_none() {
                 let Some(a) = own.next() else { break };
@@ -1367,11 +1388,13 @@ impl Discover {
             let known = match self.inner.info.known_songs(&from.mbid).await {
                 Ok(k) => {
                     failed = 0;
+                    answered += 1;
                     k
                 }
                 Err(e) => {
                     tracing::debug!("songs to try: {}", e.kind());
                     failed += 1;
+                    unanswered += 1;
                     continue;
                 }
             };
@@ -1395,6 +1418,9 @@ impl Discover {
             // Ones that haven't been offered lately, else the best known again.
             let mut songs = self.still_new(songs, prefs).await?;
             songs.sort_by_key(|s| seen.contains(&try_key(s)));
+            // A song two of the artists made together comes up once.
+            songs.retain(|s| s.song.recording_id.is_empty() || !listed.contains(&s.song.recording_id));
+            listed.extend(songs.iter().take(2).map(|s| s.song.recording_id.clone()));
             let mut songs = songs.into_iter();
             first.extend(songs.next());
             if from.because.is_some() {
@@ -1403,7 +1429,8 @@ impl Discover {
         }
         first.extend(second);
         first.truncate(TRY_MAX);
-        Ok((first, false))
+        // A miss or two is still a day's list.
+        Ok((first, if answered >= unanswered { Look::Whole } else { Look::GaveUp }))
     }
 
     /// Scores artists like the ones played most: closeness on ListenBrainz

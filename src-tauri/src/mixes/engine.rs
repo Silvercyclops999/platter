@@ -294,6 +294,8 @@ pub struct Taste {
     tired: HashMap<u32, f32>,
     /// Songs that can't play right now ([`Taste::only`]).
     out: HashSet<u32>,
+    /// The copy that plays instead of a song's usual one ([`Taste::only`]).
+    stand_in: HashMap<u32, u32>,
 }
 
 /// Taken off a song's radio score by a play this recent: hours, points.
@@ -336,7 +338,7 @@ impl Taste {
             .iter()
             .map(|a| a.similar.iter().filter_map(|n| by_title.get(&n.trim().to_lowercase()).copied()).collect())
             .collect();
-        Taste { artist_score, artist_tags, profile, similar, tired: HashMap::new(), out: HashSet::new() }
+        Taste { artist_score, artist_tags, profile, similar, tired: HashMap::new(), out: HashSet::new(), stand_in: HashMap::new() }
     }
 
     /// Taste as of now: songs heard in the last few days and songs just
@@ -376,7 +378,16 @@ impl Taste {
     /// server is out of reach); None for the whole library.
     pub fn only(mut self, lib: &Lib, ids: Option<&HashSet<String>>) -> Taste {
         if let Some(ids) = ids {
-            self.out = (0..lib.tracks.len() as u32).filter(|t| !ids.contains(&lib.tracks[*t as usize].id)).collect();
+            let here = |t: &u32| ids.contains(&lib.tracks[*t as usize].id);
+            let all = 0..lib.tracks.len() as u32;
+            // The downloaded album cut plays for the single you usually do.
+            for t in all.clone().filter(here).filter(|t| lib.tracks[*t as usize].spare) {
+                let face = lib.face(t);
+                if !here(&face) {
+                    self.stand_in.entry(face).or_insert(t);
+                }
+            }
+            self.out = all.filter(|t| !here(t) && !self.stand_in.contains_key(t)).collect();
         }
         self
     }
@@ -384,6 +395,11 @@ impl Taste {
     /// Whether a song can play now ([`Taste::only`]).
     pub fn can_play(&self, t: u32) -> bool {
         !self.out.contains(&t)
+    }
+
+    /// The copy of this song to play now ([`Taste::only`]).
+    pub fn playing(&self, t: u32) -> u32 {
+        self.stand_in.get(&t).copied().unwrap_or(t)
     }
 
     /// See [`Taste::at`].

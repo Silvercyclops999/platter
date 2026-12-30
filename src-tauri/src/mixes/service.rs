@@ -499,7 +499,7 @@ impl MixService {
             let taste = engine::Taste::at(&lib, now).only(&lib, only.as_ref());
             Ok(radio::batch(&lib, &taste, &seed, &near, &avoid, n, now as u64, first, radio::LEAN_PLAIN)
                 .into_iter()
-                .map(|t| lib.tracks[t as usize].id.clone())
+                .map(|t| lib.tracks[taste.playing(t) as usize].id.clone())
                 .collect())
         })
         .await
@@ -519,7 +519,7 @@ impl MixService {
         let salt = now_ms() as u64;
         Ok(radio::suggestions(&lib, &taste, seed_ids, avoid, avoid_artists, n, salt)
             .into_iter()
-            .map(|t| lib.tracks[t as usize].id.clone())
+            .map(|t| lib.tracks[taste.playing(t) as usize].id.clone())
             .collect())
     }
 }

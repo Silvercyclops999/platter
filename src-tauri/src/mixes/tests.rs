@@ -1066,6 +1066,22 @@ fn a_daily_mix_changes_from_day_to_day_and_holds_still_within_one() {
     assert!(same * 10 < today.len() * 9, "{same} of {} favourites are the same", today.len());
 }
 
+#[test]
+fn a_copy_on_this_device_stands_in_for_the_one_you_usually_play() {
+    let mut raw = raw_with_copies();
+    raw.tracks.iter_mut().find(|t| t.id == "r2-single").unwrap().view_count = 9;
+    let lib = lib_of(raw, &opts());
+    let play = |here: &[&str]| {
+        let here: HashSet<String> = here.iter().map(|s| s.to_string()).collect();
+        let taste = Taste::new(&lib).only(&lib, Some(&here));
+        let got = radio::batch(&lib, &taste, &Seed::Artist("r2".into()), &[], &HashSet::new(), 9, 1, true, radio::LEAN_PLAIN);
+        got.into_iter().map(|t| lib.tracks[taste.playing(t) as usize].id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(play(&["r2-al0-t0"]), ["r2-al0-t0"], "the album cut, with the single out of reach");
+    assert_eq!(play(&["r2-al0-t0", "r2-single"]), ["r2-single"]);
+    assert!(play(&[]).is_empty());
+}
+
 /// A server that says what sounds alike, or doesn't.
 struct Ears {
     near: Vec<String>,

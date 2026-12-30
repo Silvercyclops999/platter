@@ -312,6 +312,9 @@ export async function playCatalogueSong(s: CatSong) {
   if (out.needs.kind === "firstTime" && s.releaseGroupId) {
     toast.info("Your first request is confirmed by typing the album's name, once. Get it here, then a tap is all it takes");
     nav.go({ name: "catalogueAlbum", id: s.releaseGroupId });
+  } else if (out.needs.kind === "firstTime" && s.artistMbid) {
+    toast.info("Your first request is confirmed by typing the album's name, once. Get one here, then a tap is all it takes");
+    openCatalogueSong(s);
   } else {
     toast.info(out.needs.reason);
   }
@@ -321,7 +324,7 @@ export function songRow(s: CatSong, tap: boolean): Row {
   const page = () => openCatalogueSong(s);
   const open = tap ? () => void playCatalogueSong(s) : page;
   return {
-    key: `so-${s.recordingId}`,
+    key: `so-${s.recordingId}-${s.title}`,
     title: s.title,
     // A tap plays it, so the row says Get where a library song has its length.
     byline: [s.artist, s.album, !tap && s.durationMs ? formatDuration(s.durationMs) : null].filter(Boolean).join(" · "),

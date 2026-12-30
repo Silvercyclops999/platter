@@ -53,6 +53,9 @@ pub const POPULAR_TTL_S: i64 = 7 * 24 * 3600;
 
 /// How long an artist's best known songs are kept for "Songs to try".
 const KNOWN_SONGS_TTL_S: i64 = 30 * 24 * 3600;
+/// "None" may only mean ListenBrainz wants a token: asked again sooner.
+const KNOWN_NONE_TTL_S: i64 = 24 * 3600;
+const KNOWN_SONGS_ROW: &str = "knownSongs";
 
 /// On/off per source (from Settings). Cheap to clone.
 #[derive(Clone)]
@@ -453,7 +456,7 @@ impl ArtistInfoService {
                 .inner
                 .db
                 .write_async(|c| {
-                    c.execute("DELETE FROM artist_info WHERE source = ?1 AND data IS NULL", [popular::GLOBAL_ROW])?;
+                    c.execute("DELETE FROM artist_info WHERE source IN (?1, ?2) AND data IS NULL", [popular::GLOBAL_ROW, KNOWN_SONGS_ROW])?;
                     Ok(())
                 })
                 .await;
@@ -842,13 +845,13 @@ impl ArtistInfoService {
     /// MusicBrainz id), else TheAudioDB (the user's key, else its free
     /// tier). Cached like the other answers; None when neither has one.
     /// The best known songs of an artist the library may not have, kept for
-    /// [`KNOWN_SONGS_TTL_S`] (so is "none"). An error when nobody could be
+    /// [`KNOWN_SONGS_TTL_S`] ("none" for a day). An error when nobody could be
     /// asked: nothing is kept, and the next look asks again.
     pub async fn known_songs(&self, mbid: &str) -> AppResult<Vec<KnownSong>> {
         if !is_mbid(mbid) {
             return Ok(Vec::new());
         }
-        const ROW: &str = "knownSongs";
+        const ROW: &str = KNOWN_SONGS_ROW;
         let key = format!("mb:{}", mbid.to_ascii_lowercase());
         let now = now_s();
         let k = key.clone();
@@ -863,7 +866,7 @@ impl ArtistInfoService {
         match lb.songs(mbid).await {
             Ok(found) => {
                 let kept = found.clone();
-                self.inner.db.write_async(move |c| cache::put(c, &key, ROW, kept.as_ref(), now, KNOWN_SONGS_TTL_S)).await?;
+                self.inner.db.write_async(move |c| cache::put(c, &key, ROW, kept.as_ref(), now, if kept.is_some() { KNOWN_SONGS_TTL_S } else { KNOWN_NONE_TTL_S })).await?;
                 Ok(found.unwrap_or_default())
             }
             Err(e) => {

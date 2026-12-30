@@ -212,12 +212,13 @@ const CREDIT_WORDS: &[&str] = &["feat", "ft", "featuring"];
 
 /// A title apart from the guests it credits: "Runaway (feat. Pusha T)" is
 /// "Runaway" and "Pusha T". The guests are names, not words of the title.
-/// "(with X)" is a credit too; a bare "with" is part of the title.
+/// "(with X)" is a credit too. Outside brackets only "feat.", "ft." and
+/// "featuring" open one, so "Six Ft Under" stays whole.
 pub fn split_credit(title: &str) -> (String, Option<String>) {
     let opens = |s: &str, bracketed: bool| {
         let word: String = s.chars().take_while(|c| c.is_alphanumeric()).collect::<String>().to_ascii_lowercase();
         let rest = &s[word.len()..];
-        let ends = rest.starts_with(['.', ' ', ':']);
+        let ends = rest.starts_with('.') || ((bracketed || word == "featuring") && rest.starts_with([' ', ':']));
         (ends && (CREDIT_WORDS.contains(&word.as_str()) || (bracketed && word == "with")))
             .then(|| rest.trim_start_matches(['.', ':', ' ']).to_string())
     };
@@ -365,7 +366,7 @@ mod tests {
         is("Low Tide feat. Mara Venn - Live", "Low Tide - Live", "Mara Venn");
         is("Low Tide (with Mara Venn)", "Low Tide", "Mara Venn");
         is("Low Tide featuring Mara Venn", "Low Tide", "Mara Venn");
-        for whole in ["Dancing With Myself", "Ft. Worth Blues", "Feature Film", "Left Feather", "(feat. Nobody)", "Low Tide (feat.)", "É ft"] {
+        for whole in ["Dancing With Myself", "Ft. Worth Blues", "Feature Film", "Left Feather", "Six Ft Under", "A Great Feat of Strength", "(feat. Nobody)", "Low Tide (feat.)", "É ft"] {
             assert_eq!(split_credit(whole), (whole.to_string(), None), "{whole}");
         }
     }
