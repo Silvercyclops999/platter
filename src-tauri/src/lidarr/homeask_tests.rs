@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::api::{DirectRoute, LOOK_EVERY_RELAY, LidarrGet, LidarrRoute, Route};
 use super::homeask::HomeAsk;
-use super::mbpick::tests::{ARTIST, RG_SECOND};
+use super::mbpick::tests::{ARTIST, RG_EP, RG_SECOND};
 use super::modes::{ArtistPrefs, ModeSetting};
 use super::request::{CATALOG_NOTE, RequestRecord, Speed};
 use super::request_tests::{Rig, for_real, input, rig};
@@ -252,4 +252,69 @@ async fn asks_the_home_side_doesnt_know_are_refused() {
     let r = a.far.bridge.answer_home(&bad).await.unwrap();
     assert!(String::from_utf8_lossy(&r.body).contains("wasn't readable"));
     assert!(a.r.web.log.lock().is_empty());
+}
+
+/// A Get away from home whose new artist Lidarr is still reading, with
+/// Lidarr marking another of their albums for download meanwhile. Tries it
+/// again once Lidarr is done and gives the request back.
+async fn a_new_artist_takes_a_while(lose_the_answer: bool) -> (Away, RequestRecord) {
+    let a = away(true, true).await;
+    a.r.web.st.lock().refresh_polls = 10_000;
+    *a.far.lost.lock() = usize::from(lose_the_answer);
+    let rec = a.r.lidarr.request(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    assert_eq!((rec.state, rec.added_artist), (RequestState::Queued, !lose_the_answer), "{:?}", rec.message);
+    {
+        let mut st = a.r.web.st.lock();
+        st.refresh_polls = 0;
+        st.albums.iter_mut().for_each(|x| x["duration"] = json!(3_153_000));
+        st.albums.iter_mut().find(|x| x["foreignAlbumId"] == RG_EP).unwrap()["monitored"] = json!(true);
+    }
+    a.r.lidarr.retry_queued().await.unwrap();
+    let rec = a.r.lidarr.requests().remove(0);
+    (a, rec)
+}
+
+#[tokio::test]
+async fn a_second_try_through_home_still_keeps_the_rest_of_a_new_artist_off() {
+    for lose_the_answer in [false, true] {
+        let (a, rec) = a_new_artist_takes_a_while(lose_the_answer).await;
+        assert_eq!(rec.state, RequestState::Searching, "{:?}", rec.message);
+        assert!(rec.added_artist);
+        assert!(rec.notes.iter().any(|n| n.contains("Small Hours")), "{:?}", rec.notes);
+        assert!(rec.notes.iter().any(|n| n.starts_with("Added Northlight")) || lose_the_answer, "{:?}", rec.notes);
+        let st = a.r.web.st.lock();
+        let on: Vec<_> = st.albums.iter().filter(|x| x["monitored"] == true).map(|x| x["foreignAlbumId"].as_str().unwrap()).collect();
+        assert_eq!(on, [RG_SECOND], "only the album asked for is marked (answer lost: {lose_the_answer})");
+    }
+}
+
+#[tokio::test]
+async fn an_album_that_isnt_out_yet_costs_a_few_messages_a_day() {
+    let a = away(true, true).await;
+    a.r.web.st.lock().comes_out = Some("2027-03-15T00:00:00Z".into());
+    let rec = a.tap().await.unwrap();
+    assert!(rec.comes_out.is_some(), "{:?}", rec.message);
+    a.sent();
+    // A day of the follow's rounds, one a minute.
+    for _ in 0..24 * 60 {
+        *a.r.now.lock() += 60;
+        a.r.lidarr.follow_due().await.unwrap();
+    }
+    let n = a.sent().len();
+    assert!((3..=5).contains(&n), "{n} looks in a day");
+}
+
+#[tokio::test]
+async fn an_older_home_side_isnt_asked_to_clear_a_download_waiting_for_a_hand_import() {
+    let a = away(false, true).await;
+    let rec = a.tap().await.unwrap();
+    let id = rec.lidarr_album_id.unwrap();
+    a.r.web.st.lock().queue = vec![json!({"id": 77, "albumId": id, "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": "importBlocked",
+        "downloadId": "D1", "added": "2027-01-15T08:00:05Z", "statusMessages": [{"title": "x", "messages": ["Has missing tracks"]}]})];
+    a.r.lidarr.refresh_statuses().await.unwrap();
+    *a.r.now.lock() += super::recover::STUCK_AFTER_S;
+    let list = a.r.lidarr.refresh_statuses().await.unwrap();
+    assert!(!a.r.web.writes().iter().any(|(m, _, _)| *m == Method::Delete));
+    assert_eq!(list[0].state, RequestState::Importing, "waited on, not failed");
+    assert!(list[0].message.as_deref().unwrap().contains("Has missing tracks"), "{:?}", list[0].message);
 }

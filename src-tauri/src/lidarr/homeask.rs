@@ -34,6 +34,8 @@ pub const SEND_WAIT: Duration = Duration::from_secs(150);
 const MODES_WAIT: Duration = Duration::from_secs(15);
 /// Most history sent back for one album (the newest).
 const KEEP_HISTORY: usize = 12;
+/// Most notes a request brings along.
+const KEEP_NOTES: usize = 20;
 /// Requests remembered at the home side.
 const REMEMBERED: usize = 20;
 
@@ -92,6 +94,15 @@ pub struct SendAsk {
     /// unreleased files), which the home side may not know.
     #[serde(default)]
     pub protected: bool,
+    /// What an earlier try of this request did: Platter added the artist
+    /// for it (so nothing else of theirs may stay marked for download), and
+    /// Lidarr had the album before it.
+    #[serde(default)]
+    pub added_artist: bool,
+    #[serde(default)]
+    pub had: bool,
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 /// How a whole request went: the request, or why it wasn't sent.
@@ -160,7 +171,7 @@ impl LidarrClient {
         history.truncate(KEEP_HISTORY);
         for h in &mut history {
             // Only why it failed: the rest has download links with keys in them.
-            h.data = h.message().map(|m| serde_json::json!({ "message": m }));
+            h.data = h.message().map(|m| serde_json::json!({ "message": super::recover::plain(&m) }));
         }
         let files = if album.statistics.as_ref().is_some_and(|s| s.track_file_count > 0) {
             self.track_files(album.id).await.unwrap_or_default().into_iter().map(|f| f.path).collect()
@@ -239,7 +250,8 @@ impl Lidarr {
     /// Whether this device's library makes the artist (or the album)
     /// protected. None when it couldn't be worked out in time.
     async fn protected_here(&self, want: &Want, rgid: &str) -> Option<bool> {
-        if let Some((_, m)) = self.modes_cache.lock().as_ref() {
+        let now = (self.inner.clock)();
+        if let Some((_, m)) = self.modes_cache.lock().as_ref().filter(|(at, _)| now - at < super::modes::MODES_TTL_S) {
             return Some(is_protected(m, want, rgid, None));
         }
         let work = async {
@@ -283,6 +295,9 @@ impl Lidarr {
             fastest: self.prefers_fastest(),
             again,
             protected,
+            added_artist: rec.added_artist,
+            had: rec.had,
+            notes: rec.notes.clone(),
         };
         let started = tokio::time::Instant::now();
         let went = match route.ask(&HomeAsk::Send(Box::new(ask))).await? {
@@ -364,7 +379,11 @@ impl Lidarr {
             typed: None,
         };
         let mut rec = me.new_record(&input, rgid, false);
+        rec.id = a.id.clone();
         rec.lidarr_album_id = a.album_id;
+        rec.added_artist = a.added_artist;
+        rec.had = a.had;
+        rec.notes = a.notes.iter().take(KEEP_NOTES).cloned().collect();
         rec.quick = a.quick;
         let out = me.send_to(rec, &Dest::Library, if a.quick { Speed::Quick } else { Speed::Usual }).await?;
         if out.state == RequestState::Queued {

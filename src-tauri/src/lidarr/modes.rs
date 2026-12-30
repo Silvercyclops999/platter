@@ -453,7 +453,7 @@ pub fn library_artists(c: &Connection) -> AppResult<Vec<LibraryArtist>> {
 // ---------------------------------------------------------------- the service
 
 /// How long worked-out modes are reused.
-const MODES_TTL_S: i64 = 10 * 60;
+pub(super) const MODES_TTL_S: i64 = 10 * 60;
 
 impl super::Lidarr {
     pub(crate) fn shared(&self) -> &super::shared::Shared {

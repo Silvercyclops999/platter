@@ -88,6 +88,7 @@ impl Lidarr {
                 // it: Lidarr runs its own, which nobody has to wait on.
                 tracing::info!(album = album_id, error = %e, "lidarr quick get: no list of copies; Lidarr searches itself");
                 c.writer.search(vec![album_id]).await?;
+                rec.asked_at = Some(now);
                 rec.searched_at = Some(now);
                 rec.searches = 1;
                 rec.next_search_at = next_search(now, 1);
@@ -143,6 +144,7 @@ impl Lidarr {
         };
         tracing::info!(album = album_id, release = %what, of = releases.len(), ms = started.elapsed().as_millis() as u64, "lidarr quick get: grabbed");
         rec.notes.push(format!("Grabbed {what}."));
+        rec.asked_at = Some(now);
         rec.state = RequestState::Downloading;
         rec.progress = Some(0);
         rec.message = None;
