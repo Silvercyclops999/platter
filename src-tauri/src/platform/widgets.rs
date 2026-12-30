@@ -140,11 +140,13 @@ impl Feed {
         if !changed && !playing && matches!(playback, Playback::Paused(_)) {
             changed = self.paused_at.is_some_and(|p| p.abs_diff(position) > SEEK_SLACK_MS);
         }
-        self.start_ms = playing.then_some(start);
-        self.paused_at = (!playing).then_some(position);
         if !changed {
             return None;
         }
+        // Compared with what the widgets were last told, so a slow drift
+        // (a long stall) still counts once it adds up.
+        self.start_ms = playing.then_some(start);
+        self.paused_at = (!playing).then_some(position);
         let cover = if shown.hidden { None } else { self.cover_for(shown.now.cover.as_deref()) };
         let n = &shown.now;
         let snap = if shown.hidden {
@@ -185,8 +187,11 @@ impl Feed {
     /// The shared-folder copy of a cover, made once per cover.
     fn cover_for(&mut self, src: Option<&Path>) -> Option<String> {
         let src = src?;
+        // The file may have been cleared since (a song shown without its
+        // cover yet, or the song hidden), so only a file still there counts.
         if let Some((have, name)) = &self.cover
             && have == src
+            && name.as_ref().is_none_or(|n| self.dir.join(n).exists())
         {
             return name.clone();
         }
@@ -470,6 +475,45 @@ mod tests {
         assert!(tmp.path().join(&second).exists());
         let covers = std::fs::read_dir(tmp.path()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(COVER_PREFIX)).count();
         assert_eq!(covers, 1);
+    }
+
+    #[test]
+    fn the_same_cover_comes_back_after_a_song_shown_without_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let art = tempfile::tempdir().unwrap();
+        let pic = art.path().join("album.png");
+        image::RgbImage::from_pixel(100, 100, image::Rgb([30, 30, 200])).save(&pic).unwrap();
+        let (mut f, _) = feed(tmp.path());
+        let t0 = Instant::now();
+        let mut a = song("One");
+        a.cover = Some(pic.clone());
+        f.update(Some(&a), Playback::Playing(0), true, secs(0), t0);
+        // The next song on the album: first without its cover, then with the same one.
+        let mut b = song("Two");
+        f.update(Some(&b), Playback::Playing(0), true, secs(5), t0 + Duration::from_secs(5));
+        b.cover = Some(pic.clone());
+        f.update(Some(&b), Playback::Playing(500), true, secs(6), t0 + Duration::from_secs(7));
+        let name = read(tmp.path())["cover"].as_str().unwrap().to_owned();
+        assert!(tmp.path().join(&name).exists(), "the named cover is there");
+        // Hidden and shown again.
+        f.update(Some(&b), Playback::Playing(3_000), false, secs(9), t0 + Duration::from_secs(9));
+        f.update(Some(&b), Playback::Playing(5_000), true, secs(11), t0 + Duration::from_secs(11));
+        let name = read(tmp.path())["cover"].as_str().unwrap().to_owned();
+        assert!(tmp.path().join(&name).exists());
+    }
+
+    #[test]
+    fn a_long_stall_counts_once_it_adds_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut f, reloads) = feed(tmp.path());
+        let t0 = Instant::now();
+        let a = song("One");
+        f.update(Some(&a), Playback::Playing(0), true, secs(0), t0);
+        // Each update a second late, never more than 3 s at once.
+        for s in 1..=5u64 {
+            f.update(Some(&a), Playback::Playing(s * 1000), true, secs(s * 2), t0 + Duration::from_secs(s * 2));
+        }
+        assert_eq!(reloads.load(Ordering::Relaxed), 2, "redrawn once the drift passed 3 s");
     }
 
     #[test]

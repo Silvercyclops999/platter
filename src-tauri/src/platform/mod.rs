@@ -273,7 +273,7 @@ impl Platform {
         let set_keys = move |on: bool| keys::apply(&keys_app, on, keys_cmd.clone());
         let _ = std::thread::Builder::new()
             .name("platter-media".into())
-            .spawn(move || run_worker(controller, rx, worker_tx, art, cover_dir, rt, set_keys, db, None));
+            .spawn(move || run_worker(controller, rx, worker_tx, art, cover_dir, rt, set_keys, db, None, false));
 
         // Seed the worker with the restored queue (the player doesn't emit
         // until something changes).
@@ -394,9 +394,13 @@ impl Platform {
         let rt = tauri::async_runtime::handle();
         let _ = std::thread::Builder::new()
             .name("platter-media".into())
-            .spawn(move || {
-                let feed = widgets::Feed::on_this_device();
-                run_worker(controller, rx, worker_tx, art, cover_dir, rt, |_| {}, db, feed)
+            .spawn({
+                // Known before the first song, so a hidden song is never written.
+                let widget_song = switches.get().widget_song;
+                move || {
+                    let feed = widgets::Feed::on_this_device();
+                    run_worker(controller, rx, worker_tx, art, cover_dir, rt, |_| {}, db, feed, widget_song)
+                }
             });
         {
             let tx = tx.clone();
@@ -436,15 +440,22 @@ fn run_worker(
     set_keys: impl Fn(bool),
     db: DbHandle,
     mut widgets: Option<widgets::Feed>,
+    mut widget_song: bool,
 ) {
-    let mut widget_song = true;
     loop {
-        // A short wait, so widget changes held back by fast skipping still
-        // get written when the player goes quiet.
-        let msg = match rx.recv_timeout(std::time::Duration::from_secs(1)) {
-            Ok(m) => Some(m),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        // With widgets, a short wait, so changes held back by fast skipping
+        // still get written when the player goes quiet.
+        let msg = if widgets.is_some() {
+            match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                Ok(m) => Some(m),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => break,
+            }
         };
         let at = Instant::now();
         let Some(msg) = msg else {
