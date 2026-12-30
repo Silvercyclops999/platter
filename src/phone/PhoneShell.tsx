@@ -37,7 +37,7 @@ import { notchFromUrl } from "./form";
 import { followDock } from "./dockInset";
 import { heldStatusBar, onLightHoldChange } from "./statusBar";
 
-import { installTapGuard } from "./gestures";
+import { installLongPress, installTapGuard } from "./gestures";
 import { TABS, phone, tabOf, usePhoneUi, type PhoneTab } from "./phoneUi";
 import { PageStack } from "./PageStack";
 import { PhoneRoutePage } from "./routes";
@@ -105,6 +105,7 @@ export function PhoneShell() {
   const hasTrack = usePlayer((s) => !!s.state?.track);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => (root.current ? installTapGuard(root.current) : undefined), []);
+  useEffect(() => (root.current ? installLongPress(root.current) : undefined), []);
   // Pages pad their foot by what the dock really covers (mini player or not).
   const dock = useRef<HTMLDivElement>(null);
   useEffect(() => (root.current && dock.current ? followDock(root.current, dock.current) : undefined), [hasTrack]);

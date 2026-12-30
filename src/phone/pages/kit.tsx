@@ -4,6 +4,7 @@
  * links, the play row, and a frame that makes a computer page's own
  * buttons phone-sized where a page is simple enough to borrow.
  */
+import { holdRef } from "../gestures";
 import { ChevronRight, Pause, Play, Shuffle } from "lucide-react";
 import { Suspense, useRef, type ReactNode } from "react";
 import { Art } from "../../components/Art";
@@ -121,8 +122,11 @@ export function Tile({
   onOpen,
   extra,
   label,
+  onHold,
 }: {
   title: string;
+  /** A long press: the record's or playlist's sheet. */
+  onHold?: () => void;
   sub?: ReactNode;
   thumb?: string | null;
   /** Art of its own (a mix's), in place of `thumb`. */
@@ -155,7 +159,7 @@ export function Tile({
   return (
     <li className="ph-x__tile" aria-label={label}>
       {onOpen ? (
-        <button type="button" className={`ph-card-tile ph-card-tile--fluid ${round ? "is-round" : ""}`} onClick={onOpen}>
+        <button type="button" ref={holdRef(onHold)} className={`ph-card-tile ph-card-tile--fluid ${round ? "is-round" : ""}`} onClick={onOpen}>
           {words}
         </button>
       ) : (

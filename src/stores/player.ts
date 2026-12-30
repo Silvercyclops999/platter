@@ -483,15 +483,18 @@ export const player = {
   },
   cycleRepeatNow: () => player.cycleRepeat(usePlayer.getState().state?.repeat ?? "off"),
   queueRemove: (itemId: string) => (guestLive() ? hostOnly() : backend.queueRemove(itemId).catch(report)),
-  queueMove: (itemId: string, toIndex: number) => {
+  /** `nextUp`: reorder a song next from the album or playlist among those (`toIndex` counts there). */
+  queueMove: (itemId: string, toIndex: number, nextUp?: boolean) => {
     // Listening along: the queue here mirrors the host's, so move it there.
     if (guestLive()) {
       const q = usePlayer.getState().state?.queue;
       const from = q ? [...q.userQueue, ...q.nextUp].findIndex((i) => i.itemId === itemId) : -1;
-      return from < 0 ? Promise.resolve() : controlSession({ op: "move", from, to: toIndex });
+      // There the place counts in the whole list (queued songs first).
+      const to = nextUp && q && from >= q.userQueue.length ? q.userQueue.length + toIndex : toIndex;
+      return from < 0 ? Promise.resolve() : controlSession({ op: "move", from, to });
     }
     // The row started playing while it was dragged: nothing left to move.
-    return backend.queueMove(itemId, toIndex).catch((e: unknown) => (isNotFound(e) ? undefined : report(e)));
+    return (nextUp ? backend.queueMove(itemId, toIndex, true) : backend.queueMove(itemId, toIndex)).catch((e: unknown) => (isNotFound(e) ? undefined : report(e)));
   },
   queueClear: () => (guestLive() ? hostOnly() : backend.queueClear().catch(report)),
   queueJump: (itemId: string) =>
