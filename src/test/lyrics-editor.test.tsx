@@ -22,7 +22,7 @@ import { chooseLyricsOption } from "./lyricsOptions";
 import { LyricsEditorHost } from "../shell/LyricsEditor";
 import { clearTimes, moveTo, nextStampable, nudge, prevStampable, reconcile, stamp, timelineWindow } from "../shell/lyricsSync";
 import { fullWindow } from "../stores/fullWindow";
-import { closeLyricsEditor, loadOwnLyricsIds, lyricsEditLabel, useLyricsEditor } from "../stores/lyricsEditor";
+import { closeLyricsEditor, loadOwnLyricsIds, lyricsEditLabel, openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
 import { player, usePlayer } from "../stores/player";
 import { useRouter } from "../stores/router";
 import { loadSettings, useSettings } from "../stores/settings";
@@ -321,6 +321,22 @@ describe("lyrics editor", () => {
     expect(timelineWindow(1_000, 200_000)).toEqual({ start: 0, span: 20_000 });
     expect(timelineWindow(199_000, 200_000)).toEqual({ start: 180_000, span: 20_000 });
     expect(timelineWindow(5_000, 12_000)).toEqual({ start: 0, span: 12_000 });
+  });
+
+  it("saves words pasted over lyrics that follow the song, and finds the words online", async () => {
+    vi.spyOn(backend, "ownLyrics").mockResolvedValue({ trackId: none.id, text: "[00:10.00]One two\n[00:15.00]Three fore", prefer: false, updatedAt: 1, auto: "small" });
+    const save = vi.spyOn(backend, "ownLyricsSave").mockResolvedValue(undefined);
+    render(<LyricsEditorHost />);
+    act(() => openLyricsEditor(none));
+    const box = await screen.findByRole("textbox", { name: "Lyrics" });
+    await waitFor(() => expect(box).toHaveValue("One two\nThree fore"));
+    expect(screen.getByText(/Ones that fit the song keep following it/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Find the words online" }));
+    await waitFor(() => expect(mock.searchedWeb).toContain(none.id));
+    // One line the same (it keeps its time), one new.
+    fireEvent.change(box, { target: { value: "One two\nThree four" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(none.id, "One two\nThree four", false));
   });
 
   it("exports an .lrc through the save dialog, and says nothing when cancelled", async () => {

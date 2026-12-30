@@ -1491,10 +1491,16 @@ CREATE TABLE IF NOT EXISTS import_bring_leaving (
     PRIMARY KEY (target, track_id)
 ) WITHOUT ROWID;
 "#,
-    // v56: lyrics saved in the music files themselves (tags::store).
+    // v56: lyrics saved in the music files themselves (tags::store), and the
+    // transcription behind a song's own lyrics, for their timing
+    // (lyrics::user).
     r#"
 CREATE TABLE IF NOT EXISTS file_lyrics (
     part_key TEXT PRIMARY KEY,
+    body     TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS lyrics_heard (
+    track_id TEXT PRIMARY KEY,
     body     TEXT NOT NULL
 ) WITHOUT ROWID;
 "#,

@@ -1820,6 +1820,14 @@ export class MockBackend implements Backend {
     });
   }
 
+  /** Songs whose words were looked for on the web. */
+  searchedWeb: string[] = [];
+  lyricsSearchWeb(trackId: string) {
+    return this.delay(() => {
+      this.searchedWeb.push(trackId);
+    });
+  }
+
   /** Songs a Bridge was asked to write down (the core's ask, faked). */
   lyricsAskedIds = new Set<string>();
   lyricsAsked(trackId: string) {

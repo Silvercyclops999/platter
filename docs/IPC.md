@@ -1544,6 +1544,7 @@ the call: when the artist or lyrics request fails, that part is just left out.
 | `lyrics_check_status` | `{ trackId }` | `CheckStatus` or null (see Checking lyrics against the song) |
 | `lyrics_choose` | `{ trackId, pick }` | – |
 | `lyrics_look_again` | `{ trackId }` | – |
+| `lyrics_search_web` | `{ trackId }` | – |
 | `lyrics_asked` | `{ trackId }` | `bool` |
 | `lyrics_offset` | `{ trackId, offsetMs }` | – |
 | `lyrics_choices_count` | – | `number` |
@@ -1652,6 +1653,13 @@ between verses either way. `prefer` shows them ahead of Plex's for that song.
 `lyrics_own_save` trims the text and refuses text with no words or over
 64 KB, and a track id that isn't a library id (`invalid`). `lyrics_own_ids`
 lets menus say "Add lyrics" or "Edit lyrics".
+
+A transcription the user's own lyrics replace is kept behind them. Lyrics of
+theirs without timing are lined up to it when shown (`timedHere`), so words
+pasted from a website and small corrections stay in time, with section labels
+such as `[Chorus]` left out. The text itself is stored as it was typed.
+`lyrics_search_web` opens a web search for the title, artist
+and "lyrics" in the browser. Nothing is read back from it.
 
 `lyrics_export` opens a save dialog (suggested name `fileName` made safe for
 file systems, ending in `.lrc`) and writes `text` where the user picks.

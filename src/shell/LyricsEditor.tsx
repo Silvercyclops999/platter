@@ -7,7 +7,7 @@
  * it by 0.1 s, and the timeline's marks can be dragged. Saved in the core,
  * keyed by the song; never written next to the music file.
  */
-import { Download, Pause, Play, RotateCcw } from "lucide-react";
+import { Download, Pause, Play, RotateCcw, Search } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Button, IconButton } from "../components/Button";
 import { Dialog } from "../components/Dialog";
@@ -96,6 +96,8 @@ export function LyricsEditorHost() {
 function LyricsEditor({ track }: { track: Track }) {
   const [loaded, setLoaded] = useState(false);
   const [had, setHad] = useState(false);
+  // Written down by ear: words that replace them take their time from them.
+  const [fromHeard, setFromHeard] = useState(false);
   const [text, setText] = useState("");
   const [lines, setLines] = useState<EditLine[]>([]);
   const [prefer, setPrefer] = useState(false);
@@ -117,6 +119,7 @@ function LyricsEditor({ track }: { track: Track }) {
           setText(textFromLines(ls));
           setPrefer(own.prefer);
           setHad(true);
+          setFromHeard(!!own.auto && isSynced(ls));
           baseline.current = `${toLrc(ls)}|${own.prefer}`;
         }
         setLoaded(true);
@@ -132,7 +135,9 @@ function LyricsEditor({ track }: { track: Track }) {
   const dirty = loaded && `${lrc}|${prefer}` !== baseline.current;
   const hasWords = lines.some(stampable);
   const missing = unsyncedCount(lines);
-  const canSave = loaded && hasWords && missing === 0 && !busy;
+  // Every line needs its time or none does, except over a transcription:
+  // those are saved as plain words, which the core lines up to the song.
+  const canSave = loaded && hasWords && (missing === 0 || (fromHeard && step === "write")) && !busy;
 
   const onText = (v: string) => {
     setText(v);
@@ -182,6 +187,14 @@ function LyricsEditor({ track }: { track: Track }) {
     }
   };
 
+  const findOnline = async () => {
+    try {
+      await backend.lyricsSearchWeb(track.id);
+    } catch (e) {
+      toast.error(errorText(e, "Couldn't open the browser"));
+    }
+  };
+
   const toSync = () => {
     if (!hasWords) return;
     setConfirm(null);
@@ -223,16 +236,31 @@ function LyricsEditor({ track }: { track: Track }) {
             spellCheck
             onChange={(e) => onText(e.target.value)}
           />
-          <p className="lyr-ed__hint">
-            {!hasWords
-              ? "Plain lyrics are fine to save as they are. Sync them to make them follow the song."
-              : isSynced(lines)
-                ? `${lines.filter(stampable).length} lines, synced. Lines you change lose their time.`
-                : `${lines.filter(stampable).length} lines${missing ? `, ${missing} still without a time` : ""}.`}
-          </p>
+          <div className="lyr-ed__under">
+            <p className="lyr-ed__hint">
+              {fromHeard
+                ? "Change or paste over the words. Ones that fit the song keep following it."
+                : !hasWords
+                  ? "Plain lyrics are fine to save as they are. Sync them to make them follow the song."
+                  : isSynced(lines)
+                    ? `${lines.filter(stampable).length} lines, synced.`
+                    : `${lines.filter(stampable).length} lines${missing ? `, ${missing} still without a time` : ""}.`}
+            </p>
+            <Button variant="ghost" size="sm" icon={<Search size={14} />} onClick={() => void findOnline()}>
+              Find the words online
+            </Button>
+          </div>
         </div>
       ) : (
-        <SyncStep track={track} lines={lines} setLines={setLines} />
+        <SyncStep
+          track={track}
+          lines={lines}
+          setLines={(f) => {
+            // Timed by hand from here on: those times aren't thrown away.
+            setFromHeard(false);
+            setLines(f);
+          }}
+        />
       )}
 
       <div className="lyr-ed__prefer">

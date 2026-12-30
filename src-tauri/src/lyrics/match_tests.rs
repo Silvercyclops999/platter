@@ -413,3 +413,54 @@ async fn a_wider_search_that_fails_is_asked_again() {
     assert_eq!(f.svc.shown("901").await.unwrap().unwrap().lyrics.source, LyricsSource::Lrclib);
     assert!(f.http.urls()[asked..].iter().all(|u| !u.contains("V2")), "only the ones that failed");
 }
+
+#[tokio::test]
+async fn pasted_words_take_their_time_from_what_was_heard() {
+    let f = phone();
+    f.nothing_else();
+    f.written_down();
+    let pasted = format!("[Verse 1]\n{}\n\n[Post-Chorus x2]\n{}\n[Everybody now]", VERSE.join("\n"), CHORUS.join("\n"));
+    f.svc.save_own("901", &pasted, true).await.unwrap();
+    assert_eq!(f.svc.own("901").await.unwrap().unwrap().text, pasted, "kept as pasted");
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    let l = &s.lyrics;
+    assert_eq!((l.source, l.synced, s.timed_here), (LyricsSource::User, true, true));
+    let at = |start: &str| l.timed.iter().find(|t| t.text.starts_with(start)).unwrap_or_else(|| panic!("{start}: {l:?}"));
+    assert_eq!(at("Woke up").start_ms, 10_000);
+    assert_eq!((at("They keep").start_ms, at("They keep").text.as_str()), (20_000, "They keep calling me the marquis of nothing"));
+    assert!(l.timed.iter().all(|t| !t.text.contains("Verse") && !t.text.contains("Chorus")), "section labels aren't sung");
+    at("[Everybody");
+    // Correcting them later still follows the song.
+    f.svc.save_own("901", &pasted.replace("palace", "castle"), true).await.unwrap();
+    let l = f.svc.shown("901").await.unwrap().unwrap().lyrics;
+    assert!(l.synced && l.timed[0].text == "Woke up in a castle made of paper", "{l:?}");
+}
+
+#[tokio::test]
+async fn words_pasted_before_the_song_was_heard_follow_it_afterwards() {
+    let f = phone();
+    f.nothing_else();
+    f.svc.save_own("901", &song().join("\n"), true).await.unwrap();
+    assert!(!f.svc.shown("901").await.unwrap().unwrap().lyrics.synced);
+    let now = crate::db::queries::now_s();
+    assert!(!f.db.write(|c| user::put_auto(c, "901", &heard_text(), "small", now)).unwrap(), "theirs stay");
+    let l = f.svc.shown("901").await.unwrap().unwrap().lyrics;
+    assert_eq!((l.source, l.synced), (LyricsSource::User, true));
+}
+
+#[tokio::test]
+async fn pasted_words_that_arent_the_songs_stay_without_timing() {
+    let f = phone();
+    f.nothing_else();
+    f.written_down();
+    f.svc.save_own("901", &OTHER_VERSE.join("\n"), true).await.unwrap();
+    let l = f.svc.shown("901").await.unwrap().unwrap().lyrics;
+    assert_eq!((l.source, l.synced, l.lines.len()), (LyricsSource::User, false, OTHER_VERSE.len()));
+}
+
+#[tokio::test]
+async fn the_web_search_asks_for_the_song_without_its_version() {
+    let f = phone();
+    assert_eq!(f.svc.web_search("901").await.unwrap(), "https://www.google.com/search?q=Paper+Crown+Bo+Blake+%26+Ana+West+lyrics");
+    assert!(f.svc.web_search("nope").await.is_err());
+}

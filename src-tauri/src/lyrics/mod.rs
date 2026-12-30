@@ -476,6 +476,17 @@ impl Resolved {
     }
 }
 
+/// A web search for a song's words: its title without the notes about the
+/// version, and who it's by.
+fn web_search_url(q: &Query) -> String {
+    let title = candidates::plain_title(&q.title);
+    let title = if title.is_empty() { q.title.trim() } else { &title };
+    let words = [title, q.artist.trim(), "lyrics"].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" ");
+    let mut u = url::Url::parse("https://www.google.com/search").expect("valid search url");
+    u.query_pairs_mut().append_pair("q", &words);
+    u.into()
+}
+
 /// `plain` lined up to the words of a transcription of the recording.
 fn timed_to(plain: &Lyrics, heard: &Lyrics) -> Option<Lyrics> {
     use transcribe::lines::{Segment, Word};
@@ -727,7 +738,13 @@ impl LyricsService {
 
         // The user's own, the server's, and a transcription (kept for last).
         let own = self.own(track_id).await?;
-        out.heard = own.as_ref().filter(|o| o.auto.is_some()).and_then(|o| o.lyrics()).filter(|l| l.synced);
+        let id = track_id.to_owned();
+        out.heard = match own.as_ref().filter(|o| o.auto.is_some()) {
+            Some(o) => o.lyrics(),
+            // Behind the user's own lyrics, for their timing.
+            None => self.inner.db.read_async(move |c| user::heard(c, &id)).await?,
+        }
+        .filter(|l| l.synced);
         let auto = own
             .as_ref()
             .filter(|o| o.auto.is_some() && on(&sw.show_auto))
@@ -1003,7 +1020,7 @@ impl LyricsService {
         // lined up to what was heard in this recording.
         if !l.synced
             && c.origin != Origin::Auto
-            && let Some(t) = r.heard.as_ref().and_then(|h| timed_to(&l, h))
+            && let Some(t) = r.heard.as_ref().and_then(|h| timed_to(&user::sung(&l), h))
         {
             l = t;
             s.borrowed_timing = false;
@@ -1099,6 +1116,14 @@ impl LyricsService {
         let id = track_id.to_owned();
         let now = now_s();
         self.inner.db.write_async(move |c| user::put(c, &id, &text, prefer, now)).await
+    }
+
+    /// A web search for the song's lyrics, for "Find the words online".
+    pub async fn web_search(&self, track_id: &str) -> AppResult<String> {
+        let id = track_id.to_owned();
+        let q = self.inner.db.read_async(move |c| track_query(c, &id)).await?;
+        let q = q.ok_or_else(|| AppError::Invalid("track id".into()))?;
+        Ok(web_search_url(&q))
     }
 
     /// Remove the track's own lyrics. True when there were some.

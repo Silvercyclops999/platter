@@ -2395,14 +2395,19 @@ fn real_lyrics_accuracy() {
             continue;
         };
         println!("== {stem} ({:.0} s, {} lyric words)", d.speech.len() as f32 / RATE as f32, score::lyric_words(&lyrics).len());
-        let mut heard: Vec<(&str, Vec<f32>, Vec<(u32, u32)>, f32)> = vec![("mix", d.speech.clone(), Vec::new(), 0.0)];
+        if let Some(o) = &out {
+            std::fs::write(o.join(format!("{stem}.mix")), d.speech.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        }
+        // What was heard, its samples, its quiet stretches, seconds spent on it.
+        type Listen = (&'static str, Vec<f32>, Vec<(u32, u32)>, f32);
+        let mut heard: Vec<Listen> = vec![("mix", d.speech.clone(), Vec::new(), 0.0)];
         if let (Some(w), Some(stereo)) = (&weights, d.stereo.as_deref()) {
             let started = std::time::Instant::now();
             // The separated voice is the same every run: keep it.
             let kept = out.as_ref().map(|o| o.join(format!("{stem}.voice")));
             let saved = kept.as_ref().and_then(|p| std::fs::read(p).ok());
             let voice = match saved {
-                Some(b) => Ok(b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()),
+                Some(b) => Ok(b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()),
                 None => sep.vocals(Path::new(w), stereo, Stop::new(), Arc::new(|_| {})).and_then(voice::checked).inspect(|v| {
                     if let Some(p) = &kept {
                         std::fs::write(p, v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap();

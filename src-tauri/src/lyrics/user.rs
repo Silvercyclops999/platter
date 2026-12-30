@@ -35,15 +35,17 @@ pub struct OwnLyrics {
 impl OwnLyrics {
     /// As lyrics for the views (source `auto` while not yet edited).
     pub fn lyrics(&self) -> Option<Lyrics> {
-        if self.auto.is_some() {
-            use crate::lyrics::transcribe::lines::{strip_music_symbols, without_loops};
-            // Saved before music symbols and loops were left out.
-            let mut l = to_lyrics(&without_loops(&strip_music_symbols(&self.text)))?;
-            l.source = LyricsSource::Auto;
-            return Some(l);
-        }
-        to_lyrics(&self.text)
+        if self.auto.is_some() { heard_lyrics(&self.text) } else { to_lyrics(&self.text) }
     }
+}
+
+/// A transcription's text as lyrics.
+fn heard_lyrics(text: &str) -> Option<Lyrics> {
+    use crate::lyrics::transcribe::lines::{strip_music_symbols, without_loops};
+    // Saved before music symbols and loops were left out.
+    let mut l = to_lyrics(&without_loops(&strip_music_symbols(text)))?;
+    l.source = LyricsSource::Auto;
+    Some(l)
 }
 
 /// Library track ids, with their server tag: a Plex rating key (a number),
@@ -66,6 +68,28 @@ pub fn clean(text: &str) -> AppResult<String> {
         return Err(AppError::Invalid("There are no lyrics to save.".into()));
     }
     Ok(text)
+}
+
+/// Words section labels are made of, besides numbers.
+const SECTIONS: &[&str] = &[
+    "intro", "verse", "pre", "post", "chorus", "hook", "refrain", "bridge", "interlude", "break", "breakdown", "drop", "outro", "part", "skit",
+    "instrumental", "solo", "guitar", "final", "repeat",
+];
+
+/// The lyrics without the section labels lyrics sites add ("[Chorus 2]"):
+/// they aren't sung. Any other bracketed line stays.
+pub fn sung(l: &Lyrics) -> Lyrics {
+    let label = |l: &str| {
+        l.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')).is_some_and(|l| {
+            let l = l.to_lowercase();
+            let mut words = l.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).peekable();
+            let number = |w: &str| w.trim_start_matches('x').chars().all(|c| c.is_ascii_digit());
+            words.peek().is_some() && words.all(|w| SECTIONS.contains(&w) || number(w))
+        })
+    };
+    let mut l = l.clone();
+    l.lines.retain(|line| !label(line));
+    l
 }
 
 /// Stored text as lyrics for the views. None when it has no words.
@@ -96,7 +120,12 @@ pub fn get(c: &Connection, track_id: &str) -> AppResult<Option<OwnLyrics>> {
 }
 
 /// Save the user's lyrics. They become the user's own (no longer auto).
+/// A transcription they replace is kept behind them, for its timing.
 pub fn put(c: &Connection, track_id: &str, text: &str, prefer: bool, now: i64) -> AppResult<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO lyrics_heard (track_id, body) SELECT track_id, body FROM user_lyrics WHERE track_id = ?1 AND auto IS NOT NULL",
+        params![track_id],
+    )?;
     c.execute(
         "INSERT INTO user_lyrics (track_id, body, prefer, updated_at, auto) VALUES (?1, ?2, ?3, ?4, NULL)
          ON CONFLICT (track_id) DO UPDATE SET body = excluded.body, prefer = excluded.prefer,
@@ -106,8 +135,14 @@ pub fn put(c: &Connection, track_id: &str, text: &str, prefer: bool, now: i64) -
     noted(c, track_id)
 }
 
-/// Save a transcription. Never replaces lyrics the user wrote or edited;
-/// returns false when there were some.
+/// The transcription behind the user's own lyrics, for their timing.
+pub fn heard(c: &Connection, track_id: &str) -> AppResult<Option<Lyrics>> {
+    let body: Option<String> = c.query_row("SELECT body FROM lyrics_heard WHERE track_id = ?1", params![track_id], |r| r.get(0)).optional()?;
+    Ok(body.and_then(|text| heard_lyrics(&text)))
+}
+
+/// Save a transcription. Never replaces lyrics the user wrote or edited
+/// (it's kept behind them); returns false when there were some.
 pub fn put_auto(c: &Connection, track_id: &str, text: &str, model: &str, now: i64) -> AppResult<bool> {
     put_auto_timed(c, track_id, text, model, now, crate::lyrics::transcribe::engine::TIMING_VERSION)
 }
@@ -124,6 +159,9 @@ pub fn put_auto_timed(c: &Connection, track_id: &str, text: &str, model: &str, n
     if n > 0 {
         set_timing(c, track_id, timing)?;
         noted(c, track_id)?;
+        c.execute("DELETE FROM lyrics_heard WHERE track_id = ?1", params![track_id])?;
+    } else {
+        c.execute("INSERT OR REPLACE INTO lyrics_heard (track_id, body) VALUES (?1, ?2)", params![track_id, text])?;
     }
     Ok(n > 0)
 }
