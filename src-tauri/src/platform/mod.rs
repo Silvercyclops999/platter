@@ -41,6 +41,10 @@ pub mod thumbbar;
 pub mod tray;
 pub mod visibility;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub mod apple_watch;
+#[cfg(target_os = "ios")]
+pub mod apple_watch_ios;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub mod widgets;
 
 use std::path::PathBuf;

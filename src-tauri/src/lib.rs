@@ -477,6 +477,8 @@ pub fn run() {
     #[cfg(target_os = "ios")]
     carplay::ios::install();
     #[cfg(target_os = "ios")]
+    platform::apple_watch_ios::install();
+    #[cfg(target_os = "ios")]
     platform::foreground::watch_app_state();
 
     desktop_plugins(tauri::Builder::default())
@@ -1794,6 +1796,8 @@ pub fn run() {
             app.manage(player);
             #[cfg(target_os = "ios")]
             carplay::ios::attach(app.handle());
+            #[cfg(target_os = "ios")]
+            platform::apple_watch_ios::attach(app.handle());
             app.manage(audio::compare::CompareState::default());
             app.manage(app_settings);
             app.manage(live.platform.clone());
