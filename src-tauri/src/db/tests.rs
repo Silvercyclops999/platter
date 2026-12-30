@@ -2222,6 +2222,57 @@ mod bench {
             db.read(|c| queries::playlist_page(c, &format!("pl{}", i % 200))).unwrap();
         });
 
+        // What the app asks for as it opens and as its pages open, the way
+        // its commands do.
+        let all = crate::db::merge::ServerView::All;
+        let view = crate::tags::TagView::default();
+        time("open: home", 50, &mut |_| {
+            db.read(|c| crate::db::commands::home_for(c, now, view, &all)).unwrap();
+        });
+        time("open: artist names", 50, &mut |_| {
+            db.read(queries::artist_names).unwrap();
+        });
+        time("open: library items", 30, &mut |_| {
+            db.read(|c| {
+                let mut out = queries::library_items(c)?;
+                crate::db::merge::ViewFilter::load(c, &all)?.library_items(&mut out);
+                Ok(serde_json::to_string(&out).unwrap().len())
+            })
+            .unwrap();
+        });
+        time("open: album", 200, &mut |i| {
+            let id = &album_ids[(i * 13) % album_ids.len()];
+            db.read(|c| {
+                let mut page = queries::album_page(c, id)?;
+                crate::tags::view::album_page(c, &mut page, view)?;
+                crate::archive::versions::annotate(c, &mut page.tracks, view.show_edits)?;
+                page.archive = crate::archive::eras::album_archive(c, id)?;
+                Ok(())
+            })
+            .unwrap();
+        });
+        time("open: artist", 200, &mut |i| {
+            let id = &artist_ids[(i * 7) % artist_ids.len()];
+            db.read(|c| {
+                let mut page = queries::artist_page_with(c, id, Default::default(), None)?;
+                crate::db::merge::ViewFilter::load(c, &all)?.artist_page(c, &mut page)?;
+                crate::tags::view::artist_page(c, &mut page, view)?;
+                page.eras = crate::archive::eras::artist_eras(c, id, view.show_edits)?;
+                crate::archive::versions::annotate(c, &mut page.popular, view.show_edits)
+            })
+            .unwrap();
+        });
+        time("open: playlist", 100, &mut |i| {
+            db.read(|c| {
+                let mut page = queries::playlist_page(c, &format!("pl{}", i % 200))?;
+                crate::archive::versions::annotate(c, &mut page.tracks, view.show_edits)
+            })
+            .unwrap();
+        });
+        time("settings load", 50, &mut |_| {
+            crate::settings::load(db);
+        });
+
         // Search: a mix of 1-3 char prefixes, full words, multi-word,
         // diacritic-free spellings and typos taken from real titles.
         let mut queries_: Vec<String> = Vec::new();
@@ -2294,7 +2345,12 @@ mod bench {
         println!("search queries with song hits: {hits}/{}", sizes.len());
 
         for (name, p) in &report {
-            let budget = if name.starts_with("search") { 50.0 } else { 10.0 };
+            let budget = match name.as_str() {
+                n if n.starts_with("search") => 50.0,
+                // Every playlist, album and artist (12,000 here), written out for the page.
+                "open: library items" => 100.0,
+                _ => 10.0,
+            };
             assert!(*p < budget, "{name}: p95 {p:.2} ms ≥ {budget} ms");
         }
     }
