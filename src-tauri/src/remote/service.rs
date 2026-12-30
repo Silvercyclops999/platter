@@ -459,6 +459,7 @@ fn fold_duplicates(plex: &mut Vec<Found>, lan: &mut Vec<Found>, dlna: &mut Vec<F
         hardware: Vec<String>,
         udns: Vec<String>,
         sonos: bool,
+        name: String,
     }
     let seen: Vec<Seen> = dlna
         .iter()
@@ -468,18 +469,38 @@ fn fold_duplicates(plex: &mut Vec<Found>, lan: &mut Vec<Found>, dlna: &mut Vec<F
                 hardware: d.hardware(),
                 udns: d.udns().into_iter().map(str::to_ascii_uppercase).collect(),
                 sonos: d.is_sonos(),
+                name: f.player.name.to_lowercase(),
             },
-            _ => Seen { ips: Vec::new(), hardware: Vec::new(), udns: Vec::new(), sonos: false },
+            _ => Seen { ips: Vec::new(), hardware: Vec::new(), udns: Vec::new(), sonos: false, name: String::new() },
         })
         .collect();
     if seen.is_empty() {
         return;
     }
+    let airplay_at = |ip: std::net::IpAddr| lan.iter().filter(|f| matches!(&f.lan, Some(LanDevice::AirPlay(d)) if d.addr.ip() == ip)).count();
+    let airplay_counts: Vec<usize> = lan
+        .iter()
+        .map(|f| match &f.lan {
+            Some(LanDevice::AirPlay(d)) => airplay_at(d.addr.ip()),
+            _ => 0,
+        })
+        .collect();
     let mut drop_dlna = vec![false; dlna.len()];
+    let mut n = 0;
     lan.retain(|f| {
+        n += 1;
         let Some(LanDevice::AirPlay(d)) = &f.lan else { return true };
         let hw = airplay_hardware(&f.player.id);
-        let Some(i) = seen.iter().position(|s| s.ips.contains(&d.addr.ip()) || hw.as_ref().is_some_and(|h| s.hardware.contains(h))) else {
+        let ip = d.addr.ip();
+        let dlna_at = seen.iter().filter(|s| s.ips.first() == Some(&ip)).count();
+        // The same box: the same hardware address, or the same address and
+        // either a Sonos, the same name, or the only one of each kind there
+        // (a computer or NAS may run several receivers).
+        let same = |s: &Seen| {
+            hw.as_ref().is_some_and(|h| s.hardware.contains(h))
+                || (s.ips.contains(&ip) && (s.sonos || s.name == d.name.to_lowercase() || (airplay_counts[n - 1] == 1 && dlna_at == 1)))
+        };
+        let Some(i) = seen.iter().position(same) else {
             return true;
         };
         if seen[i].sonos || d.unsupported.is_some() {

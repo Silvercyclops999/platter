@@ -34,6 +34,10 @@ pub struct Zone {
     pub invisible: bool,
     /// A surround or sub under a soundbar.
     pub satellite: bool,
+    /// Its speakers' channels when it leads a bonded set
+    /// (`RINCON_a:LF,LF;RINCON_b:RF,RF` for a pair, `...;RINCON_c:SW` with
+    /// a sub).
+    pub channels: Option<String>,
 }
 
 /// One group: what plays together, and the speaker that runs it.
@@ -58,8 +62,10 @@ pub struct Set {
     pub rooms: usize,
     /// The room has a second speaker as a stereo pair.
     pub pair: bool,
-    /// The room has surrounds or a sub.
+    /// The room has surrounds (and maybe a sub).
     pub surround: bool,
+    /// The room has a sub.
+    pub sub: bool,
     /// The other speakers of the set.
     pub members: Vec<Member>,
 }
@@ -74,6 +80,8 @@ impl Set {
             format!("{model} with surround")
         } else if self.pair {
             format!("{model} stereo pair")
+        } else if self.sub {
+            format!("{model} with Sub")
         } else {
             model
         }
@@ -99,6 +107,7 @@ pub fn parse_groups(state: &str) -> Vec<Group> {
                     room: e.get("ZoneName").unwrap_or("").trim().to_string(),
                     invisible: e.get("Invisible") == Some("1") || e.get("IsZoneBridge") == Some("1"),
                     satellite: e.name == "Satellite",
+                    channels: e.get("ChannelMapSet").or(e.get("HTSatChanMapSet")).filter(|c| !c.is_empty()).map(str::to_string),
                 });
             }
             _ => {}
@@ -107,19 +116,28 @@ pub fn parse_groups(state: &str) -> Vec<Group> {
     out
 }
 
-/// The layout, asked of the first speaker that answers (two at most).
+/// The layout of every Sonos system among `devices` (usually one): asked
+/// of one speaker, then of a speaker that layout doesn't cover, if any.
+/// Three asks at most.
 pub async fn groups(soap: &Soap, devices: &[DlnaDevice]) -> Vec<Group> {
-    for svc in devices.iter().filter_map(|d| d.topology.as_ref()).take(2) {
+    let mut out: Vec<Group> = Vec::new();
+    let mut asked: Vec<&str> = Vec::new();
+    for _ in 0..3 {
+        let covered = |udn: &str| out.iter().any(|g| g.zones.iter().any(|z| z.uuid == udn));
+        let Some(d) = devices.iter().find(|d| d.topology.is_some() && !covered(d.udn()) && !asked.contains(&d.udn())) else { break };
+        asked.push(d.udn());
+        let Some(svc) = &d.topology else { continue };
         if let Ok(r) = soap.call(svc, "GetZoneGroupState", &[]).await
             && let Some(state) = super::text(&r, "ZoneGroupState")
         {
-            let g = parse_groups(&state);
-            if !g.is_empty() {
-                return g;
+            for g in parse_groups(&state) {
+                if !out.iter().any(|o| o.coordinator == g.coordinator) {
+                    out.push(g);
+                }
             }
         }
     }
-    Vec::new()
+    out
 }
 
 /// "Kitchen", "Kitchen + Den", "Kitchen + 2 more".
@@ -154,9 +172,10 @@ pub fn arrange(devices: Vec<DlnaDevice>, groups: &[Group]) -> Vec<DlnaDevice> {
             placed.extend(g.zones.iter().map(|z| z.uuid.clone()));
             continue;
         }
+        placed.extend(g.zones.iter().map(|z| z.uuid.clone()));
         let Some(lead) = by_udn.get(&g.coordinator).cloned() else {
-            // The speaker running the group wasn't found: its rooms can't be
-            // played on reliably, so they're left as found.
+            // The speaker running the group wasn't found (yet): the others
+            // can't play on their own, so the group has no row until it is.
             continue;
         };
         let mut rooms: Vec<&str> = Vec::new();
@@ -166,12 +185,14 @@ pub fn arrange(devices: Vec<DlnaDevice>, groups: &[Group]) -> Vec<DlnaDevice> {
                 rooms.push(r);
             }
         }
-        let lead_room = first.unwrap_or_else(|| rooms.first().copied().unwrap_or(""));
-        let in_lead_room = |z: &&Zone| z.uuid != g.coordinator && z.room == lead_room;
+        let map = g.zones.iter().find(|z| z.uuid == g.coordinator).and_then(|z| z.channels.as_deref()).unwrap_or("");
+        let has = |ch: &str| map.split(';').filter_map(|p| p.split_once(':')).any(|(_, c)| c.split(',').any(|x| x == ch));
         let set = Set {
             rooms: rooms.len().max(1),
-            pair: g.zones.iter().filter(in_lead_room).any(|z| !z.satellite),
-            surround: g.zones.iter().any(|z| z.satellite),
+            // Left and right on two speakers.
+            pair: map.split(';').filter_map(|p| p.split_once(':')).any(|(_, c)| c == "LF,LF") && has("RF"),
+            surround: g.zones.iter().any(|z| z.satellite) || has("LR") || has("RR"),
+            sub: has("SW"),
             members: g.zones.iter().filter(|z| z.uuid != g.coordinator).map(|z| member(&by_udn, &z.uuid)).collect(),
         };
         let mut row = lead;
@@ -179,13 +200,14 @@ pub fn arrange(devices: Vec<DlnaDevice>, groups: &[Group]) -> Vec<DlnaDevice> {
             row.name = group_name(&rooms);
         }
         row.set = Some(set);
-        placed.extend(g.zones.iter().map(|z| z.uuid.clone()));
         by_udn.remove(&g.coordinator);
         out.push(row);
     }
-    // Speakers the layout didn't cover: one row per room name.
+    // Speakers the layout didn't cover: one row per room name, on the
+    // speaker most likely to run the room (a soundbar or amp before a
+    // surround, never a sub).
     let mut rest: Vec<DlnaDevice> = sonos.into_iter().filter(|d| !placed.iter().any(|p| p == d.udn())).collect();
-    rest.sort_by(|a, b| a.udn().cmp(b.udn()));
+    rest.sort_by(|a, b| lead_rank(a).cmp(&lead_rank(b)).then_with(|| a.udn().cmp(b.udn())));
     let mut by_room: Vec<DlnaDevice> = Vec::new();
     for d in rest {
         let key = d.room.as_deref().map(str::to_lowercase);
@@ -193,18 +215,36 @@ pub fn arrange(devices: Vec<DlnaDevice>, groups: &[Group]) -> Vec<DlnaDevice> {
             Some(o) => {
                 let m = Member { udn: d.udn().to_string(), ip: d.ip() };
                 let same_model = o.model == d.model;
+                let is_sub = model_has(&d, "sub");
                 let set = o.set.get_or_insert_with(|| Set { rooms: 1, ..Set::default() });
                 set.members.push(m);
-                // Two of the same speaker: a pair. Anything else: a set
-                // with surrounds or a sub.
+                set.sub |= is_sub;
+                // Two of the same speaker: a pair. Anything else but a sub:
+                // a set with surrounds.
                 set.pair = set.members.len() == 1 && same_model;
-                set.surround = !set.pair;
+                set.surround |= !same_model && !is_sub;
             }
             None => by_room.push(d),
         }
     }
     out.extend(by_room);
     out
+}
+
+fn model_has(d: &DlnaDevice, word: &str) -> bool {
+    d.model.as_deref().is_some_and(|m| m.to_lowercase().split_whitespace().any(|w| w.starts_with(word)))
+}
+
+/// Without the layout: which speaker of a room to play on (lowest first).
+fn lead_rank(d: &DlnaDevice) -> u8 {
+    const LEADS: [&str; 8] = ["arc", "beam", "ray", "playbar", "playbase", "amp", "port", "connect"];
+    if model_has(d, "sub") {
+        2
+    } else if LEADS.iter().any(|w| model_has(d, w)) {
+        0
+    } else {
+        1
+    }
 }
 
 /// The 12-digit hardware address in a Sonos id (`RINCON_<address>01400`),

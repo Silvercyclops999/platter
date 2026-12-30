@@ -341,12 +341,65 @@ async fn without_the_layout_sonos_speakers_still_show_once_per_room() {
 }
 
 #[tokio::test]
-async fn a_group_whose_lead_speaker_is_missing_shows_its_rooms_as_found() {
-    // Porch runs the Porch + Patio group but doesn't answer the search.
+async fn a_group_whose_lead_speaker_is_missing_has_no_row_until_it_answers() {
+    // Porch runs the Porch + Patio group but doesn't answer the search;
+    // Patio can't play on its own while grouped.
     let fakes: Vec<FakeRenderer> = vec![FakeRenderer::sonos("RINCON_0000000000E101400", "Patio", "Sonos Era 300", Some(LAYOUT)).await];
+    assert!(source(&fakes).renderers().await.is_empty());
+}
+
+#[tokio::test]
+async fn without_the_layout_a_room_plays_on_its_soundbar_not_its_sub() {
+    // The sub has the lowest id here.
+    let mut fakes = Vec::new();
+    for (udn, model) in [("RINCON_00000000000101400", "Sonos Sub Mini"), ("RINCON_00000000000201400", "Sonos One SL"), ("RINCON_00000000000301400", "Sonos Beam")] {
+        fakes.push(FakeRenderer::sonos(udn, "Lounge", model, None).await);
+    }
     let devs = source(&fakes).renderers().await;
     assert_eq!(devs.len(), 1);
-    assert_eq!(devs[0].name, "Patio");
+    assert_eq!(devs[0].udn(), "RINCON_00000000000301400");
+    assert_eq!(devs[0].player().product, "Sonos Beam with surround");
+}
+
+#[tokio::test]
+async fn the_last_layout_is_used_when_no_speaker_answers_for_it() {
+    let fakes = sonos_system(Some(LAYOUT)).await;
+    let src = source(&fakes);
+    let first = rows(&src.renderers().await);
+    for f in &fakes {
+        f.state.lock().zone_state = None;
+    }
+    assert_eq!(rows(&src.renderers().await), first);
+    // Turned off and on: forgotten.
+    src.stop();
+    assert!(rows(&src.renderers().await).len() > first.len());
+}
+
+#[tokio::test]
+async fn two_sonos_systems_on_one_network_both_get_their_layout() {
+    let one = r#"<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_0000000000A101400" ID="a:1"><ZoneGroupMember UUID="RINCON_0000000000A101400" ZoneName="Kitchen"/></ZoneGroup></ZoneGroups></ZoneGroupState>"#;
+    let two = r#"<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_0000000000B101400" ID="b:1"><ZoneGroupMember UUID="RINCON_0000000000B101400" ZoneName="Den" ChannelMapSet="RINCON_0000000000B101400:LF,LF;RINCON_0000000000B201400:RF,RF"/><ZoneGroupMember UUID="RINCON_0000000000B201400" ZoneName="Den" Invisible="1"/></ZoneGroup></ZoneGroups></ZoneGroupState>"#;
+    let fakes = vec![
+        FakeRenderer::sonos("RINCON_0000000000A101400", "Kitchen", "Sonos Era 100", Some(one)).await,
+        FakeRenderer::sonos("RINCON_0000000000B201400", "Den", "Sonos One SL", Some(two)).await,
+        FakeRenderer::sonos("RINCON_0000000000B101400", "Den", "Sonos One SL", Some(two)).await,
+    ];
+    let devs = source(&fakes).renderers().await;
+    let den = devs.iter().find(|d| d.name == "Den").unwrap();
+    assert_eq!(den.udn(), "RINCON_0000000000B101400", "the left speaker runs the pair, whichever answered first");
+    assert_eq!(devs.len(), 2);
+}
+
+#[test]
+fn a_speaker_with_a_sub_says_so() {
+    let loc = Url::parse("http://127.0.0.1:1400/xml/device_description.xml").unwrap();
+    let dev = |udn: &str, model: &str| parse_description(&super::fake::sonos_description(udn, "Study", model), &loc).unwrap();
+    let layout = r#"<ZoneGroups><ZoneGroup Coordinator="RINCON_0000000000A101400" ID="a:1">
+      <ZoneGroupMember UUID="RINCON_0000000000A101400" ZoneName="Study" ChannelMapSet="RINCON_0000000000A101400:LF,RF;RINCON_0000000000A201400:SW,SW"/>
+      <ZoneGroupMember UUID="RINCON_0000000000A201400" ZoneName="Study" Invisible="1"/></ZoneGroup></ZoneGroups>"#;
+    let devs = sonos::arrange(vec![dev("RINCON_0000000000A101400", "Sonos Five"), dev("RINCON_0000000000A201400", "Sonos Sub")], &sonos::parse_groups(layout));
+    assert_eq!(devs.len(), 1);
+    assert_eq!((devs[0].name.as_str(), devs[0].player().product.as_str()), ("Study", "Sonos Five with Sub"));
 }
 
 #[tokio::test]
