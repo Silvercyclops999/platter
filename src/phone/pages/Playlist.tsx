@@ -93,6 +93,7 @@ function PhoneOwnPlaylist({ id }: { id: string }) {
       inPlaylist={(i) => ({ playlist: data.playlist, itemId: data.itemIds[i], order })}
       footer={data.playlist.smart ? undefined : <PhoneSongsThatFit playlist={data.playlist} songCount={data.tracks.length} />}
       reorder={data.playlist.smart ? undefined : reorder}
+      addSongs={data.playlist.smart || /^smart:/.test(data.playlist.id) ? undefined : () => (tap("selection"), phone.push({ kind: "addSongs", playlist: data.playlist }))}
     />
   );
 }
@@ -277,9 +278,12 @@ function SongList({
   empty,
   footer,
   reorder,
+  addSongs,
 }: {
   /** The songs can be put in another order (a playlist of yours): Edit shows their handles. */
   reorder?: (from: number, to: number) => void;
+  /** Opens the sheet that searches for songs to add (a playlist of yours). */
+  addSongs?: () => void;
   title: string;
   cover: ReactNode;
   /** What kind of list this is, ahead of the count ("Smart playlist"). */
@@ -327,6 +331,11 @@ function SongList({
       <div className="ph-actions">
         <div className="ph-actions__left">
           {download}
+          {addSongs && (
+            <button type="button" className="ph-icon-btn" aria-label={`Add songs to ${title}`} onClick={addSongs}>
+              <CirclePlus size={24} aria-hidden="true" />
+            </button>
+          )}
           {sheet && (
             <button type="button" className="ph-icon-btn" aria-label={`More for ${title}`} onClick={() => phone.push({ kind: "playlist", playlist: sheet })}>
               <MoreHorizontal size={24} aria-hidden="true" />
@@ -372,6 +381,14 @@ function SongList({
       )}
       {editing && reorder ? (
         <EditRows tracks={tracks} reorder={reorder} />
+      ) : !tracks.length && addSongs ? (
+        <div className="ph-empty" role="status">
+          <p className="ph-empty__title">Nothing here yet</p>
+          <button type="button" className="ph-chip" onClick={addSongs}>
+            <CirclePlus size={16} aria-hidden="true" />
+            Find songs for this playlist
+          </button>
+        </div>
       ) : !tracks.length && empty ? (
         <div className="ph-empty" role="status">
           <p className="ph-empty__title">{empty}</p>

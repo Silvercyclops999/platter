@@ -34,6 +34,8 @@ export type Sheet =
   | { kind: "album"; album: Album }
   | { kind: "playlist"; playlist: Playlist }
   | { kind: "addTo"; track: Track }
+  /** Search the library and add songs to one of your playlists. */
+  | { kind: "addSongs"; playlist: Playlist }
   /** Every version of a song in the library, each playable. */
   | { kind: "versions"; track: Track }
   | { kind: "librarySort" }
