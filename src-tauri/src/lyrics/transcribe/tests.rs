@@ -1621,7 +1621,7 @@ async fn songs_the_user_wrote_lyrics_for_or_gone_from_the_library_arent_done_aga
         Ok(())
     })
     .unwrap();
-    assert_eq!(f.db.read(|c| store::redo_due(c, store::HEARD_MIX, 10)).unwrap(), vec!["802"]);
+    assert_eq!(f.db.read(|c| store::redo_due(c, store::HEARD_MIX, "small", 10)).unwrap(), vec!["802"]);
 }
 
 #[tokio::test]
@@ -1672,6 +1672,42 @@ async fn without_the_voice_songs_are_left_to_the_bridge_when_it_takes_over() {
     old_transcription(&f, "801");
     assert_eq!(f.t.redo_old().await, 0);
     assert_eq!(f.rec.runs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_song_done_again_that_gives_no_words_keeps_the_ones_it_has() {
+    let f = fx();
+    install(&f).await;
+    old_transcription(&f, "801");
+    *f.rec.behaviour.lock() = Behaviour::Words(Vec::new());
+    assert_eq!(f.t.redo_old().await, 1);
+    until_true("noted", || heard_as(&f, "801") == Some(store::HEARD_MIX_PIECES)).await;
+    until(&f.t, "idle", idle).await;
+    assert_eq!(f.rec.runs.load(Ordering::SeqCst), 1);
+    assert!(f.db.read(|c| user::get(c, "801")).unwrap().unwrap().text.contains("Old"));
+    assert!(!f.db.read(|c| store::found_nothing(c, "801")).unwrap());
+    assert_eq!(f.t.redo_old().await, 0, "once");
+}
+
+#[tokio::test]
+async fn only_songs_this_computer_can_do_better_are_done_again() {
+    let f = fx();
+    let due = |heard: i64, by: &'static str, here: i64, model: &'static str| {
+        f.db.write(move |c| {
+            user::put_auto(c, "801", "[00:01.00]<00:01.00>Old\n", by, 1)?;
+            store::set_heard(c, "801", heard)
+        })
+        .unwrap();
+        !f.db.read(move |c| store::redo_due(c, here, model, 10)).unwrap().is_empty()
+    };
+    // From the whole mix alone: older mix ones, never a voice or a bigger model's.
+    assert!(due(store::HEARD_MIX, "small", store::HEARD_MIX_PIECES, "small"));
+    assert!(!due(store::HEARD_VOICE, "small", store::HEARD_MIX_PIECES, "small"));
+    assert!(!due(store::HEARD_MIX, "turbo", store::HEARD_MIX_PIECES, "small"));
+    // With the voice: everything but its own.
+    assert!(due(store::HEARD_VOICE, "turbo", store::HEARD_BOTH_PIECES, "turbo"));
+    assert!(due(store::HEARD_MIX_PIECES, "small", store::HEARD_BOTH_PIECES, "turbo"));
+    assert!(!due(store::HEARD_BOTH_PIECES, "turbo", store::HEARD_BOTH_PIECES, "turbo"));
 }
 
 #[tokio::test]

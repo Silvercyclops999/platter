@@ -86,7 +86,7 @@ pub fn better(pieces: &[(u32, u32)], a: Vec<Segment>, b: Vec<Segment>) -> Vec<Se
 pub fn both(pieces: &[(u32, u32)], pcm: &[f32], voice: Vec<Segment>, mix: Vec<Segment>, prompt: &str) -> Vec<Segment> {
     let quiet = quiet::spans(pcm);
     let voice = quiet::drop_made_up(voice, &quiet);
-    let found = |s: &[Segment]| lines::to_lines(&lines::keep_sure(s.to_vec(), prompt)).len();
+    let found = |s: &[Segment]| lines::to_lines(&lines::sure_ones(s.to_vec(), prompt)).len();
     // Few words from the voice: separating it or hushing it may have lost
     // the singing, so the mix alone counts when it has more.
     let (lines, seconds) = (found(&voice), pcm.len() / RATE as usize);

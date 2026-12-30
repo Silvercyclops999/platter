@@ -7,9 +7,9 @@
 //! each other; each carries the file version (part key) it was made from.
 //! A result for another version of the file is ignored, so a replaced file
 //! is transcribed again. Which result a song shows: lyrics the user wrote or
-//! edited always win; then one heard in pieces over any older way; then the
-//! bigger model (Turbo the biggest); then the one heard better (the voice
-//! over the whole mix alone); then the newest.
+//! edited always win; then the bigger model (Turbo the biggest); then the
+//! one heard better (the voice over the whole mix, in pieces over the older
+//! way); then the newest.
 //! How it was heard travels too, so a computer that can hear the voice
 //! alone redoes a song another device heard from the mix, and not one
 //! already heard from the voice.
@@ -93,10 +93,9 @@ fn split_key(k: &str) -> Option<(&str, &str)> {
     k.rsplit_once('|')
 }
 
-/// How good a result is: heard in pieces before any older way (which lost
-/// whole verses), then the bigger model, then heard better, then newer.
-fn worth(model: &str, heard: i64, at: i64) -> (bool, usize, i64, i64) {
-    (heard >= tstore::HEARD_MIX_PIECES, rank(model), heard, at)
+/// How good a result is: the bigger model, then heard better, then newer.
+fn worth(model: &str, heard: i64, at: i64) -> (usize, i64, i64) {
+    (rank(model), tstore::heard_rank(heard), at)
 }
 
 /// The result a song shows among these: the one worth most.
@@ -193,7 +192,7 @@ fn put_here(db: &DbHandle, track_id: &str, t: &Transcript) -> AppResult<bool> {
         if let Some((model, at, same)) = here {
             if model == t.model && same {
                 // The same words: only how they were heard can be news.
-                if t.heard() > heard_here {
+                if tstore::heard_rank(t.heard()) > tstore::heard_rank(heard_here) {
                     tstore::set_heard(c, track_id, t.heard())?;
                 }
                 return Ok(false);

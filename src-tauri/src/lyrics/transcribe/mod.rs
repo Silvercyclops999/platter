@@ -619,8 +619,8 @@ impl Transcriber {
         if !voice && self.deferring() {
             return 0;
         }
-        let best = store::heard_now(voice);
-        let ids = self.inner.deps.db.read_async(move |c| store::redo_due(c, best, REDO_BATCH)).await.unwrap_or_else(|e| {
+        let (best, model) = (store::heard_now(voice), model_name(self.model(&self.inner.st.lock())));
+        let ids = self.inner.deps.db.read_async(move |c| store::redo_due(c, best, model, REDO_BATCH)).await.unwrap_or_else(|e| {
             tracing::warn!("old transcriptions couldn't be listed: {e}");
             Vec::new()
         });
@@ -644,14 +644,14 @@ impl Transcriber {
     /// songs to do again.
     async fn upkeep_due(&self, official: bool) -> (bool, bool, bool) {
         let before = now_s() - OFFICIAL_RECHECK_S;
-        let best = store::heard_now(self.voice_model().is_some());
+        let (best, model) = (store::heard_now(self.voice_model().is_some()), model_name(self.model(&self.inner.st.lock())));
         self.inner
             .deps
             .db
             .read_async(move |c| {
                 let retime = !user::auto_timed_before(c, engine::TIMING_VERSION, 1)?.is_empty();
                 let due = official && !store::official_due(c, before, 1)?.is_empty();
-                let redo = !store::redo_due(c, best, 1)?.is_empty();
+                let redo = !store::redo_due(c, best, model, 1)?.is_empty();
                 Ok((retime, due, redo))
             })
             .await
@@ -1078,10 +1078,12 @@ impl Transcriber {
     /// Queue songs. Songs asked for now go before the background batch; a
     /// single song goes first. Returns how many were added.
     fn enqueue(&self, ids: Vec<String>, background: bool, check_other: bool, front: bool) -> AppResult<usize> {
-        self.enqueue_as(ids, background, check_other, front, false, false)
+        self.enqueue_as(ids, background, check_other, front, false, false, false)
     }
 
-    fn enqueue_as(&self, ids: Vec<String>, background: bool, check_other: bool, front: bool, batch: bool, follow: bool) -> AppResult<usize> {
+    /// `rush`: a song followed for playback that someone is waiting on.
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_as(&self, ids: Vec<String>, background: bool, check_other: bool, front: bool, batch: bool, follow: bool, rush: bool) -> AppResult<usize> {
         if front { self.check_usable()? } else { self.check_background()? }
         let start_download = {
             let st = self.inner.st.lock();
@@ -1116,8 +1118,10 @@ impl Transcriber {
                     st.batch.total = st.batch.total.saturating_sub(1);
                 }
                 // A song followed for playback goes first but waits like
-                // background work (the pause, a busy computer).
-                let job = Job { track_id: id, background, check_other, now: front && !follow, redo: false, batch, follow };
+                // background work (the pause, a busy computer), unless it's
+                // rushed. Said here, not after: the worker can take the song
+                // the moment it's queued.
+                let job = Job { track_id: id, background, check_other, now: front && (!follow || rush), redo: false, batch, follow };
                 if front {
                     fronts.push(job);
                 } else if background {
@@ -1240,19 +1244,10 @@ impl Transcriber {
                     st.batch.total = st.batch.total.saturating_sub(1);
                 }
             }
-            let _ = self.enqueue_as(vec![id.clone()], false, true, true, false, true);
-            if rush {
-                // Someone is waiting on it: it goes like a song asked for now.
-                let mut st = self.inner.st.lock();
-                if let Some(j) = st.queue.iter_mut().find(|j| j.follow && j.track_id == id) {
-                    j.now = true;
-                }
-                drop(st);
-                self.inner.wake.notify_one();
-            }
+            let _ = self.enqueue_as(vec![id], false, true, true, false, true, rush);
         }
         if !next.is_empty() {
-            let _ = self.enqueue_as(next, false, true, false, false, true);
+            let _ = self.enqueue_as(next, false, true, false, false, true, false);
         }
     }
 
@@ -1284,7 +1279,7 @@ impl Transcriber {
         self.check_background()?;
         self.settle_gpu().await;
         let ids = self.inner.deps.db.read_async(store::unreleased_todo).await?;
-        self.enqueue_as(ids, true, true, false, true, false)
+        self.enqueue_as(ids, true, true, false, true, false, false)
     }
 
     /// These songs in the background, skipping any with lyrics from another
@@ -1863,7 +1858,9 @@ impl Transcriber {
         };
         match res {
             Ok(Ok(s)) => {
-                d.speeds.record(kind, d.gpu.active().is_some(), pcm.len() as f64 / audio::RATE as f64, started.elapsed());
+                // Heard twice (voice and mix), each hearing is half the song's work.
+                let audio_s = pcm.len() as f64 / audio::RATE as f64 / if share == (0, 100) { 1.0 } else { 2.0 };
+                d.speeds.record(kind, d.gpu.active().is_some(), audio_s, started.elapsed());
                 Ok(s)
             }
             Ok(Err(RecognizeError::Cancelled)) => Err(Outcome::Cancelled),
@@ -2007,6 +2004,16 @@ impl Transcriber {
             gpu = self.inner.deps.gpu.active().is_some(),
             "song transcribed"
         );
+        // Done again and nothing came out: the words it has stay, here and
+        // on the user's other devices (it's noted as done, see `run`).
+        if job.redo && found_lines.is_empty() {
+            let id = id.clone();
+            let has = d.db.read_async(move |c| Ok(user::get(c, &id)?.is_some_and(|o| !o.text.trim().is_empty()))).await;
+            if has.unwrap_or(true) {
+                tracing::info!("no words this time: the song keeps the ones it has");
+                return Outcome::Skipped;
+            }
+        }
         let saved = {
             let (id, body, model, now) = (id.clone(), body.clone(), model_name(kind), now_s());
             d.db.write_async(move |c| {
