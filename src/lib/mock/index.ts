@@ -2994,6 +2994,21 @@ export class MockBackend implements Backend {
       return out;
     });
   }
+  /**
+   * "Songs that fit": library songs the playlist doesn't have, its own
+   * artists' first, leaving out what was shown.
+   */
+  playlistFits(id: string, shown: string[], n: number) {
+    return this.delay(() => {
+      const have = new Set(this.fx.playlistTracks.get(id) ?? []);
+      if (!have.size) return [];
+      const skip = new Set([...have, ...shown]);
+      const artists = new Set([...have].map((t) => this.trackById(t)?.artistId));
+      const pool = this.fx.tracks.filter((t) => !skip.has(t.id));
+      const ranked = [...pool.filter((t) => artists.has(t.artistId)), ...pool.filter((t) => !artists.has(t.artistId))];
+      return ranked.slice(0, n);
+    });
+  }
   /** Shuffle for the playing context; remembered for its id. */
   private applyShuffle(shuffle: boolean) {
     if (this.ctxInfo?.id) this.storeShufflePref(this.ctxInfo.id, shuffle);

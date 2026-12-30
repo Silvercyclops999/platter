@@ -1408,3 +1408,9 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 /* Status is said in words, not lit dots. */
 .ph-server__lamp, .ph-signin__pulse { display: none; }
 .ph-server__state.is-on { color: var(--color-accent); }
+
+/* Songs that fit, under your own playlist. */
+.ph-fits { margin-top: 32px; }
+.ph-fits__title { margin-bottom: 2px; }
+.ph-fits__sub { margin: 0 0 8px; font-size: 13px; color: var(--color-text-secondary); }
+.ph-fits__refresh { margin-top: 12px; }

@@ -59,3 +59,17 @@ pub async fn turn_choices(mixes: State<'_, MixService>, track_id: String) -> App
 pub async fn turn_songs(mixes: State<'_, MixService>, track_id: String, mood: String, avoid: Vec<String>) -> AppResult<Vec<String>> {
     mixes.turn_songs(track_id, mood, avoid).await
 }
+
+/// "Songs that fit" a playlist: library songs in its style it doesn't have.
+/// `shown`: songs already offered, left out so Refresh brings new ones.
+#[tauri::command]
+pub async fn playlist_fits(
+    mixes: State<'_, MixService>,
+    id: String,
+    shown: Option<Vec<String>>,
+    n: Option<usize>,
+    salt: Option<u64>,
+) -> AppResult<Vec<crate::model::Track>> {
+    let salt = salt.unwrap_or_else(|| super::service::now_ms() as u64);
+    mixes.playlist_fits(id, shown.unwrap_or_default(), n.unwrap_or(10), salt).await
+}

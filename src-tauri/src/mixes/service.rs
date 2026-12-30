@@ -525,6 +525,43 @@ impl MixService {
 }
 
 impl MixService {
+    /// "Songs that fit" a playlist: `n` library songs in its style that it
+    /// doesn't have, leaving out `shown` (ones on screen already). Songs the
+    /// explicit and fan edit settings hide stay out.
+    pub async fn playlist_fits(&self, playlist_id: String, shown: Vec<String>, n: usize, salt: u64) -> AppResult<Vec<crate::model::Track>> {
+        let n = n.clamp(1, 50);
+        let db = self.inner.db.clone();
+        let page = db.read_async(move |c| crate::db::queries::playlist_page(c, &playlist_id)).await?;
+        let ids: Vec<String> = page.tracks.iter().map(|t| t.id.clone()).collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let s = self.clone();
+        let picked = blocking(move || {
+            let lib = s.lib()?;
+            let taste = engine::Taste::at(&lib, now_ms());
+            let seeds = radio::fits_seeds(&ids);
+            let mut avoid: HashSet<String> = ids.into_iter().collect();
+            avoid.extend(shown);
+            // A few spare, for any the settings hide.
+            Ok(radio::fits(&lib, &taste, &seeds, &avoid, n + 5, salt)
+                .into_iter()
+                .map(|t| lib.tracks[taste.playing(t) as usize].id.clone())
+                .collect::<Vec<_>>())
+        })
+        .await?;
+        let view = db.tag_view();
+        db.read_async(move |c| {
+            let mut t = crate::db::queries::tracks_by_ids(c, &picked)?;
+            crate::tags::store::drop_hidden(c, &mut t, view)?;
+            t.truncate(n);
+            Ok(t)
+        })
+        .await
+    }
+}
+
+impl MixService {
     /// The moods the next songs can turn toward from this song.
     pub async fn turn_choices(&self, track_id: String) -> AppResult<Vec<super::turn::TurnChoice>> {
         let s = self.clone();
