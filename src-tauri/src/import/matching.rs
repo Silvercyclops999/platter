@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::SongIn;
 use crate::db::merge::Rank;
 use crate::error::AppResult;
-use crate::identity::index::{Candidate, lookup};
+use crate::identity::index::{Candidate, lookup_from};
 use crate::identity::{Context, MatchKind, SongKey, Tier, fold};
 
 /// Most candidates kept for the review queue.
@@ -94,13 +94,22 @@ pub fn key_of(s: &SongIn) -> SongKey {
 /// version notes and album.
 pub fn song_key(s: &SongIn) -> String {
     let k = key_of(s);
-    format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", k.artist_fold, k.title_fold, k.version_fold, k.album_fold)
+    let artist = fold::fold_artist_as_written(&s.artist);
+    format!("{artist}\u{1f}{}\u{1f}{}\u{1f}{}", k.title_fold, k.version_fold, k.album_fold)
 }
 
 /// Decides from the ranked candidates (best first, as `identity::index::lookup`
 /// gives them).
 pub fn decide(cands: &[Candidate], album_known: bool) -> Outcome {
-    let Some(best) = cands.first() else { return Outcome::missing() };
+    let Some(mut best) = cands.first() else { return Outcome::missing() };
+    // The same song on the same album, only longer or shorter: an album's
+    // pressings differ, and it's still the one they mean.
+    let other_length = |c: &Candidate| c.same_album && c.matched.is_other_length();
+    if best.matched.kind == MatchKind::OtherVersion
+        && let Some(c) = cands.iter().find(|c| other_length(c))
+    {
+        best = c;
+    }
     let ids: Vec<String> = cands.iter().take(MAX_CANDIDATES).map(|c| c.track_id.clone()).collect();
     let m = best.matched;
     let matched = |confidence| Outcome {
@@ -111,6 +120,9 @@ pub fn decide(cands: &[Candidate], album_known: bool) -> Outcome {
         candidates: ids.clone(),
     };
     let unsure = || Outcome { status: Status::Unsure, track_id: None, tier: Some(m.tier), confidence: m.confidence, candidates: ids.clone() };
+    if other_length(best) {
+        return matched(m.confidence);
+    }
     if m.kind == MatchKind::OtherVersion {
         return unsure();
     }
@@ -147,24 +159,46 @@ impl<'a> Matcher<'a> {
         Self { c, ranks, seen: HashMap::new() }
     }
 
+    /// The library song a play or a list's song is.
     pub fn find(&mut self, s: &SongIn) -> AppResult<Outcome> {
-        let sk = format!("{}\u{1f}{}", song_key(s), s.isrc.as_deref().unwrap_or(""));
+        self.look(s, false)
+    }
+
+    /// [`Matcher::find`] for a song the user wants to have: a leak of it
+    /// with a note saying so isn't the released song.
+    pub fn find_released(&mut self, s: &SongIn) -> AppResult<Outcome> {
+        self.look(s, true)
+    }
+
+    fn look(&mut self, s: &SongIn, released: bool) -> AppResult<Outcome> {
+        let sk = format!("{}\u{1f}{}\u{1f}{released}", song_key(s), s.isrc.as_deref().unwrap_or(""));
         if let Some(o) = self.seen.get(&sk) {
             return Ok(o.clone());
         }
-        let key = key_of(s);
-        let cands = lookup(self.c, &key, Context::Single, &self.ranks)?;
-        let album_known = !key.album_fold.is_empty();
-        let mut o = decide(&cands, album_known);
+        let candidates = |s: &SongIn| -> AppResult<Vec<Candidate>> {
+            let mut l = lookup_from(self.c, &key_of(s), Context::Single, &self.ranks, s.album.as_deref())?;
+            l.retain(|c| !(released && c.leak));
+            Ok(l)
+        };
+        let album_known = !key_of(s).album_fold.is_empty();
+        let mut o = decide(&candidates(s)?, album_known);
         // "A, B" may be several artists or one name with a comma in it:
         // the whole name first, then the first of them.
         if o.status == Status::Missing
             && let Some(first) = first_of_several(&s.artist)
         {
             let one = SongIn { artist: first.to_string(), ..s.clone() };
-            let key = key_of(&one);
-            let cands = lookup(self.c, &key, Context::Single, &self.ranks)?;
-            o = decide(&cands, album_known);
+            o = decide(&candidates(&one)?, album_known);
+        }
+        // Filed under another of the artists it credits. The title alone
+        // isn't enough there: the length or the album has to agree too.
+        for name in &s.also {
+            if o.status != Status::Missing {
+                break;
+            }
+            let mut l = candidates(&SongIn { artist: name.clone(), ..s.clone() })?;
+            l.retain(|c| c.same_album || (c.matched.kind == MatchKind::SameRecording && c.matched.confidence >= 85));
+            o = decide(&l, album_known);
         }
         self.seen.insert(sk, o.clone());
         Ok(o)
@@ -178,13 +212,29 @@ pub fn first_of_several(artist: &str) -> Option<&str> {
     (!first.is_empty() && first.len() < artist.trim().len()).then_some(first)
 }
 
-/// Whether the library has an album by this artist with this title.
-pub fn album_found(c: &Connection, artist: &str, album: &str) -> AppResult<bool> {
+/// Whether the library has an album with this title by this artist, or by
+/// one of the others it's credited to.
+pub fn album_found(c: &Connection, artist: &str, also: &[String], album: &str) -> AppResult<bool> {
+    for a in std::iter::once(artist).chain(also.iter().map(String::as_str)) {
+        if album_by(c, a, album)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn album_by(c: &Connection, artist: &str, album: &str) -> AppResult<bool> {
     let a = fold::fold_artist(artist);
     let t = fold::fold_album(album);
     if t.is_empty() {
         return Ok(false);
     }
     let mut st = c.prepare_cached("SELECT 1 FROM song_index WHERE artist_fold = ?1 AND album_fold = ?2 AND unreleased = 0 LIMIT 1")?;
-    Ok(st.exists(rusqlite::params![a, t])?)
+    if st.exists(rusqlite::params![a, t])? {
+        return Ok(true);
+    }
+    match fold::filed_under(&a) {
+        Some(member) => Ok(st.exists(rusqlite::params![member, t])?),
+        None => Ok(false),
+    }
 }

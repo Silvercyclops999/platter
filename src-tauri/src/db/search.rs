@@ -734,6 +734,17 @@ fn search_artists(c: &Connection, q: &ParsedQuery, fts: &str, now: i64, n: usize
         let s = score(t, in_title, a.view_count, None, a.title.len(), now) + bonus + artist_bias(q, t, &a.title);
         v.push(Scored { item: a, score: s });
     }
+    // The name they go by now finds the one the library has them under.
+    let typed = crate::identity::fold::fold_artist_as_written(&q.norm);
+    if let Some((_, old)) = crate::identity::fold::RENAMED.iter().find(|(new, _)| *new == typed) {
+        let mut st = c.prepare_cached(&format!("SELECT {ARTIST_COLS} FROM artists ar WHERE ar.title = ?1 COLLATE NOCASE"))?;
+        for a in st.query_map([old], row_artist)? {
+            let a = a?;
+            let s = score(Tier::Exact, true, a.view_count, None, typed.len(), now) + artist_bias(q, Tier::Exact, &a.title);
+            v.retain(|x| x.item.id != a.id);
+            v.push(Scored { item: a, score: s });
+        }
+    }
     Ok(rank(v, n))
 }
 
@@ -902,9 +913,12 @@ fn named_artist_songs(c: &Connection, q: &ParsedQuery, artist: &Artist, now: i64
         None => Default::default(),
     };
     let known_as = |title: &str| known.get(&popular::normalize_title(title)).copied().unwrap_or(0.0);
-    let mut st = c.prepare_cached("SELECT id, title, view_count, last_viewed_at FROM tracks WHERE artist_id = ?1")?;
+    let ids = serde_json::to_string(&super::merge::names_of(c, &artist.id)?).unwrap_or_else(|_| "[]".into());
+    let mut st = c.prepare_cached(
+        "SELECT id, title, view_count, last_viewed_at FROM tracks WHERE artist_id IN (SELECT value FROM json_each(?1))",
+    )?;
     let mut songs: Vec<(String, f64)> = st
-        .query_map([&artist.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, u32>(2)?, r.get::<_, Option<i64>>(3)?)))?
+        .query_map([&ids], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, u32>(2)?, r.get::<_, Option<i64>>(3)?)))?
         .map(|r| r.map(|(id, title, plays, last)| (id, score(Tier::WordPrefix, false, plays, last, title.len(), now) + known_as(&title))))
         .collect::<Result<_, _>>()?;
     songs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -1192,12 +1206,17 @@ pub(crate) fn search_conn(
     if let Some(f) = found.playlists.first() {
         consider(f.score, SearchHit { playlist: Some(f.item.clone()), ..hit(SearchKind::Playlist) });
     }
-    out.artists = found.artists.into_iter().map(|s| s.item).collect();
+    out.artists = super::merge::show_joined(c, found.artists.into_iter().map(|s| s.item).collect())?;
     out.albums = found.albums.into_iter().map(|s| s.item).collect();
     out.songs = found.songs.into_iter().map(|s| s.item).collect();
     out.playlists = found.playlists.into_iter().map(|s| s.item).collect();
     if filter == SearchFilter::All {
         out.top = top.map(|(_, h)| h);
+        if let Some(a) = out.top.as_mut().and_then(|h| h.artist.as_mut())
+            && let Some(shown) = super::merge::show_joined(c, vec![a.clone()])?.pop()
+        {
+            *a = shown;
+        }
     }
     out.took_ms = start.elapsed().as_secs_f64() * 1000.0;
     Ok(out)

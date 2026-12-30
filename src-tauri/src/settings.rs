@@ -3680,6 +3680,10 @@ pub async fn apply_patch(
         // Every list shows another server's music now.
         ev.library_changed();
     }
+    if patch.artist_aliases_auto.is_some() {
+        // The library shows them as one artist, or two again, right away.
+        crate::stats::aliases::rejoin(settings.db()).await;
+    }
     if patch.libraries.is_some() {
         // Read the libraries now included; drop the ones left out.
         if let Err(e) = settings.db().start_sync(false) {

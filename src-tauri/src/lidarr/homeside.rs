@@ -186,6 +186,7 @@ impl SharedMode {
             files: 0,
             curated_files: 0,
             excluded: false,
+            beside: false,
             release_groups: self.release_groups,
         }
     }

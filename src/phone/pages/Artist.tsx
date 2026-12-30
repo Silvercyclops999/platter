@@ -14,6 +14,7 @@ import { isCreditId } from "../../lib/credits";
 import { plural } from "../../lib/format";
 import type { Settings } from "../../lib/types";
 import { useLoad, useReload } from "../../lib/useLoad";
+import { useShownArtist } from "../../lib/useShownArtist";
 import { photoPath, POPULAR_WAIT_MS, type DiscographyFilter } from "../../pages/artist";
 import { useCatalogueFans } from "../../pages/catalogue";
 import { eraRange, showEraCards } from "../../pages/era";
@@ -81,6 +82,7 @@ function Shelf({ title, onAll, children }: { title: string; onAll?: () => void; 
 
 export function PhoneArtist({ id }: { id: string }) {
   const { data: loaded, error, retry } = useLoad(() => backend.artistPage(id), [id]);
+  useShownArtist(id, loaded?.artist.id);
   // Asked again when the ranking changes or everyone's list arrives.
   const { data, reload } = useReload(loaded, () => backend.artistPage(id));
   const rank = useSettings((s) => topRank(s.settings));

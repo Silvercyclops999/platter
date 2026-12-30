@@ -200,6 +200,8 @@ pub async fn artist_page(
 ) -> AppResult<ArtistPage> {
     use tauri::Manager;
     let source = db.popular_source();
+    // One artist under two names in the library has one page.
+    let id = db.read_async(move |c| super::merge::shown_as(c, &id)).await?;
     let key = id.clone();
     let view = db.tag_view();
     let server = db.server_view();

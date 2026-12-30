@@ -178,6 +178,7 @@ pub struct ArtistMode {
     pub files: usize,
     pub curated_files: usize,
     pub excluded: bool,
+    pub beside: bool,
     /// The library release groups (Protected artists' groups are protected).
     #[serde(skip)]
     pub release_groups: Vec<String>,
@@ -193,7 +194,7 @@ impl ArtistMode {
 pub fn artist_key(mbid: Option<&str>, name: &str) -> String {
     match mbid.map(|m| m.trim().to_ascii_lowercase()).filter(|m| crate::artistinfo::is_mbid(m)) {
         Some(m) => m,
-        None => format!("name:{}", fold_artist(name)),
+        None => format!("name:{}", crate::identity::fold::fold_artist_as_written(name)),
     }
 }
 
@@ -263,6 +264,7 @@ pub fn assign(inp: &ModeInputs) -> Vec<ArtistMode> {
             files: a.files,
             curated_files: n,
             excluded: is_excluded,
+            beside: false,
             release_groups: a.albums.iter().filter_map(|x| x.release_group.as_ref().map(|r| r.to_ascii_lowercase())).collect(),
         });
     }
@@ -290,6 +292,7 @@ pub fn assign(inp: &ModeInputs) -> Vec<ArtistMode> {
             files: 0,
             curated_files: 0,
             excluded: false,
+            beside: false,
             release_groups: Vec::new(),
         });
     }

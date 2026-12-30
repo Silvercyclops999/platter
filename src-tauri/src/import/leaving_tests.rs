@@ -123,7 +123,7 @@ fn title(n: usize) -> String {
 }
 
 fn one(n: usize) -> SongIn {
-    SongIn { artist: "Low Tide".into(), title: title(n), album: Some("Shoreline".into()), duration_ms: Some(200_000), isrc: None, service_id: Some(format!("x:track:{n}")) }
+    SongIn { artist: "Low Tide".into(), title: title(n), album: Some("Shoreline".into()), duration_ms: Some(200_000), service_id: Some(format!("x:track:{n}")), ..Default::default() }
 }
 
 /// A library of 60 songs, with the account brought over.

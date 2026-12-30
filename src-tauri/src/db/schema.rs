@@ -1521,6 +1521,17 @@ CREATE TABLE IF NOT EXISTS lyrics_auto_tried (
     heard    INTEGER NOT NULL
 ) WITHOUT ROWID;
 "#,
+    // v59: "Ye" folds to "kanye west" (identity::fold::RENAMED), so what was
+    // brought over under the new name finds the music filed under the old
+    // one. Plays are folded again by import::played::fill_folds.
+    r#"
+UPDATE import_songs SET artist_fold = 'kanye west' WHERE artist_fold = 'ye';
+UPDATE imported_plays SET title_fold = NULL WHERE artist_fold = 'ye';
+-- The other artists a song or album credits (a JSON list), to find music
+-- filed under one of them.
+ALTER TABLE import_songs ADD COLUMN also TEXT;
+ALTER TABLE import_albums ADD COLUMN also TEXT;
+"#,
 ];
 
 #[cfg(test)]

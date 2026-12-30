@@ -101,6 +101,80 @@ async fn protected_and_blocked_artists_are_left_out() {
     }
 }
 
+/// Lidarr has a folder of its own for the artist, so what the library lacks
+/// comes in and what it has is left alone.
+fn beside(name: &str, mbid: &str, groups: &[&str]) -> LeftOut {
+    LeftOut {
+        beside: [crate::identity::fold::fold_artist(name), mbid.to_string()].into(),
+        groups: groups.iter().map(|g| g.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn an_artist_with_a_folder_of_their_own_gets_what_the_library_lacks() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
+    let w = brought_without(without("Low Tide", Some(MBID), Why::Protected)).await;
+    w.getter.credits.lock().insert("Shoreline".into(), MBID.into());
+    w.bring.get_everything().await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"], "not while there's no folder apart");
+    // Left out by MusicBrainz's word before too.
+    w.db.write(|c| {
+        c.execute("INSERT OR REPLACE INTO import_bring_albums (key, artist, album, asked_at, state) VALUES (?1, 'Low Tide', 'Shoreline', 1, 'protected')", ["low tide\u{1f}shoreline"])?;
+        Ok(())
+    })
+    .unwrap();
+    *w.getter.left.lock() = Some(beside("Low Tide", MBID, &[]));
+    w.bring.pass().await;
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static", "Shoreline"], "by itself, like the rest");
+}
+
+#[tokio::test]
+async fn an_album_the_library_has_some_of_is_never_got_again_beside_it() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
+    let w = brought_without(beside("Low Tide", MBID, &[])).await;
+    w.getter.credits.lock().insert("Shoreline".into(), MBID.into());
+    // One of its songs is here; the two wanted ones aren't.
+    w.db.write(|c| {
+        super::bring_tests::album(c, "al2", "Low Tide", "Shoreline (Deluxe)");
+        super::bring_tests::song(c, "3", "al2", "Shoreline (Deluxe)", "Low Tide", "Driftwood");
+        crate::identity::index::rebuild(c)?;
+        Ok(())
+    })
+    .unwrap();
+    let a = album(&w, "Shoreline").await;
+    assert_eq!((a.group, a.state, a.reason.as_deref()), (Group::Protected, AlbumState::Missing, Some(bring::HAVE)));
+    w.bring.get_everything().await.unwrap();
+    w.bring.get(Ask::These(vec![a.key])).await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"], "not even by name");
+}
+
+#[tokio::test]
+async fn an_album_the_library_has_under_another_title_is_caught_by_its_release_group() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
+    let left = beside("Low Tide", MBID, &["rg-shore"]);
+    assert_eq!(left.by_id("RG-Shore", [MBID]), Some(Why::Have));
+    assert_eq!(left.by_id("rg-shore", ["someone"]), Some(Why::Protected));
+    assert_eq!(left.by_id("rg-new", [MBID]), None);
+    let mut l = left.clone();
+    l.add("", Some("rg-new"), Why::Blocked);
+    assert_eq!(l.by_id("rg-new", [MBID]), Some(Why::Blocked), "an album on the exclusion list by itself");
+    let w = brought_without(left).await;
+    w.db.write(|c| {
+        c.execute("INSERT INTO import_bring_albums (key, artist, album, asked_at, state) VALUES (?1, 'Low Tide', 'Shoreline', 1, 'have')", ["low tide\u{1f}shoreline"])?;
+        Ok(())
+    })
+    .unwrap();
+    w.bring.get_everything().await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"]);
+    let a = album(&w, "Shoreline").await;
+    assert_eq!((a.group, a.reason.as_deref()), (Group::Protected, Some(bring::HAVE)));
+}
+
 #[tokio::test]
 async fn an_artist_protected_a_moment_ago_is_left_out() {
     let w = brought().await;

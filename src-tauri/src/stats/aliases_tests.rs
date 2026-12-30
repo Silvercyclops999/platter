@@ -321,3 +321,55 @@ fn the_joined_top_list_keeps_its_limit_in_range() {
     assert_eq!(top_artists(&c, year(2025), u32::MAX).unwrap().len(), 2);
 }
 
+
+/// The library shows them once, with the albums of both on one page.
+#[test]
+fn the_library_shows_one_artist_with_the_albums_of_both_names() {
+    use crate::db::{PopularSource, SearchFilter};
+    use crate::db::{merge, queries, search};
+    let mut c = db();
+    act(&c, "1", "Kanye West", None);
+    act(&c, "2", "Ye", None);
+    act(&c, "3", "Northwind", Some("aaaa0000-0000-4000-8000-000000000001"));
+    act(&c, "4", "The Northwinds", Some("aaaa0000-0000-4000-8000-000000000001"));
+    act(&c, "5", "Yearling", None);
+    // Kanye West has one more album, so that's the name shown.
+    c.execute("INSERT INTO albums (id, title, sort_title, artist_id, artist_title) VALUES ('al1b', 'Second', 'Second', '1', 'Kanye West')", []).unwrap();
+    assert_eq!(merge::rejoin_artists(&mut c).unwrap(), 2);
+    assert_eq!(merge::shown_as(&c, "2").unwrap(), "1");
+    assert_eq!(merge::shown_as(&c, "1").unwrap(), "1");
+    assert_eq!(merge::names_of(&c, "2").unwrap(), ["2", "1"]);
+    assert_eq!(merge::names_of(&c, "5").unwrap(), ["5"]);
+    let page = queries::artist_page_with(&c, "1", PopularSource::MyPlays, None).unwrap();
+    let mut albums: Vec<&str> = page.sections.iter().flat_map(|s| s.albums.iter().map(|a| a.id.as_str())).collect();
+    albums.sort();
+    assert_eq!(albums, ["al1", "al1b", "al2"]);
+    assert_eq!(queries::artist_albums(&c, "2", 10).unwrap().len(), 3);
+    // A name typed as it is now opens the artist, first, once.
+    let shown = |c: &Connection, q: &str| -> Vec<String> {
+        let r = search::search_conn(c, &Default::default(), 1, q, SearchFilter::All, None, 0, true, true).unwrap();
+        r.artists.into_iter().map(|a| a.title).collect()
+    };
+    assert_eq!(shown(&c, "ye")[0], "Kanye West");
+    assert!(!shown(&c, "ye").contains(&"Ye".to_string()));
+    assert_eq!(shown(&c, "kanye west"), ["Kanye West"]);
+    // The same when the library only has the older name.
+    c.execute("DELETE FROM artists WHERE id = '2'", []).unwrap();
+    merge::rejoin_artists(&mut c).unwrap();
+    assert_eq!(shown(&c, "ye")[0], "Kanye West");
+}
+
+#[test]
+fn the_library_keeps_artists_apart_when_told_to() {
+    use crate::db::merge;
+    let (_d, h, a) = renamed_handle();
+    let joined = || h.write(merge::rejoin_artists).unwrap();
+    assert_eq!(joined(), 1);
+    a.apart("northwind", "Northwind", "the northwinds", "The Northwinds", true).unwrap();
+    assert_eq!(joined(), 0);
+    a.apart("northwind", "Northwind", "the northwinds", "The Northwinds", false).unwrap();
+    assert_eq!(joined(), 1);
+    // By hand, whatever the ids say.
+    a.set("copper hollow", "Copper Hollow", "northwind", "Northwind", true).unwrap();
+    assert_eq!(joined(), 2);
+}

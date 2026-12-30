@@ -19,6 +19,7 @@ import { artUrl, backend } from "../lib/backend";
 import { toast } from "../stores/toasts";
 import { isCreditId } from "../lib/credits";
 import { useLoad, useReload } from "../lib/useLoad";
+import { useShownArtist } from "../lib/useShownArtist";
 import { useArtTint } from "../lib/useTint";
 import type { Album, Artist, ArtistPage as ArtistPageData, Era, PopularElsewhere, Track } from "../lib/types";
 import { tapToPlay } from "../stores/taps";
@@ -72,6 +73,7 @@ export function ArtistPage({ id, era, catalogue }: { id: string; era?: string; c
 
 function ArtistView({ id, era: eraName }: { id: string; era?: string }) {
   const { data: loaded, error, retry } = useLoad(() => backend.artistPage(id), [id]);
+  useShownArtist(id, loaded?.artist.id, eraName);
   // The header's play count matches the stats strip: imported history counts
   // too, so an artist played elsewhere doesn't read "0 plays".
   const itemStats = useItemStats("artist", id);
