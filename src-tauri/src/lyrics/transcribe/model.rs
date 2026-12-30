@@ -35,10 +35,9 @@ impl ModelKind {
     /// Smallest first (the lyrics check takes the first one installed).
     pub const ALL: [ModelKind; 3] = [ModelKind::Small, ModelKind::Medium, ModelKind::Turbo];
 
-    /// The model for someone who hasn't picked one: Turbo with a graphics
-    /// card in use, else Small.
+    /// The model for someone who hasn't picked one (see [`super::setup`]).
     pub fn default_for(gpu: bool) -> ModelKind {
-        if gpu { ModelKind::Turbo } else { ModelKind::Small }
+        super::setup::Setup::here(gpu).model
     }
 
     /// Hears every language (the others are English only).

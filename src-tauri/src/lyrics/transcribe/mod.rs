@@ -16,6 +16,7 @@
 //! - [`speed`]  how fast each model has been here, per device
 //! - [`pace`]   threads, the busy pause and the breather between songs
 //! - [`voice`]  the singing separated from the music first, on a graphics card
+//! - [`setup`]  how songs are written down on each kind of device
 //! - [`quiet`]  the separated voice's quiet parts, hushed and checked
 //! - [`align`]  lyrics found without timing, lined up to what was heard
 //! - [`lines`]  timed words to lyric lines and LRC
@@ -32,6 +33,8 @@ pub mod lines;
 pub mod model;
 pub mod pace;
 pub mod quiet;
+pub mod score;
+pub mod setup;
 pub mod speed;
 pub mod store;
 pub mod voice;
@@ -416,6 +419,8 @@ pub struct Deps {
     pub speeds: Arc<speed::Speeds>,
     /// The voice separated from the music first, on a graphics card.
     pub voice: Option<VoiceDeps>,
+    /// How songs are written down here (None: as [`setup::Setup::here`] says).
+    pub setup: Option<setup::Setup>,
 }
 
 /// What separating the voice needs: the separator (the speech helper) and
@@ -535,6 +540,12 @@ impl Transcriber {
     pub fn set_defer(&self, f: Arc<dyn Fn() -> bool + Send + Sync>) {
         *self.inner.defer.write() = Some(f);
         self.inner.wake.notify_one();
+    }
+
+    /// How songs are written down here now.
+    fn setup(&self) -> setup::Setup {
+        let d = &self.inner.deps;
+        d.setup.unwrap_or_else(|| setup::Setup::here(d.gpu.active().is_some()))
     }
 
     fn deferring(&self) -> bool {
@@ -1190,7 +1201,7 @@ impl Transcriber {
     /// session): the words land on the beat better than from the mix.
     pub fn hears_voice(&self) -> bool {
         let d = &self.inner.deps;
-        self.writes_here() && d.voice.is_some() && !self.inner.voice.off.load(Ordering::Relaxed) && d.gpu.active().is_some()
+        self.writes_here() && d.voice.is_some() && self.setup().voice && !self.inner.voice.off.load(Ordering::Relaxed) && d.gpu.active().is_some()
     }
 
     async fn follow_as(&self, playing: Option<String>, next: Vec<String>, ahead: usize, rush: bool) {
@@ -1456,7 +1467,7 @@ impl Transcriber {
     /// its download when it's missing (that song is heard as it is).
     fn voice_model(&self) -> Option<std::path::PathBuf> {
         let d = &self.inner.deps;
-        let v = d.voice.as_ref()?;
+        let v = d.voice.as_ref().filter(|_| self.setup().voice)?;
         if self.inner.voice.off.load(Ordering::Relaxed) || d.gpu.active().is_none() {
             return None;
         }
@@ -1792,7 +1803,7 @@ impl Transcriber {
                 tracing::warn!("the song's title wasn't readable for the transcription: {e}");
                 None
             });
-            engine::Hints::for_song(kind, song.as_ref().map(|s| s.0.as_str()), song.as_ref().and_then(|s| s.1.as_deref()))
+            self.setup().hints(kind, song.as_ref().map(|s| s.0.as_str()), song.as_ref().and_then(|s| s.1.as_deref()))
         };
         let segments = match self.recognize(&id, &model_path, kind, &heard_as, threads, &hints, cancel).await {
             Ok(segments) => segments,

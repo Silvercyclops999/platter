@@ -1460,6 +1460,7 @@ pub fn run() {
                         separator: transcription.clone(),
                         models: tr::model::ModelStore::new(data_dir.join("models"), tr::voice::catalogue(), tr::model::os_free_space()),
                     }),
+                    setup: None,
                 });
                 // Song analysis for Automix: at idle, with the same busy check.
                 {
