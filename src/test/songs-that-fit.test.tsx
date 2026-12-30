@@ -77,6 +77,16 @@ describe("songs that fit, on the computer", () => {
     expect(ask.mock.calls[1][1]).toEqual(firstIds);
   });
 
+  it("once every song is added, the section stays with Refresh", async () => {
+    const pl = await playlistOf(2);
+    vi.spyOn(mock, "playlistFits").mockImplementationOnce(async (_id, shown) => mock.fx.tracks.filter((t) => !shown.includes(t.id)).slice(20, 21));
+    render(<PlaylistPage id={pl.id} />);
+    const list = await fitsList();
+    fireEvent.click(within(list).getByRole("button", { name: /^Add / }));
+    expect(await screen.findByText("That's all for now. Refresh for others.", undefined, SLOW)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
+  });
+
   it("a song plays from its cover", async () => {
     const pl = await playlistOf(2);
     const play = vi.spyOn(player, "playTracks").mockResolvedValue(undefined);

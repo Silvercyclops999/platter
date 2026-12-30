@@ -3017,7 +3017,7 @@ export class MockBackend implements Backend {
       const ranked = [...pool.filter((t) => artists.has(t.artistId)), ...pool.filter((t) => !artists.has(t.artistId))];
       // One song once, whatever versions there are.
       const seen = new Set<string>();
-      return ranked.filter((t) => !seen.has(`${t.title}|${t.trackArtist ?? t.artistTitle}`) && !!seen.add(`${t.title}|${t.trackArtist ?? t.artistTitle}`)).slice(0, n);
+      return ranked.filter((t) => !seen.has(t.title) && !!seen.add(t.title)).slice(0, n);
     });
   }
   /**

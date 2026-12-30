@@ -2670,7 +2670,6 @@ export interface ShareInfo {
   public: PublicLinkState;
 }
 
-/** A platter:// link that was opened (`deep_link_take`). */
 /** What a music link from another app points at (pasted into Search). */
 export interface LinkFind {
   kind: "song" | "album" | "artist";
@@ -2682,6 +2681,7 @@ export interface LinkFind {
   query: string;
 }
 
+/** A platter:// link that was opened (`deep_link_take`). */
 export interface DeepLinkOpen {
   status: "open" | "notInLibrary" | "invalid";
   kind: ShareKind | null;

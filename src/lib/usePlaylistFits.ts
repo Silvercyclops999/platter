@@ -15,6 +15,8 @@ export interface PlaylistFits {
   /** Add one: it leaves the list and isn't offered again. */
   add: (track: Track) => Promise<void>;
   refreshing: boolean;
+  /** Songs were offered on this visit (so the section stays, with Refresh, once they're all added). */
+  offered: boolean;
 }
 
 /**
@@ -27,6 +29,7 @@ export function usePlaylistFits(playlist: Pick<Playlist, "id" | "title" | "thumb
   const active = on && !!id && songCount > 0;
   const [songs, setSongs] = useState<Track[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [offered, setOffered] = useState(false);
   const shown = useRef<string[]>([]);
   const seq = useRef(0);
 
@@ -40,6 +43,7 @@ export function usePlaylistFits(playlist: Pick<Playlist, "id" | "title" | "thumb
         (got) => {
           if (n !== seq.current) return;
           shown.current = [...shown.current, ...got.map((t) => t.id)];
+          if (got.length) setOffered(true);
           setSongs(got);
           setRefreshing(false);
         },
@@ -56,6 +60,7 @@ export function usePlaylistFits(playlist: Pick<Playlist, "id" | "title" | "thumb
   // Once per playlist (and when it gets its first song), not on every edit.
   useEffect(() => {
     setSongs(null);
+    setOffered(false);
     if (active) load(true);
   }, [active, load]);
 
@@ -70,5 +75,5 @@ export function usePlaylistFits(playlist: Pick<Playlist, "id" | "title" | "thumb
   );
 
   if (!active) return null;
-  return { songs, refresh: () => load(false), add, refreshing };
+  return { songs, refresh: () => load(false), add, refreshing, offered };
 }

@@ -39,6 +39,9 @@ export function fromLinkText(f: LinkFind): string {
   return `From the link: ${what}`;
 }
 
+/** Wait after the last change before a link is looked up. */
+export const LINK_SETTLE_MS = 250;
+
 export const LINK_LOOKING = "Looking up that link…";
 export const LINK_FAILED = "Couldn't tell what that link is. Try typing the song's name instead.";
 
@@ -66,16 +69,20 @@ export function useLinkSearch(text: string, replace: (query: string) => void): L
     if (!link) return;
     let alive = true;
     setFailedFor(null);
-    backend.musicLinkFind(link).then(
-      (f) => {
-        if (!alive) return;
-        useMusicLinks.setState({ from: f });
-        replaceRef.current(f.query);
-      },
-      () => alive && setFailedFor(link),
-    );
+    // A moment's wait, so a link typed by hand is looked up once, not per letter.
+    const t = setTimeout(() => {
+      backend.musicLinkFind(link).then(
+        (f) => {
+          if (!alive) return;
+          useMusicLinks.setState({ from: f });
+          replaceRef.current(f.query);
+        },
+        () => alive && setFailedFor(link),
+      );
+    }, LINK_SETTLE_MS);
     return () => {
       alive = false;
+      clearTimeout(t);
     };
   }, [link]);
   const from = useMusicLinks((s) => (s.from && s.from.query === text.trim() ? s.from : null));

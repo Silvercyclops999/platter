@@ -300,12 +300,12 @@ impl ShareService {
         Ok(ShareInfo { app_link: link::for_item(kind, id, at_seconds, tag.as_deref()), public: self.status(&item) })
     }
 
-    /// Find the public link for a released song or album.
     /// What a music link from another app points at (see [`elsewhere`]).
     pub async fn link_find(&self, text: &str) -> AppResult<elsewhere::LinkFind> {
         elsewhere::find(self.inner.http.as_ref(), text).await
     }
 
+    /// Find the public link for a released song or album.
     pub async fn public_link(&self, kind: ShareKind, id: &str) -> AppResult<String> {
         let item = self.item(kind, id).await?.ok_or_else(|| AppError::NotFound(MSG_NOT_IN_LIBRARY.into()))?;
         match self.status(&item) {

@@ -11,7 +11,7 @@ import { player } from "../stores/player";
  */
 export function SongsThatFit({ playlist, songCount }: { playlist: Playlist; songCount: number }) {
   const fits = usePlaylistFits(playlist, songCount);
-  if (!fits || (fits.songs && fits.songs.length === 0 && !fits.refreshing)) return null;
+  if (!fits || (fits.songs && fits.songs.length === 0 && !fits.offered)) return null;
   const { songs } = fits;
   return (
     <section className="pl-finder pl-fits" aria-labelledby="pl-fits-title" aria-busy={!songs || fits.refreshing}>
@@ -23,6 +23,7 @@ export function SongsThatFit({ playlist, songCount }: { playlist: Playlist; song
           <p className="pl-fits__sub">From your library, in the style of this playlist</p>
         </div>
       </div>
+      {songs && songs.length === 0 && <p className="pl-finder__none">That's all for now. Refresh for others.</p>}
       <ul className="pl-finder__list" aria-label="Songs that fit">
         {songs
           ? songs.map((t) => (
