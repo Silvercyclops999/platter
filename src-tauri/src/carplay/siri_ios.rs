@@ -569,10 +569,21 @@ fn work_out(app: &AppHandle<Wry>, ask: &SiriAsk) -> Option<Decided> {
     near.map(decided)
 }
 
+/// Whether a song you don't have can be got (or, on someone else's server,
+/// asked for), so Siri doesn't promise one that can't.
+fn can_get(app: &AppHandle<Wry>) -> bool {
+    let (Some(db), Some(lidarr)) = (app.try_state::<DbHandle>(), app.try_state::<crate::lidarr::Lidarr>()) else { return false };
+    crate::settings::load(&db).lidarr_tap_to_get && (!lidarr.is_owner() || lidarr.status().usable())
+}
+
 /// The song asked for among music you don't have, to get through Lidarr.
 /// With something close in the library (`near`) the look is a short one.
 fn catalogue(app: &AppHandle<Wry>, ask: &SiriAsk, near: bool) -> Option<TapInput> {
     let query = siri::catalogue_query(ask)?;
+    if !can_get(app) {
+        tracing::info!("Siri: getting songs isn't set up");
+        return None;
+    }
     let discover = app.try_state::<crate::discover::Discover>()?.inner().clone();
     let wait = if near { LOOKUP_WAIT / 2 } else { LOOKUP_WAIT };
     let look = async move { tokio::time::timeout(wait, discover.search_part(&query, "songs")).await };
@@ -601,41 +612,51 @@ fn act_play(app: &AppHandle<Wry>, d: Decided) -> bool {
     let Some(player) = app.try_state::<PlayerHandle>().map(|p| p.inner().clone()) else { return false };
     match d {
         Decided::Resume => started(async move { player.resume().await }),
-        Decided::Play(p) => started(async move {
-            match (p.queue, p.start_track_id.clone()) {
-                (SiriQueue::Now, start) => player.play_context_from(p.context, start, None, Some(p.shuffle)).await?,
-                (SiriQueue::Next, Some(id)) => player.queue_add(vec![id], AddAt::Next).await?,
-                (SiriQueue::Later, Some(id)) => player.queue_add(vec![id], AddAt::End).await?,
-                (SiriQueue::Next, None) => player.queue_context_at(p.context, AddAt::Next).await?,
-                (SiriQueue::Later, None) => player.queue_context_at(p.context, AddAt::End).await?,
-            }
-            if let (Some(r), SiriQueue::Now) = (p.repeat, p.queue) {
-                player.set_repeat(r).await?;
-            }
-            Ok::<(), crate::error::AppError>(())
-        }),
+        Decided::Play(p) => started(play(player, p)),
         Decided::Get(input, near) => {
-            let instead = || {
-                near.is_some_and(|p| {
-                    tracing::info!("Siri: it can't be got, playing the closest there is");
-                    act_play(app, Decided::Play(p))
-                })
-            };
-            let Some(taps) = app.try_state::<crate::lidarr::tap::Taps>().map(|t| t.inner().clone()) else { return instead() };
+            let taps = app.try_state::<crate::lidarr::tap::Taps>().map(|t| t.inner().clone());
             let get = async move {
-                let out = taps.tap(*input).await?;
-                // Someone the server is shared with: the tap became a request to its owner.
-                Ok(out.tap.is_some() || out.needs.as_ref().is_some_and(|n| n.kind == "requested"))
+                let got = match taps {
+                    Some(taps) => match taps.tap(*input).await {
+                        // Someone the server is shared with: the tap became a request to its owner.
+                        Ok(out) => out.tap.is_some() || out.needs.as_ref().is_some_and(|n| n.kind == "requested"),
+                        Err(e) => {
+                            tracing::warn!("Siri: the song couldn't be got: {e}");
+                            false
+                        }
+                    },
+                    None => false,
+                };
+                // Also when Siri has its answer by then: something plays.
+                match near {
+                    Some(p) if !got => {
+                        tracing::info!("Siri: it can't be got, playing the closest there is");
+                        play(player, p).await.map(|()| true)
+                    }
+                    _ => Ok(got),
+                }
             };
             match tauri::async_runtime::block_on(siri::get_within(get, GET_WAIT)) {
-                Getting::Started | Getting::StillGoing => {
-                    tracing::info!("Siri: getting a song you don't have");
-                    true
-                }
-                Getting::NothingFits | Getting::Failed => instead(),
+                Getting::Started | Getting::StillGoing => true,
+                Getting::NothingFits | Getting::Failed => false,
             }
         }
     }
+}
+
+/// Plays or queues what was asked for.
+async fn play(player: PlayerHandle, p: SiriPlay) -> crate::error::AppResult<()> {
+    match (p.queue, p.start_track_id) {
+        (SiriQueue::Now, start) => player.play_context_from(p.context, start, None, Some(p.shuffle)).await?,
+        (SiriQueue::Next, Some(id)) => player.queue_add(vec![id], AddAt::Next).await?,
+        (SiriQueue::Later, Some(id)) => player.queue_add(vec![id], AddAt::End).await?,
+        (SiriQueue::Next, None) => player.queue_context_at(p.context, AddAt::Next).await?,
+        (SiriQueue::Later, None) => player.queue_context_at(p.context, AddAt::End).await?,
+    }
+    if let (Some(r), SiriQueue::Now) = (p.repeat, p.queue) {
+        player.set_repeat(r).await?;
+    }
+    Ok(())
 }
 
 /// Runs a play, queue or resume and answers from how it went, waiting up to

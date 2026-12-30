@@ -59,11 +59,20 @@ pub fn attach(app: &AppHandle<Wry>) {
     }
     let a = app.clone();
     app.listen_any(crate::plex::types::EVENT_AUTH_CHANGED, move |_| {
-        if super::ios::reach(&a) == Reach::SignedOut {
+        if super::ios::signed_out(&a) {
             forget();
+            // Another server's music, if there is one.
+            tell_soon(&a);
         }
     });
     tell_soon(app);
+}
+
+/// Whether Siri is told anything now: not in a private session, and not
+/// when signed out (the library's copy stays on the phone then). Reads the
+/// settings: off the main thread.
+fn may_tell(app: &AppHandle<Wry>) -> bool {
+    super::ios::reach(app) != Reach::SignedOut && !crate::settings::load(&app.state::<DbHandle>()).private_session
 }
 
 /// Tells Siri the names and the size of the library, a moment after the
@@ -73,7 +82,7 @@ fn tell_soon(app: &AppHandle<Wry>) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
-        if CHANGES.load(Ordering::SeqCst) != n {
+        if CHANGES.load(Ordering::SeqCst) != n || !may_tell(&app) {
             return;
         }
         let db = app.state::<DbHandle>().inner().clone();
@@ -121,13 +130,10 @@ fn tell(now: (Vocabulary, i64)) {
     *told = Some(now);
 }
 
-/// Signed out: Siri forgets the names and what was played.
+/// Signed out: Siri forgets the names and what was played, now and before.
 fn forget() {
-    let told = TOLD.lock().take().is_some();
-    let played = PLAYED.lock().take().is_some();
-    if !told && !played {
-        return;
-    }
+    *TOLD.lock() = None;
+    *PLAYED.lock() = None;
     guarded("forgetting", || {
         // SAFETY: documented calls with no arguments, or a nil completion.
         unsafe {
@@ -164,10 +170,12 @@ pub fn playing(app: &AppHandle<Wry>, context: Option<&(ContextKind, String)>, sh
     }
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let db = app.state::<DbHandle>();
-        if crate::settings::load(&db).private_session {
+        if !may_tell(&app) {
+            // Told if it's still playing once the private session ends.
+            PLAYED.lock().take_if(|p| *p == key);
             return;
         }
+        let db = app.state::<DbHandle>();
         if let Ok(Some(title)) = db.read(|c| siri::title_of(c, &ctx)) {
             objc2::rc::autoreleasepool(|_| donate(&key, &title, ctx.kind, shuffle));
         }

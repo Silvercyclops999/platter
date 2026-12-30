@@ -535,6 +535,15 @@ fn sort_newest_first(albums: &mut [crate::model::Album]) {
     });
 }
 
+/// The page to show, and for how many rows, when a list laid out for `room`
+/// rows is turned to `page` in a car that shows `now`: one that shows fewer
+/// since (it started driving) lays the list out again from its start, or
+/// the row that goes on would be cut off.
+pub fn turned_to(page: usize, room: usize, now: usize) -> (usize, usize) {
+    let now = now.clamp(LIST_SHORT, LIST_MAX);
+    if now < room { (0, now) } else { (page, room) }
+}
+
 /// Where each page of a list's `total` rows starts, for a car that shows
 /// `room` rows. The first page has `head` rows of its own first, the others
 /// one that goes back, and each page but the last ends in one that goes on.

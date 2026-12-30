@@ -1100,7 +1100,7 @@ async fn home_fits_a_car_that_shows_twelve_rows() {
     .unwrap();
     for (room, mixes) in [(LIST_SHORT, 6), (LIST_MAX, MIXES_MAX - 1)] {
         let home = db.read(|c| home_sections(c, room)).unwrap();
-        assert!(home.iter().map(|s| s.rows.len()).sum::<usize>() <= room.max(17));
+        assert!(home.iter().map(|s| s.rows.len()).sum::<usize>() <= room.min(17), "room {room}");
         let made = home.iter().find(|s| s.header.as_deref() == Some("Made for you")).unwrap();
         assert_eq!(made.rows.len(), mixes + 1);
         let CarRow::Item(all) = made.rows.last().unwrap() else { panic!("a row") };
@@ -1204,6 +1204,15 @@ async fn a_search_that_finds_nothing_says_what_to_do() {
     let song: String = db.read(|c| Ok(c.query_row("SELECT title FROM tracks LIMIT 1", [], |r| r.get(0))?)).unwrap();
     let rows = search_rows(&db, &song, Some(&Offline { kept: Kept::default(), only: true })).unwrap();
     assert_eq!((rows.len(), rows[0].title.as_str()), (1, "Nothing on your phone by that name"));
+}
+
+#[test]
+fn a_page_turned_while_driving_off_fits_the_car() {
+    assert_eq!(turned_to(3, LIST_SHORT, LIST_SHORT), (3, LIST_SHORT));
+    assert_eq!(turned_to(1, LIST_MAX, 500), (1, LIST_MAX));
+    assert_eq!(turned_to(1, LIST_SHORT, 500), (1, LIST_SHORT), "parked: the pages stay as they are");
+    assert_eq!(turned_to(1, LIST_MAX, 12), (0, LIST_SHORT));
+    assert_eq!(turned_to(1, LIST_MAX, 0), (0, LIST_SHORT));
 }
 
 #[test]
