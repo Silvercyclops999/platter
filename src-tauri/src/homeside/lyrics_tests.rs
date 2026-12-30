@@ -390,6 +390,25 @@ async fn by_day_nothing_starts_and_songs_in_the_queue_wait_for_the_night() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_songs_waiting_to_be_done_again_dont_hold_up_new_ones() {
+    let (f, _tmp) = fx();
+    on(&f).await;
+    f.clock.store(NOON, Ordering::SeqCst);
+    f.l.transcriber().download_model(ModelKind::Small).unwrap();
+    until("the model", || status(&f).models[0].installed).await;
+    f.db.write(|c| {
+        crate::lyrics::user::put_auto(c, "t1", "[00:01.00]Old words\n", "small", 1)?;
+        crate::lyrics::transcribe::store::set_heard(c, "t1", crate::lyrics::transcribe::store::HEARD_OLD)
+    })
+    .unwrap();
+    assert_eq!(f.l.transcriber().redo_old().await, 1);
+    until("waiting for the night", || status(&f).paused == Some(PauseReason::Hours)).await;
+    f.clock.store(NIGHT, Ordering::SeqCst);
+    assert!(f.l.tick().await > 0, "songs without words are queued all the same");
+    until("t2 done", || has_lyrics(&f.db, "t2")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_devices_ask_is_written_down_by_day_the_playing_song_first_at_full_speed() {
     let (f, _tmp) = fx();
     f.other.0.lock().push("t3".into());

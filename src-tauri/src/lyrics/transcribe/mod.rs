@@ -411,6 +411,28 @@ struct State {
 }
 
 impl State {
+    /// Queues better words for a song that has some. The next song's first
+    /// words are moved in front of them, wherever they were: better words
+    /// give way to those ([`Self::next_waits`]), so they must be what runs
+    /// next. `again`: it was being done and gave way, so it goes before the
+    /// other better ones.
+    fn put_better(&mut self, job: Job, again: bool) {
+        let mut at = self.queue.iter().position(|j| !j.now).unwrap_or(self.queue.len());
+        if let Some(pos) = self.queue.iter().position(|j| Some(&j.track_id) == self.next_up.as_ref() && j.first_words_ahead())
+            && pos > at
+            && let Some(j) = self.queue.remove(pos)
+        {
+            self.queue.insert(at, j);
+        }
+        if self.queue.get(at).is_some_and(Job::first_words_ahead) {
+            at += 1;
+        }
+        while !again && self.queue.get(at).is_some_and(|j| j.follow && j.redo) {
+            at += 1;
+        }
+        self.queue.insert(at, job);
+    }
+
     /// The next song still waits for its first words.
     fn next_waits(&self) -> bool {
         self.next_up.as_ref().is_some_and(|n| self.queue.iter().any(|j| j.track_id == *n && j.first_words_ahead()))
@@ -1546,15 +1568,8 @@ impl Transcriber {
     /// voice apart. The next song's first words go before that, so it never
     /// starts without any. Skipped past, it's left for the night.
     fn add_better(&self, st: &mut State, track_id: &str) {
-        let mut at = st.queue.iter().position(|j| !j.now).unwrap_or(st.queue.len());
-        if st.queue.get(at).is_some_and(Job::first_words_ahead) {
-            at += 1;
-        }
-        while st.queue.get(at).is_some_and(|j| j.follow && j.redo) {
-            at += 1;
-        }
         let job = Job { track_id: track_id.to_owned(), background: false, check_other: false, now: false, redo: true, better_only: true, batch: false, follow: true };
-        st.queue.insert(at, job);
+        st.put_better(job, false);
         st.batch.total += 1;
     }
 
@@ -1640,10 +1655,8 @@ impl Transcriber {
                 None => job.clone(),
             };
             // After the songs someone is waiting on (and, in the background,
-            // after the ones coming up next; better words, after the next
-            // song's first ones).
+            // after the ones coming up next).
             let at = st.queue.iter().position(|j| if job.background { j.background } else { !j.now }).unwrap_or(st.queue.len());
-            let at = if job.redo && job.follow && st.queue.get(at).is_some_and(Job::first_words_ahead) { at + 1 } else { at };
             if matches!(outcome, Outcome::Done) && !job.now {
                 let rest = self.inner.deps.pacer.timing().rest;
                 st.rest_until = Some(Instant::now() + rest);
@@ -1652,6 +1665,7 @@ impl Transcriber {
             }
             match outcome {
                 Outcome::Retry if !job.now => st.queue.push_back(job),
+                Outcome::Again if job.redo && job.follow && !job.now => st.put_better(job, true),
                 Outcome::Again | Outcome::Retry => st.queue.insert(at, job),
                 Outcome::Cancelled => {
                     // Its audio isn't needed again.

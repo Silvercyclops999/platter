@@ -1709,6 +1709,83 @@ async fn a_song_added_next_has_words_before_the_playing_one_is_heard_again() {
     assert_eq!(done_ids(&f)[..3], ["801", "802", "801"]);
 }
 
+/// The device's queue changed: the new next song was asked for last.
+#[tokio::test]
+async fn better_words_give_way_to_a_next_song_far_down_the_queue_only_once() {
+    let f = fx_bridge().await;
+    // The last ask comes while the first song of the one before is heard.
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    *f.rec.behaviour.lock() = Behaviour::Hearing(Arc::new(move |_: &[f32]| {
+        while !g.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        vec![words("some words", 500)]
+    }));
+    f.t.follow_asked(Some("801".into()), vec!["802".into(), "803".into()]).await;
+    until_true("801 being heard", || f.rec.runs.load(Ordering::SeqCst) == 1).await;
+    f.t.follow_asked(Some("801".into()), vec!["501".into(), "802".into(), "803".into()]).await;
+    go.store(true, Ordering::SeqCst);
+    until(&f.t, "all heard twice", |s| idle(s) && f.events.done.lock().len() == 8).await;
+    assert_eq!(done_ids(&f)[..3], ["801", "501", "801"]);
+    assert_eq!(f.sep.runs.load(Ordering::SeqCst), 4, "nothing started over");
+}
+
+#[test]
+fn better_words_put_back_never_go_before_the_next_songs_first_ones() {
+    let job = |id: &str, now: bool, redo: bool| Job { track_id: id.into(), background: false, check_other: false, now, redo, better_only: redo, batch: false, follow: true };
+    let ids = |st: &State| st.queue.iter().map(|j| format!("{}{}", j.track_id, if j.redo { "+" } else { "" })).collect::<Vec<_>>();
+    let mut st = State { next_up: Some("z".into()), ..State::default() };
+    st.queue.extend([job("b", false, true), job("c", false, false), job("z", false, false)]);
+    st.put_better(job("a", false, true), true);
+    assert_eq!(ids(&st), ["z", "a+", "b+", "c"]);
+    // One newly due goes after the better ones waiting already.
+    st.put_better(job("d", false, true), false);
+    assert_eq!(ids(&st), ["z", "a+", "b+", "d+", "c"]);
+    // A song someone waits on stays first.
+    st.queue.clear();
+    st.queue.extend([job("n", true, false), job("c", false, false), job("z", false, false)]);
+    st.put_better(job("a", false, true), true);
+    assert_eq!(ids(&st), ["n", "z", "a+", "c"]);
+    // No next song waits: right away, but after first words at the front.
+    st.next_up = None;
+    st.queue.clear();
+    st.queue.extend([job("c", false, false), job("b", false, true)]);
+    st.put_better(job("a", false, true), true);
+    assert_eq!(ids(&st), ["c", "a+", "b+"]);
+}
+
+#[tokio::test]
+async fn a_new_next_song_goes_before_better_words_already_queued() {
+    let f = fx_bridge().await;
+    f.t.pause();
+    {
+        let mut st = f.t.inner.st.lock();
+        f.t.add_better(&mut st, "802");
+    }
+    // 802 has words, so the ask adds only the other two.
+    old_transcription(&f, "802");
+    f.t.follow_asked(None, vec!["803".into(), "802".into(), "501".into()]).await;
+    let ids: Vec<String> = f.t.inner.st.lock().queue.iter().map(|j| j.track_id.clone()).collect();
+    assert_eq!(ids, ["803", "802", "501"]);
+}
+
+#[tokio::test]
+async fn a_voice_already_apart_outlives_a_quick_hearing_that_gives_way() {
+    let f = fx_bridge().await;
+    let kept = Heard { pcm: Arc::new(vec![0.1; VOICE_LEN]), voiced: true, best: true, mix: Some(Arc::new(vec![0.1; 16_000])) };
+    f.t.inner.st.lock().held = Some(("802".into(), Held::Heard(kept)));
+    let words = f.rec.behaviour.lock().clone();
+    *f.rec.behaviour.lock() = Behaviour::Block;
+    f.t.follow_asked(None, vec!["802".into()]).await;
+    until_true("802 blocking", || f.rec.blocked.load(Ordering::SeqCst) == 1).await;
+    *f.rec.behaviour.lock() = words;
+    f.t.transcribe_track("501").unwrap();
+    until_true("802's voice kept", || f.t.inner.st.lock().held.as_ref().is_some_and(|h| h.0 == "802" && matches!(&h.1, Held::Heard(k) if k.voiced)) || heard_as(&f, "802").is_some()).await;
+    until(&f.t, "both, twice", |s| idle(s) && done_ids(&f).iter().filter(|d| *d == "802").count() == 2).await;
+    assert!(!f.songs.read_ids.lock().iter().any(|id| id == "802"), "802 was never read again");
+}
+
 #[tokio::test]
 async fn with_lyrics_off_a_bridge_doesnt_fetch_the_voice_model() {
     let f = fx_setup(FakeFetch::new(model_body()), None, gpu::Gpu::none(), pace::fake::timing(), true, Some(setup::BRIDGE));
@@ -1716,7 +1793,8 @@ async fn with_lyrics_off_a_bridge_doesnt_fetch_the_voice_model() {
     old_transcription(&f, "801");
     f.t.set_options(false, None);
     assert!(!f.t.upkeep_due(false).await.2);
-    assert!(!f.t.inner.voice.fetching.load(Ordering::SeqCst));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!f.t.inner.voice.fetching.load(Ordering::SeqCst) && f.voice_models.installed(voice::Voice::Demucs).is_none());
     f.t.set_options(true, None);
     f.t.upkeep_due(false).await;
     until_true("fetched when on", || f.voice_models.installed(voice::Voice::Demucs).is_some()).await;

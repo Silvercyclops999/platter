@@ -1597,8 +1597,8 @@ know yet (it reads the library again first, at most every two minutes) and
 songs with lyrics in Plex or LRCLIB, does the playing song straight away with
 all of its threads, whatever the hour, and the rest as the server allows.
 Songs asked for are heard as they are first, and once more with the singing
-taken apart when nobody is waiting for quick words any more, so their words
-can come back twice, the second time better. A
+taken apart once the next song has its quick words, so their words can come
+back twice, the second time better. A
 newer ask drops songs an older one left waiting. The words come back as the
 Bridge's other transcriptions do. `lyrics://asked` (the song ids) says an ask
 went; `lyrics_asked { trackId }` is true for ten minutes after a song was
