@@ -1372,6 +1372,15 @@ mod lan_devices {
         let l = lan(vec![at(RAOP_SERVICE, "AABB@Den Receiver", 9, &[("et", "1")])]).await;
         let _fake = renderer(&l).await;
         assert_eq!(ids_and_names(&l).await, [pair("dlna:1234-abcd", "Den Receiver")]);
+        // A computer or NAS running several receivers: names that differ
+        // aren't the same device.
+        let l = lan(vec![
+            at(RAOP_SERVICE, "EEFF@Office", 9, &[("et", "0,1"), ("cn", "0,1")]),
+            at(RAOP_SERVICE, "1122@Bedroom", 9, &[("et", "0,1"), ("cn", "0,1")]),
+        ])
+        .await;
+        let _fake = renderer(&l).await;
+        assert_eq!(ids_and_names(&l).await.len(), 3);
         // A receiver at another address is another device.
         let l = lan(vec![crate::remote::lan::answer(RAOP_SERVICE, "CCDD@Porch", "10.0.0.40", 9, &[("et", "0,1")])]).await;
         let _fake = renderer(&l).await;

@@ -1,7 +1,7 @@
 //! What a network player is called in the picker. Devices often put their
 //! address, serial or id in their own name ("10.0.0.9 - Sonos Five -
 //! RINCON_..."), and a model code where a model name should be
-//! ("QN85LS03FWDXZA"). Neither means anything to a listener, so both are
+//! ("QN55XX00ABCDEF"). Neither means anything to a listener, so both are
 //! taken out here.
 
 use std::net::IpAddr;
@@ -41,7 +41,7 @@ pub fn clean(name: &str) -> Option<String> {
 }
 
 /// A maker's part number rather than a name: one long word of capitals and
-/// digits ("QN85LS03FWDXZA", "OLED55C1PUB").
+/// digits ("QN55XX00ABCDEF", "OLED55C1PUB").
 pub fn is_model_code(model: &str) -> bool {
     let m = model.trim();
     m.len() >= 10
@@ -61,8 +61,9 @@ pub fn brand(maker: &str) -> Option<String> {
 /// TV or speaker, from the words a device describes itself with.
 pub fn kind(words: &[&str]) -> PlayerKind {
     let hay = words.join(" ").to_lowercase();
-    let tv = hay.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "tv" | "television" | "bravia" | "smarttv"))
-        || hay.contains("smart tv");
+    let tv = hay
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "tv" | "television" | "bravia" | "smarttv" | "androidtv" | "googletv" | "firetv" | "appletv" | "webos" | "tizen"));
     if tv { PlayerKind::Tv } else { PlayerKind::Speaker }
 }
 
@@ -94,7 +95,7 @@ mod tests {
         assert_eq!(clean("Player 0123456789abcdef").as_deref(), Some("Player"));
         assert_eq!(clean("10.0.0.9 - RINCON_000E58AABBCC01400"), None);
         // Names people chose stay as they are.
-        assert_eq!(clean("85\" The Frame").as_deref(), Some("85\" The Frame"));
+        assert_eq!(clean("55\" Den TV").as_deref(), Some("55\" Den TV"));
         assert_eq!(clean("Kitchen & Den").as_deref(), Some("Kitchen & Den"));
         assert_eq!(clean("Living Room - Upstairs").as_deref(), Some("Living Room - Upstairs"));
         assert_eq!(clean("Studio 54").as_deref(), Some("Studio 54"));
@@ -103,12 +104,12 @@ mod tests {
 
     #[test]
     fn model_codes_become_the_maker_and_what_it_is() {
-        assert!(is_model_code("QN85LS03FWDXZA"));
+        assert!(is_model_code("QN55XX00ABCDEF"));
         assert!(is_model_code("OLED55C1PUB"));
         assert!(!is_model_code("Sonos Era 100"));
         assert!(!is_model_code("AV-100"));
         assert!(!is_model_code("RX-V685"));
-        assert_eq!(product(Some("QN85LS03FWDXZA"), Some("Samsung Electronics"), PlayerKind::Tv), "Samsung TV");
+        assert_eq!(product(Some("QN55XX00ABCDEF"), Some("Samsung Electronics"), PlayerKind::Tv), "Samsung TV");
         assert_eq!(product(Some("OLED55C1PUB"), Some("LG Electronics."), PlayerKind::Tv), "LG TV");
         assert_eq!(product(Some("Sonos Era 100"), Some("Sonos, Inc."), PlayerKind::Speaker), "Sonos Era 100");
         assert_eq!(product(None, Some("Maker"), PlayerKind::Speaker), "Maker speaker");
@@ -118,9 +119,11 @@ mod tests {
 
     #[test]
     fn tvs_are_told_from_speakers() {
-        assert_eq!(kind(&["85\" The Frame", "QN85LS03FWDXZA", "Samsung TV DMR"]), PlayerKind::Tv);
+        assert_eq!(kind(&["55\" Den TV", "QN55XX00ABCDEF", "Samsung TV DMR"]), PlayerKind::Tv);
         assert_eq!(kind(&["Living Room", "BRAVIA KD-55"]), PlayerKind::Tv);
         assert_eq!(kind(&["Den Receiver", "AV-100"]), PlayerKind::Speaker);
+        assert_eq!(kind(&["Attic", "AndroidTV"]), PlayerKind::Tv);
+        assert_eq!(kind(&["Hall", "FireTV Stick"]), PlayerKind::Tv);
         // "tv" inside another word isn't a TV.
         assert_eq!(kind(&["Hi-Fi Stereo", "ATV-free amp", "Activity"]), PlayerKind::Speaker);
     }

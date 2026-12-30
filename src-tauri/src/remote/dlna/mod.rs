@@ -332,6 +332,25 @@ pub struct Ssdp {
     /// Description URLs to use instead of searching (tests).
     fixed: Option<Vec<Url>>,
     seen: Mutex<HashMap<Url, (Instant, Option<DlnaDevice>)>>,
+    /// The last Sonos layout read, for a refresh where no speaker answers
+    /// in time.
+    last_layout: Mutex<Option<(Instant, Vec<sonos::Group>)>>,
+}
+
+/// How long a Sonos layout is used once no speaker tells it any more.
+const LAYOUT_TTL: Duration = Duration::from_secs(600);
+/// The longest one device's description may take.
+const DESCRIBE_WAIT: Duration = Duration::from_secs(5);
+
+/// The client for devices on this network: never through a proxy, and a
+/// redirect is never followed (a device can't send Platter elsewhere).
+pub fn lan_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .build()
+        .unwrap_or_default()
 }
 
 impl Ssdp {
@@ -342,6 +361,7 @@ impl Ssdp {
             http,
             fixed: None,
             seen: Mutex::default(),
+            last_layout: Mutex::default(),
         }
     }
 
@@ -382,17 +402,19 @@ impl Ssdp {
 #[async_trait]
 impl DlnaSource for Ssdp {
     async fn renderers(&self) -> Vec<DlnaDevice> {
-        // Descriptions are read side by side: one slow device doesn't hold
-        // up the rest.
+        // Descriptions are read side by side, each for a few seconds at
+        // most; one that takes longer is left for the next refresh.
         let found = futures::future::join_all(self.search().await.into_iter().map(|loc| async move {
             let cached = self.seen.lock().get(&loc).filter(|(at, _)| at.elapsed() < DESCRIPTION_TTL).map(|(_, d)| d.clone());
             match cached {
                 Some(d) => d,
-                None => {
-                    let d = describe(&self.http, &self.soap, &loc).await;
-                    self.seen.lock().insert(loc, (Instant::now(), d.clone()));
-                    d
-                }
+                None => match tokio::time::timeout(DESCRIBE_WAIT, describe(&self.http, &self.soap, &loc)).await {
+                    Ok(d) => {
+                        self.seen.lock().insert(loc, (Instant::now(), d.clone()));
+                        d
+                    }
+                    Err(_) => None,
+                },
             }
         }))
         .await;
@@ -402,12 +424,23 @@ impl DlnaSource for Ssdp {
                 out.push(d);
             }
         }
-        let groups = if out.iter().any(|d| d.topology.is_some()) { sonos::groups(&self.layout, &out).await } else { Vec::new() };
+        let mut groups = if out.iter().any(|d| d.topology.is_some()) { sonos::groups(&self.layout, &out).await } else { Vec::new() };
+        if groups.is_empty() {
+            if let Some((at, g)) = self.last_layout.lock().as_ref()
+                && at.elapsed() < LAYOUT_TTL
+                && out.iter().any(DlnaDevice::is_sonos)
+            {
+                groups = g.clone();
+            }
+        } else {
+            *self.last_layout.lock() = Some((Instant::now(), groups.clone()));
+        }
         sonos::arrange(out, &groups)
     }
 
     fn stop(&self) {
         self.seen.lock().clear();
+        self.last_layout.lock().take();
     }
 }
 
