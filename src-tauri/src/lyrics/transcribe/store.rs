@@ -55,6 +55,12 @@ pub fn heard_rank(heard: i64) -> i64 {
     }
 }
 
+/// How good a result is, whenever it was made: the bigger model, then the
+/// better way of hearing.
+pub fn quality(model: &str, heard: i64) -> (usize, i64) {
+    (crate::sync::transcripts::rank(model), heard_rank(heard))
+}
+
 /// How well a computer hears songs now, with the voice apart or not.
 pub fn heard_now(voice: bool) -> i64 {
     if voice { HEARD_BOTH_PIECES } else { HEARD_MIX_PIECES }
@@ -70,6 +76,17 @@ pub fn set_heard(c: &Connection, track_id: &str, heard: i64) -> AppResult<()> {
     Ok(())
 }
 
+/// Note that the song was done again this way without a new result, so it
+/// isn't tried the same way again and again.
+pub fn set_tried(c: &Connection, track_id: &str, heard: i64) -> AppResult<()> {
+    c.execute(
+        "INSERT INTO lyrics_auto_tried (track_id, heard) VALUES (?1, ?2)
+         ON CONFLICT (track_id) DO UPDATE SET heard = excluded.heard",
+        params![track_id, heard],
+    )?;
+    Ok(())
+}
+
 /// How the song's transcription was heard here, if noted.
 pub fn heard(c: &Connection, track_id: &str) -> AppResult<Option<i64>> {
     Ok(c.query_row("SELECT heard FROM lyrics_auto_heard WHERE track_id = ?1", params![track_id], |r| r.get(0)).optional()?)
@@ -78,13 +95,15 @@ pub fn heard(c: &Connection, track_id: &str) -> AppResult<Option<i64>> {
 /// Songs transcribed (or found to have no words) heard worse than `below`,
 /// the last played first. Lyrics the user wrote or edited aren't among
 /// them, nor songs no longer in the library, nor ones a bigger model than
-/// `model` wrote down: its result would win again, here and elsewhere. A transcription from another
+/// `model` wrote down (its result would win again, here and elsewhere), nor
+/// ones already tried as well as `below` ([`set_tried`]). A transcription from another
 /// device is noted as it was heard there (an older build's as the old way).
 pub fn redo_due(c: &Connection, below: i64, model: &str, limit: usize) -> AppResult<Vec<String>> {
     use crate::sync::transcripts::rank;
     let mut st = c.prepare(
         "SELECT h.track_id, h.heard, COALESCE((SELECT u.auto FROM user_lyrics u WHERE u.track_id = h.track_id AND u.auto IS NOT NULL),
-                (SELECT e.model FROM lyrics_auto_empty e WHERE e.track_id = h.track_id))
+                (SELECT e.model FROM lyrics_auto_empty e WHERE e.track_id = h.track_id)),
+                COALESCE((SELECT r.heard FROM lyrics_auto_tried r WHERE r.track_id = h.track_id), 0)
          FROM lyrics_auto_heard h JOIN tracks t ON t.id = h.track_id
          WHERE h.heard <> ?1
            AND NOT EXISTS (SELECT 1 FROM user_lyrics u WHERE u.track_id = h.track_id AND u.auto IS NULL)
@@ -92,11 +111,11 @@ pub fn redo_due(c: &Connection, below: i64, model: &str, limit: usize) -> AppRes
                 OR EXISTS (SELECT 1 FROM lyrics_auto_empty e WHERE e.track_id = h.track_id))
          ORDER BY t.last_viewed_at IS NULL, t.last_viewed_at DESC, h.track_id",
     )?;
-    let rows = st.query_map(params![below], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
+    let rows = st.query_map(params![below], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))?;
     let mut due = Vec::new();
     for row in rows {
-        let (id, heard, by) = row?;
-        if heard_rank(heard) < heard_rank(below) && rank(&by) <= rank(model) {
+        let (id, heard, by, tried) = row?;
+        if heard_rank(heard) < heard_rank(below) && heard_rank(tried) < heard_rank(below) && rank(&by) <= rank(model) {
             due.push(id);
             if due.len() == limit {
                 break;
@@ -138,6 +157,7 @@ pub fn forget(c: &Connection, track_id: &str) -> AppResult<bool> {
     }
     let b = c.execute("DELETE FROM lyrics_auto_empty WHERE track_id = ?1", params![track_id])?;
     let kept = c.execute("DELETE FROM user_lyrics_heard WHERE track_id = ?1", params![track_id])?;
+    c.execute("DELETE FROM lyrics_auto_tried WHERE track_id = ?1", params![track_id])?;
     Ok(a + b + kept > 0)
 }
 

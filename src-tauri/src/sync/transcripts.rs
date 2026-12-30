@@ -94,8 +94,8 @@ fn split_key(k: &str) -> Option<(&str, &str)> {
 }
 
 /// How good a result is: the bigger model, then heard better, then newer.
-fn worth(model: &str, heard: i64, at: i64) -> (usize, i64, i64) {
-    (rank(model), tstore::heard_rank(heard), at)
+fn worth(model: &str, heard: i64, at: i64) -> ((usize, i64), i64) {
+    (tstore::quality(model, heard), at)
 }
 
 /// The result a song shows among these: the one worth most.

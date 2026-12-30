@@ -234,13 +234,12 @@ pub fn segments_from_tokens(segments: &[Vec<RawToken>]) -> Vec<Segment> {
     out
 }
 
-/// A piece's segments with every word inside it. A first word is often
-/// timed a moment before the cut, and the model can time words past the end.
-pub fn within(mut segments: Vec<Segment>, (from, to): (u32, u32)) -> Vec<Segment> {
-    let last = to.saturating_sub(1).max(from);
+/// The segments of a piece that starts at `from`, none starting before it:
+/// the first word is often timed a moment before the cut.
+pub fn not_before(mut segments: Vec<Segment>, from: u32) -> Vec<Segment> {
     for w in segments.iter_mut().flat_map(|s| s.words.iter_mut()) {
-        w.start_ms = w.start_ms.clamp(from, last);
-        w.end_ms = w.end_ms.clamp(w.start_ms, to.max(w.start_ms));
+        w.start_ms = w.start_ms.max(from);
+        w.end_ms = w.end_ms.max(w.start_ms);
     }
     segments
 }
@@ -358,7 +357,7 @@ pub mod whisper {
     use super::super::pieces;
     use super::{
         DETECT, FALLBACK_CANDIDATES, FALLBACK_STEP, Hints, Progress, RawToken, RecognizeError, Recognizer, Step, Stop,
-        detected_language, is_music_sign, segments_from_tokens, unavailable_here, within,
+        detected_language, is_music_sign, segments_from_tokens, unavailable_here, not_before,
     };
 
     /// The language is heard from this much of the song at a quarter, half
@@ -586,7 +585,7 @@ pub mod whisper {
                 if res.is_err() || cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                all.extend(within(segments_from_tokens(&tokens_of(&state, eot, piece.0)), *piece));
+                all.extend(not_before(segments_from_tokens(&tokens_of(&state, eot, piece.0)), piece.0));
             }
             tracing::info!(
                 audio_s = pcm.len() / 16_000,
@@ -618,10 +617,10 @@ mod tests {
     }
 
     #[test]
-    fn words_stay_inside_the_piece_they_were_heard_in() {
+    fn no_word_starts_before_the_piece_it_was_heard_in() {
         let w = |start_ms, end_ms| Word { start_ms, end_ms, text: " a".into() };
-        let got = within(vec![Segment { words: vec![w(19_800, 20_100), w(25_000, 25_400), w(41_000, 42_000)], sure: None }], (20_000, 40_000));
-        assert_eq!(got[0].words, [w(20_000, 20_100), w(25_000, 25_400), w(39_999, 40_000)]);
+        let got = not_before(vec![Segment { words: vec![w(19_800, 20_100), w(25_000, 25_400)], sure: None }], 20_000);
+        assert_eq!(got[0].words, [w(20_000, 20_100), w(25_000, 25_400)]);
     }
 
     #[test]

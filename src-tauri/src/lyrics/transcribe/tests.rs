@@ -1570,6 +1570,12 @@ fn heard_as(f: &Fx, id: &str) -> Option<i64> {
     f.db.read(move |c| Ok(c.query_row("SELECT heard FROM lyrics_auto_heard WHERE track_id = ?1", [&id], |r| r.get(0)).ok())).unwrap()
 }
 
+/// How the song was last done again without a new result.
+fn tried_as(f: &Fx, id: &str) -> Option<i64> {
+    let id = id.to_owned();
+    f.db.read(move |c| Ok(c.query_row("SELECT heard FROM lyrics_auto_tried WHERE track_id = ?1", [&id], |r| r.get(0)).ok())).unwrap()
+}
+
 /// A transcription made the old way, as the upgrade finds it.
 fn old_transcription(f: &Fx, id: &str) {
     let id = id.to_owned();
@@ -1681,12 +1687,60 @@ async fn a_song_done_again_that_gives_no_words_keeps_the_ones_it_has() {
     old_transcription(&f, "801");
     *f.rec.behaviour.lock() = Behaviour::Words(Vec::new());
     assert_eq!(f.t.redo_old().await, 1);
-    until_true("noted", || heard_as(&f, "801") == Some(store::HEARD_MIX_PIECES)).await;
+    until_true("noted", || tried_as(&f, "801") == Some(store::HEARD_MIX_PIECES)).await;
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_OLD), "its words were heard the way they were");
     until(&f.t, "idle", idle).await;
     assert_eq!(f.rec.runs.load(Ordering::SeqCst), 1);
     assert!(f.db.read(|c| user::get(c, "801")).unwrap().unwrap().text.contains("Old"));
     assert!(!f.db.read(|c| store::found_nothing(c, "801")).unwrap());
     assert_eq!(f.t.redo_old().await, 0, "once");
+}
+
+#[tokio::test]
+async fn a_song_done_again_worse_than_before_keeps_its_words() {
+    let f = fx_voice();
+    install(&f).await;
+    f.voice_models.download(voice::Voice::Demucs, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
+    old_transcription(&f, "801");
+    f.db.write(|c| store::set_heard(c, "801", store::HEARD_VOICE)).unwrap();
+    // Queued to be heard with the voice; separating it then fails.
+    f.sep.fail.store(true, Ordering::SeqCst);
+    assert_eq!(f.t.redo_old().await, 1);
+    until_true("noted", || tried_as(&f, "801").is_some()).await;
+    until(&f.t, "idle", idle).await;
+    assert_eq!(f.rec.runs.load(Ordering::SeqCst), 1, "heard from the mix");
+    assert!(f.db.read(|c| user::get(c, "801")).unwrap().unwrap().text.contains("Old"));
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_VOICE));
+    assert_eq!(f.t.redo_old().await, 0, "not over and over");
+}
+
+#[tokio::test]
+async fn without_its_model_nothing_is_done_again_or_noted() {
+    let f = fx();
+    old_transcription(&f, "801");
+    f.t.set_options(true, Some(ModelKind::Small));
+    assert_eq!(f.t.redo_old().await, 0);
+    assert_eq!((heard_as(&f, "801"), tried_as(&f, "801")), (Some(store::HEARD_OLD), None));
+}
+
+#[tokio::test]
+async fn a_song_already_waiting_goes_at_once_when_someone_waits_on_it() {
+    // Next in line, then playing (a phone asking); or picked by hand.
+    for by_hand in [false, true] {
+        let f = fx();
+        install(&f).await;
+        f.load.set(90.0);
+        f.t.follow_asked(None, vec!["801".into()]).await;
+        let s = until(&f.t, "801 held", |s| s.paused == Some(PauseReason::Busy)).await;
+        assert_eq!(s.current.unwrap().track_id, "801");
+        if by_hand {
+            f.t.transcribe_track("801").unwrap();
+        } else {
+            f.t.follow_asked(Some("801".into()), Vec::new()).await;
+        }
+        until(&f.t, "801 done, still busy", |s| idle(s) && f.events.done.lock().iter().any(|d| d.0 == "801")).await;
+        assert_eq!(f.rec.runs.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[tokio::test]
@@ -1708,6 +1762,10 @@ async fn only_songs_this_computer_can_do_better_are_done_again() {
     assert!(due(store::HEARD_VOICE, "turbo", store::HEARD_BOTH_PIECES, "turbo"));
     assert!(due(store::HEARD_MIX_PIECES, "small", store::HEARD_BOTH_PIECES, "turbo"));
     assert!(!due(store::HEARD_BOTH_PIECES, "turbo", store::HEARD_BOTH_PIECES, "turbo"));
+    // Tried from the mix without a better result: only the voice is worth another try.
+    f.db.write(|c| store::set_tried(c, "801", store::HEARD_MIX_PIECES)).unwrap();
+    assert!(!due(store::HEARD_MIX, "small", store::HEARD_MIX_PIECES, "small"));
+    assert!(due(store::HEARD_MIX, "small", store::HEARD_BOTH_PIECES, "small"));
 }
 
 #[tokio::test]
@@ -1718,7 +1776,8 @@ async fn a_song_done_again_that_now_has_official_lyrics_isnt_queued_again() {
     f.other.1.lock().push(("801".into(), Official::Matched));
     assert_eq!(f.t.redo_old().await, 1);
     // Noted as heard as well as this computer can (no voice here: the mix).
-    until_true("noted", || heard_as(&f, "801") == Some(store::HEARD_MIX_PIECES)).await;
+    until_true("noted", || tried_as(&f, "801") == Some(store::HEARD_MIX_PIECES)).await;
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_OLD), "its words were heard the way they were");
     until(&f.t, "idle", idle).await;
     assert_eq!(f.rec.runs.load(Ordering::SeqCst), 0);
     assert_eq!(f.t.redo_old().await, 0);
