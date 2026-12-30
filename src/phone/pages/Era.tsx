@@ -1,19 +1,18 @@
 /**
  * One era of an artist on the phone: its cover and dates, play and
- * shuffle, the era in a sentence with its releases on a timeline as on the
- * computer, then every song of it by record or build, newest build first.
+ * shuffle, then every song of it by record or build, newest build first.
  */
 import { useEffect } from "react";
 import { Art } from "../../components/Art";
 import { backend } from "../../lib/backend";
 import { plural, releaseTypeLabel } from "../../lib/format";
 import { useLoad, useReload } from "../../lib/useLoad";
-import { eraRange, formatArchiveDate } from "../../pages/era";
+import { formatArchiveDate } from "../../pages/era";
 import { EraStory } from "../../pages/EraStory";
 import { player, usePlayer } from "../../stores/player";
 import { nav } from "../../stores/router";
 import { PageFailed, PageLoading, SongRow } from "./common";
-import { Hero, PageFrame, PlayRow } from "./kit";
+import { PageFrame, PlayRow } from "./kit";
 
 function shuffled<T>(list: T[]): T[] {
   const out = [...list];
@@ -37,27 +36,30 @@ export function PhoneEra({ artistId, name }: { artistId: string; name: string })
   if (error && !data) return <PageFailed what="this era" retry={retry} framed />;
   if (!data) return <PageLoading />;
   const era = data.era;
-  const range = eraRange(era);
   return (
-    <PageFrame name="era" title={era.name} kicker="Era" className="ph-era">
-      <Hero art={<Art path={era.cover} fluid requestSize={480} alt="" />}>
-        <button type="button" className="ph-album__artist" onClick={() => nav.go({ name: "artist", id: artistId })}>
-          {data.artist.title}
-        </button>
-        <p className="ph-x__meta tabular">{[range, `${plural(era.trackCount, "song")}, ${plural(era.albumCount, "release")}`].filter(Boolean).join(" · ")}</p>
-      </Hero>
+    <PageFrame
+      name="era"
+      title={era.name}
+      kicker="Era"
+      className="ph-era"
+      hero={{
+        art: <Art path={era.cover} fluid requestSize={480} alt="" />,
+        lines: (
+          <>
+            <button type="button" className="ph-album__artist" onClick={() => nav.go({ name: "artist", id: artistId, era: name })}>
+              {data.artist.title}
+            </button>
+            <EraStory data={data} className="ph-x__meta tabular" />
+          </>
+        ),
+      }}
+    >
       <PlayRow
         name={name}
         playing={playingHere}
         onPlay={() => (playingHere ? void player.toggle() : void player.playTracks(ids))}
         onShuffle={() => void player.playTracks(shuffled(ids))}
-        left={
-          <button type="button" className="ph-link-btn" onClick={() => nav.go({ name: "artist", id: artistId, era: name })}>
-            On the artist page
-          </button>
-        }
       />
-      <EraStory data={data} className="ph-era__story" />
       {data.groups.map((g) => (
         <section key={g.album.id} className="ph-x__section" aria-label={g.album.title}>
           <button type="button" className="ph-row ph-era__group" onClick={() => nav.go({ name: "album", id: g.album.id })}>

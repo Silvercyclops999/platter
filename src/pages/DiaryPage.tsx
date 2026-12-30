@@ -22,6 +22,7 @@ import { errorMessage } from "../lib/errorText";
 import { plural } from "../lib/format";
 import { useLoad } from "../lib/useLoad";
 import type { DiaryItem, DiaryList, DiaryQuery } from "../lib/types";
+import { usePhoneForm } from "../phone/form";
 import { nav } from "../stores/router";
 import { updateSettings, useSettings } from "../stores/settings";
 import { toast } from "../stores/toasts";
@@ -226,6 +227,7 @@ export function DiaryPage({ edit, embedded = false }: { edit?: string; embedded?
     void loadNoteFace();
   }, []);
 
+  const phone = usePhoneForm((x) => x.phone);
   const base: DiaryQuery = { rated: filter === "rated" || undefined, withNotes: filter === "notes" || undefined, text: words.trim() || undefined };
   const query: DiaryQuery = view === "year" ? { ...base, ...yearRange(shownYear) } : { ...base, ...(year != null ? yearRange(year) : {}) };
   const loaded = useLoad(() => (on ? backend.diaryEntries(query) : Promise.resolve(null)), [on, query, version]);
@@ -286,7 +288,7 @@ export function DiaryPage({ edit, embedded = false }: { edit?: string; embedded?
 
   const filtered = filter !== "all" || year != null || !!words.trim();
   const since = list?.firstAt != null ? new Date(list.firstAt) : null;
-  const where = synced ? "Synced to your devices." : "Only on this computer.";
+  const where = synced ? "Synced to your devices." : `Only on this ${phone ? "phone" : "computer"}.`;
   // With the sentence above it, the line under it only says where the diary lives.
   const led = !!list && list.total > 0 && !filtered && list.entries.length === list.total;
   const lede =

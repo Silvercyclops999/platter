@@ -17,7 +17,7 @@ import { player } from "../../stores/player";
 import { createPlaylist } from "../../stores/playlists";
 import { useSoundMap, useSoundMapOn } from "../../stores/soundmap";
 import { BackBar, PageFailed } from "./common";
-import { Empty, GhostRows, GoPill, Pills } from "./kit";
+import { Empty, GhostRows, GoPill, Pills, TurnOn } from "./kit";
 import "../../pages/soundmap.css";
 
 const songs = (n: number) => (n === 1 ? "1 song" : `${n.toLocaleString()} songs`);
@@ -107,7 +107,7 @@ export function PhoneSoundMap({ album }: { album?: string }) {
       <h1 className="ph-title ph-title--page ph-x__title">Sound map</h1>
       {placed > 0 && data ? <MapLead className="ph-x__lede" placed={placed} groups={legend.groups} by={by} /> : <p className="ph-x__lede">Songs that sound alike sit together.</p>}
       {!on ? (
-        <Empty title="The sound map is off" text="Turn it on in Settings to see your songs placed by how they sound." action={<GoPill route={{ name: "settings", row: "showSoundMap" }}>Open Settings</GoPill>} />
+        <Empty title="The sound map is off" text="Turn it on to see your songs placed by how they sound." action={<TurnOn set={{ showSoundMap: true }} />} />
       ) : error && !data ? (
         <PageFailed what="the sound map" retry={() => void refresh()} />
       ) : !data || !info ? (

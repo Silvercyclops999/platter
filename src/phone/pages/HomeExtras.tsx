@@ -50,12 +50,12 @@ export function HomeExplore() {
   const shelf = useShowPhysical();
   const map = useSoundMapOn();
   const ways: Way[] = [
-    { title: "What's new", about: "The latest records from artists you follow", route: { name: "whatsNew" } },
+    { title: "What's new", about: "The latest albums from artists you follow", route: { name: "whatsNew" } },
     ...(s?.homeMixes !== false ? [{ title: "Radio and mixes", about: "Made from what you play, and changed every day", route: { name: "mixes" } as Route }] : []),
-    ...(s?.releaseRadar !== false ? [{ title: "Release radar", about: "New records from the artists you follow and play most", route: { name: "releaseRadar" } as Route }] : []),
+    ...(s?.releaseRadar !== false ? [{ title: "Release radar", about: "New albums from the artists you follow and play most", route: { name: "releaseRadar" } as Route }] : []),
     ...(s?.homeNewToYou !== false ? [{ title: "New to you", about: "Artists like your favourites you don't have yet", route: { name: "newToYou" } as Route }] : []),
     ...(s?.homeOnThisDay !== false ? [{ title: "On this day", about: "What you played on this date in other years", route: { name: "onThisDay" } as Route }] : []),
-    { title: "Archive", about: "Records you've put away", route: { name: "archive" } },
+    { title: "Archive", about: "Demos, mixtapes and unreleased music", route: { name: "archive" } },
     ...(shelf ? [{ title: "Your shelf", about: "The records you own on vinyl, CD and tape", route: { name: "shelf" } as Route }] : []),
     ...(map ? [{ title: "Sound map", about: "Songs that sound alike, side by side", route: { name: "soundMap" } as Route }] : []),
   ];
