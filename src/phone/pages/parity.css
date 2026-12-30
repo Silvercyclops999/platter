@@ -168,6 +168,8 @@
 .ph-stats__line { margin: 14px 0 0; font-size: 16px; line-height: 1.5; color: var(--color-text-secondary); }
 .ph-stats__line strong { color: var(--color-text-primary); font-weight: 600; }
 .ph-wrap-in { container: main / inline-size; }
+/* The stats sections inside it narrow by their own container's name too. */
+.ph-wrap-in.stats { container-name: main stats; }
 .ph-wrap-in :is(.btn, .chip, .select__input) { min-height: 44px; }
 .ph-wrap-in :is(.icon-btn--sm, .icon-btn--md) { min-width: 44px; min-height: 44px; }
 
