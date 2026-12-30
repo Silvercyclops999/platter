@@ -1656,8 +1656,9 @@ mod tests {
     }
 
     async fn pms(machine: &str, respect_tags: bool) -> MockServer {
-        // Not pooled: dropping it really stops the listener.
-        pms_on(MockServer::builder().start().await, machine, respect_tags).await
+        // Not pooled: dropping it really stops the listener, and on a port
+        // no other test can take over afterwards.
+        pms_on(MockServer::builder().listener(crate::test_ports::spare_listener()).start().await, machine, respect_tags).await
     }
 
     /// [`pms`] on a server already started (on a chosen port).
@@ -1705,7 +1706,7 @@ mod tests {
 
     async fn plex_tv(resources: serde_json::Value) -> MockServer {
         // Not pooled, so a test can take plex.tv down by dropping it.
-        let tv = MockServer::builder().start().await;
+        let tv = MockServer::builder().listener(crate::test_ports::spare_listener()).start().await;
         Mock::given(method("POST"))
             .and(path("/api/v2/pins"))
             .respond_with(ResponseTemplate::new(201).set_body_json(
@@ -2162,7 +2163,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reply_that_wont_decode_still_means_the_server_answered() {
-        let server = MockServer::builder().start().await;
+        let server = MockServer::builder().listener(crate::test_ports::spare_listener()).start().await;
         // Cut off mid-reply, and a broken byte: neither decodes.
         Mock::given(method("GET"))
             .and(path("/identity"))
