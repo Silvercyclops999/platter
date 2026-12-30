@@ -4,6 +4,7 @@
 //! requests go through the three fixed writes in `write`, and only after
 //! the whole check has passed again.
 
+pub mod another;
 pub mod api;
 pub mod audiomatch;
 pub mod changes;

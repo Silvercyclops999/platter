@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import { backend } from "../lib/backend";
 import type { AppError, Tap, TapInput, TapOutcome, TapPhase } from "../lib/types";
+import { upsertRequest } from "./requests";
 import { toast } from "./toasts";
 
 interface TapsState {
@@ -29,6 +30,7 @@ export function gettingLabel(phase: TapPhase, progress: number | null, message: 
       return progress != null ? `Downloading ${progress}%` : "Downloading";
     case "waiting":
       if (message?.startsWith("Comes out")) return "Not out yet";
+      if (message?.startsWith("It's downloaded, but Lidarr isn't sure")) return "Needs a look";
       return !message || /^(Nobody|Nothing|Every copy)/.test(message) ? "Not found yet" : "Waiting";
     case "importing":
       return "Ready in a moment";
@@ -95,6 +97,29 @@ export function followTaps() {
 /** Clear the line (the user dismissed a failed or waiting tap). */
 export function dismissTap() {
   useTaps.setState({ current: null });
+}
+
+/**
+ * "Get another copy": delete the download Lidarr wants added by hand, and
+ * look for another. True once the old copy is dealt with.
+ */
+export async function anotherCopy(requestId: string, downloadId: string, title: string): Promise<boolean> {
+  try {
+    const r = await backend.lidarrAnotherCopy(requestId, downloadId);
+    upsertRequest(r);
+    // The core's own word on the tap, when it has one, comes as an event.
+    const cur = useTaps.getState().current;
+    if (cur?.requestId === requestId && cur.blocked === downloadId) {
+      const phase = r.state === "failed" ? "failed" : r.state === "queued" ? "waiting" : "searching";
+      useTaps.setState({ current: { ...cur, phase, message: phase === "searching" ? null : r.message, progress: null, blocked: null } });
+    }
+    if (r.state === "failed") toast.error(r.message || `Couldn't get another copy of ${title}`);
+    else toast.info(`Looking for another copy of ${title}`);
+    return true;
+  } catch (e) {
+    toast.error(errText(e) || `Couldn't get another copy of ${title}. Try again in a moment`);
+    return false;
+  }
 }
 
 let sent = 0;

@@ -1175,6 +1175,8 @@ export interface Backend {
   lidarrLastGet(): Promise<LastGet | null>;
   /** "Search again" for an album nothing turned up for (one AlbumSearch; the schedule starts over). */
   lidarrSearchAgain(id: string): Promise<LidarrRequest>;
+  /** "Get another copy": delete the download Lidarr wants added by hand (`blocked`) and look for another. */
+  lidarrAnotherCopy(id: string, downloadId: string): Promise<LidarrRequest>;
   /** Take albums off the "Get albums" queue (all of them when the list is empty). */
   getAlbumsUnqueue(releaseGroupIds: string[]): Promise<BringInStatus>;
   /** Requests on this device, newest first; refresh reads their state from Lidarr. */
@@ -1990,6 +1992,7 @@ export function createTauriBackend(): Backend {
     asksAnswer: (id, yes) => call("asks_answer", { id, yes }),
     lidarrLastGet: () => call("lidarr_last_get"),
     lidarrSearchAgain: (id) => call("lidarr_search_again", { id }),
+    lidarrAnotherCopy: (id, downloadId) => call("lidarr_another_copy", { id, downloadId }),
     getAlbumsUnqueue: (releaseGroupIds) => call("get_albums_unqueue", { releaseGroupIds }),
     lidarrRequests: (refresh) => call("lidarr_requests", { refresh }),
     lidarrRequestBatch: (inputs) => call("lidarr_request_batch", { inputs }),

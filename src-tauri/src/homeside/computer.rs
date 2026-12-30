@@ -81,7 +81,7 @@ pub fn request_id(msg: &Msg) -> Option<u64> {
 pub fn only_reads(msg: &Msg) -> bool {
     match msg {
         Msg::Get { .. } => true,
-        Msg::Ask { ask, .. } => !matches!(**ask, HomeAsk::Send(_)),
+        Msg::Ask { ask, .. } => !matches!(**ask, HomeAsk::Send(_) | HomeAsk::Another(_)),
         _ => false,
     }
 }

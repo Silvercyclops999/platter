@@ -1,6 +1,7 @@
 import { CircleAlert, Clock } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Art } from "../components/Art";
+import { AnotherCopy } from "../components/AnotherCopy";
 import { Button } from "../components/Button";
 import { Dialog } from "../components/Dialog";
 import { Skeleton } from "../components/Skeleton";
@@ -238,6 +239,9 @@ export function LidarrRequestsList() {
               ))}
             </div>
             <span className={`lidarr-state lidarr-state--${r.state}`}>{STATE_LABEL[r.state]}</span>
+            {r.blocked && (
+              <AnotherCopy requestId={r.id} downloadId={r.blocked} title={r.title} onDone={() => void backend.lidarrRequests(false).then(setList, () => {})} />
+            )}
             {canCancel && (
               <Button size="sm" variant="ghost" onClick={() => void cancel(r)} aria-label={`${r.state === "queued" ? "Cancel" : "Clear"} ${r.title}`}>
                 {r.state === "queued" ? "Cancel" : "Clear"}

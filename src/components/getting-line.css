@@ -9,13 +9,18 @@
 .getting-line__why { flex: 0 1 auto; max-width: 40%; color: var(--color-text-muted); }
 .getting-line__close { flex: none; padding: 0 var(--space-2); border-radius: var(--radius-pill); color: var(--color-text-primary); font-size: var(--font-size-xs); }
 .getting-line__close:hover { background: var(--color-state-hover); }
+/* A choice to make: its button takes the line's place. */
+.getting-line--asks .getting-line__track { display: none; }
+.getting-line--asks .getting-line__label { min-width: 0; }
+.getting-line--asks .getting-line__why { flex: 1; max-width: none; }
 @keyframes getting-breathe { 50% { opacity: 0.6; } }
 @media (prefers-reduced-motion: reduce) {
   .getting-line__fill { animation: none !important; }
 }
 /* On the phone: under the mini player and in place of now playing's seek bar. */
 .ph-mini .getting-line { position: absolute; left: var(--space-3); right: var(--space-3); bottom: 2px; min-height: 0; }
-.ph-mini .getting-line__label, .ph-mini .getting-line__why, .ph-mini .getting-line__close { display: none; }
+.ph-mini .getting-line__label, .ph-mini .getting-line__why, .ph-mini .getting-line__close, .ph-mini .getting-line .btn { display: none; }
+.ph-np .getting-line .btn { min-height: 44px; }
 .ph-np .getting-line__label { min-width: 0; text-align: left; }
 /* Room for the whole reason under the line. */
 .ph-np .getting-line { flex-wrap: wrap; }

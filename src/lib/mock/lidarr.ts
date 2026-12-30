@@ -325,6 +325,20 @@ export class MockLidarr {
     return next;
   }
 
+  /** "Get another copy": the waiting download goes, and the album is looked for again. */
+  anotherCopy(id: string, downloadId: string, now: number): LidarrRequest {
+    const r = this.requests.find((x) => x.id === id);
+    if (!r) throw { kind: "notFound", message: "That request isn't on this device any more." };
+    if (r.blocked !== downloadId) throw invalid("That download isn't waiting any more.");
+    const next = { ...r, state: "searching" as const, message: null, blocked: null, searchedAt: now, searches: 1, nextSearchAt: now + 3600, updatedAt: now };
+    this.requests = this.requests.map((x) => (x.id === id ? next : x));
+    this.deleted.push(downloadId);
+    return next;
+  }
+
+  /** Every download deleted for another copy (tests read it). */
+  readonly deleted: string[] = [];
+
   /** Every "Search again" sent (tests read it). */
   readonly searchesAgain: string[] = [];
 

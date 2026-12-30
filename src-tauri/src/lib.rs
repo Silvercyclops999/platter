@@ -2245,6 +2245,7 @@ pub fn run() {
             lidarr::commands::lidarr_taps,
             lidarr::commands::lidarr_last_get,
             lidarr::commands::lidarr_search_again,
+            lidarr::commands::lidarr_another_copy,
             lidarr::commands::get_albums_unqueue,
             lidarr::commands::lidarr_request_batch,
             lidarr::commands::bring_in_status,

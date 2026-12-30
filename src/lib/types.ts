@@ -3339,6 +3339,8 @@ export interface Tap {
   wanted: boolean;
   /** Playing from the finished download until the library has it. */
   fromDownload: boolean;
+  /** The finished download Lidarr wants added by hand: "Get another copy" is offered for it. */
+  blocked?: string | null;
 }
 
 export interface TapInput {
@@ -3435,6 +3437,8 @@ export interface LidarrRequest {
   waitUntil?: number | null;
   /** When an album that isn't out yet comes out (unix seconds): it's searched for then. */
   comesOut?: number | null;
+  /** The finished download Lidarr wants added by hand: "Get another copy" is offered for it. */
+  blocked?: string | null;
   /** Once imported: what Lidarr got ("FLAC, 13 tracks"), and whether it keeps looking for better. */
   grabbed?: { line: string; upgradeNote: string | null } | null;
 }

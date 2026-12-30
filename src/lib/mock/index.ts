@@ -4502,6 +4502,9 @@ export class MockBackend implements Backend {
   lidarrSearchAgain(id: string) {
     return this.delay(() => this.lidarr.searchAgain(id, Math.floor(Date.now() / 1000)));
   }
+  lidarrAnotherCopy(id: string, downloadId: string) {
+    return this.delay(() => this.lidarr.anotherCopy(id, downloadId, Math.floor(Date.now() / 1000)));
+  }
   /** "Get albums" in the mock: queued albums, sent at once when Lidarr is ready. */
   getQueued: QueuedGet[] = [];
   getAlbumsUnqueue(releaseGroupIds: string[]) {

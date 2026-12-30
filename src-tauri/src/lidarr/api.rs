@@ -1015,6 +1015,20 @@ impl LidarrClient {
         Ok(p.into_vec())
     }
 
+    /// Lidarr's whole queue (its first 500 items), and how many it holds.
+    pub async fn whole_queue(&self) -> AppResult<(Vec<QueueItem>, u64)> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Page {
+            #[serde(default)]
+            total_records: u64,
+            #[serde(default)]
+            records: Vec<QueueItem>,
+        }
+        let p: Page = self.get("/queue", &[("page", "1"), ("pageSize", "500")]).await?;
+        Ok((p.records, p.total_records))
+    }
+
     /// How many items Lidarr's download queue holds: those still on their
     /// way, and those stuck (a failed download or import waiting for someone
     /// in Lidarr). Items past the first page count as on their way.

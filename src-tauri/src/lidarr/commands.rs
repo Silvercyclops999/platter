@@ -457,6 +457,13 @@ pub async fn lidarr_search_again(lidarr: State<'_, Lidarr>, id: String) -> AppRe
     lidarr.search_again(&id).await
 }
 
+/// "Get another copy": delete the download a request waits on because Lidarr
+/// wants it added by hand, and look for another.
+#[tauri::command]
+pub async fn lidarr_another_copy(taps: State<'_, super::tap::Taps>, id: String, download_id: String) -> AppResult<RequestRecord> {
+    taps.another_copy(&id, &download_id).await
+}
+
 /// Take albums off the "Get albums" queue (all of them when `releaseGroupIds` is empty).
 #[tauri::command]
 pub async fn get_albums_unqueue(waves: State<'_, Waves>, release_group_ids: Vec<String>) -> AppResult<WavesStatus> {

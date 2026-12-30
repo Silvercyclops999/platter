@@ -244,8 +244,8 @@ impl FakeLidarr {
                 (200, json!({}))
             }
             (Method::Get, "/queue") => {
-                let stuck: Vec<Value> = (0..st.queue_stuck).map(|i| json!({"id": 900 + i, "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": "importFailed"})).collect();
-                (200, json!({"page": 1, "pageSize": 500, "totalRecords": st.queue_total + st.queue_stuck, "records": stuck}))
+                let stuck: Vec<Value> = (0..st.queue_stuck).map(|i| json!({"id": 900 + i, "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": "importFailed"})).chain(st.queue.iter().cloned()).collect();
+                (200, json!({"page": 1, "pageSize": 500, "totalRecords": st.queue_total + stuck.len() as u64, "records": stuck}))
             }
             (Method::Get, "/history") => (200, json!({"records": st.history.clone()})),
             (Method::Post, "/artist") => {
@@ -1280,9 +1280,97 @@ async fn a_download_waiting_for_a_hand_import_is_said_and_never_cleared() {
         *r.now.lock() += wait;
         let l = r.lidarr.refresh_statuses().await.unwrap();
         assert_eq!(l[0].state, RequestState::Importing);
-        assert_eq!(l[0].message.as_deref(), Some("It's downloaded, but Lidarr wants someone to add it by hand (Has missing tracks). Lidarr's Activity page has it."));
+        assert_eq!(l[0].message.as_deref(), Some("It's downloaded, but Lidarr isn't sure about this copy (Has missing tracks). Add it on Lidarr's Activity page, or get another, which deletes this one."));
+        assert_eq!(l[0].blocked.as_deref(), Some("dl77"), "the button is offered for it");
         assert!(cleared(&r).is_empty());
     }
+}
+
+/// A request whose download waits for a hand import, with the button on it.
+async fn blocked(r: &Rig) -> (String, i64) {
+    let id = sent(r).await;
+    for_real(r);
+    let mut cd = one_file_cd(id, 77);
+    cd["trackedDownloadState"] = json!("importBlocked");
+    r.web.st.lock().queue.push(cd);
+    r.lidarr.refresh_statuses().await.unwrap();
+    *r.now.lock() += super::recover::BLOCKED_AFTER_S;
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(l[0].blocked.as_deref(), Some("dl77"));
+    (l[0].id.clone(), id)
+}
+
+#[tokio::test]
+async fn get_another_copy_deletes_that_one_download_and_looks_again() {
+    let r = rig();
+    let (req, _) = blocked(&r).await;
+    // Something else of the user's in the queue stays there.
+    r.web.st.lock().queue.push(json!({"id": 5, "albumId": 4242, "downloadId": "theirs", "status": "completed", "trackedDownloadState": "importBlocked"}));
+    let before = album_searches(&r);
+    let rec = r.lidarr.another_copy(&req, "dl77").await.unwrap();
+    assert_eq!(cleared(&r), ["/api/v1/queue/77?removeFromClient=true&blocklist=true&skipRedownload=true"]);
+    assert_eq!((rec.state, rec.blocked.as_deref()), (RequestState::Searching, None), "{:?}", rec.message);
+    assert_eq!(album_searches(&r), before + 1);
+    let log = r.lidarr.changes();
+    let e = log.iter().find(|c| c.what == "Deleted a download of Second Wind by Northlight that Lidarr wanted added by hand").unwrap();
+    assert!(e.asked && !e.practice);
+    assert_eq!(e.before, "Northlight-Second_Wind-CD-FLAC-2021-GRP: Has missing tracks");
+    // The deleted copy's failure in Lidarr's history doesn't count, and a second tap does nothing.
+    assert_eq!(r.lidarr.refresh_statuses().await.unwrap()[0].state, RequestState::Searching);
+    assert!(r.lidarr.another_copy(&req, "dl77").await.is_err());
+    assert_eq!(cleared(&r).len(), 1);
+    assert_only_allowed_writes(&r.web);
+}
+
+#[tokio::test]
+async fn get_another_copy_leaves_anything_else_alone() {
+    // Another download than the one shown.
+    let r = rig();
+    let (req, id) = blocked(&r).await;
+    assert!(r.lidarr.another_copy(&req, "dl78").await.is_err());
+    // Lidarr is adding it after all.
+    r.web.st.lock().queue[0]["trackedDownloadState"] = json!("importing");
+    assert_eq!(r.lidarr.another_copy(&req, "dl77").await.unwrap_err().message(), super::another::MOVED_ON);
+    // The same download holds an album of theirs too.
+    {
+        let mut st = r.web.st.lock();
+        st.queue[0]["trackedDownloadState"] = json!("importBlocked");
+        st.queue.push(json!({"id": 78, "albumId": id + 1000, "downloadId": "dl77", "status": "completed", "trackedDownloadState": "importBlocked"}));
+    }
+    assert_eq!(r.lidarr.another_copy(&req, "dl77").await.unwrap_err().message(), super::another::SHARED);
+    r.web.st.lock().queue.pop();
+    // A queue too long to read whole.
+    r.web.st.lock().queue_total = 900;
+    assert!(r.lidarr.another_copy(&req, "dl77").await.is_err());
+    r.web.st.lock().queue_total = 0;
+    // Practice mode writes down what it would do.
+    let mut s = crate::settings::load(&r.db);
+    s.lidarr_practice_until = i64::MAX;
+    crate::settings::save(&r.db, &s).unwrap();
+    assert_eq!(r.lidarr.another_copy(&req, "dl77").await.unwrap_err().message(), super::another::PRACTICE);
+    assert!(r.lidarr.changes().iter().any(|c| c.practice && c.what.starts_with("Would delete a download of Second Wind")));
+    for_real(&r);
+    // The download client doesn't answer: nothing changed, and the button is still there.
+    r.web.st.lock().refuse_clear = true;
+    assert!(r.lidarr.another_copy(&req, "dl77").await.is_err());
+    assert_eq!(r.lidarr.requests()[0].blocked.as_deref(), Some("dl77"));
+    assert_eq!(r.web.st.lock().queue.len(), 1, "it's all still there");
+}
+
+#[tokio::test]
+async fn a_blocked_download_from_before_the_request_has_no_button() {
+    let r = rig();
+    let id = sent(&r).await;
+    for_real(&r);
+    let mut cd = one_file_cd(id, 77);
+    cd["trackedDownloadState"] = json!("importBlocked");
+    cd["added"] = json!("2027-01-10T08:00:00Z");
+    r.web.st.lock().queue.push(cd);
+    r.lidarr.refresh_statuses().await.unwrap();
+    *r.now.lock() += super::recover::BLOCKED_AFTER_S;
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(l[0].blocked, None);
+    assert!(l[0].message.as_deref().unwrap().contains("wants someone to add it by hand"), "{:?}", l[0].message);
 }
 
 #[tokio::test]

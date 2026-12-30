@@ -834,3 +834,23 @@ async fn a_tap_on_an_album_lidarrs_catalog_lacks_waits_and_says_so() {
     t.r.lidarr.retry_queued().await.unwrap();
     assert_eq!(t.r.web.st.lock().grabbed, ["nzb-1"]);
 }
+
+#[tokio::test]
+async fn a_tapped_song_lidarr_isnt_sure_about_asks_and_starts_over_with_another_copy() {
+    let t = setup().await;
+    super::request_tests::for_real(&t.r);
+    t.taps.tap(tap_in()).await.unwrap();
+    t.import_failed("2027-01-15T08:00:05Z");
+    t.r.web.st.lock().queue[0]["trackedDownloadState"] = json!("importBlocked");
+    t.taps.follow().await;
+    *t.r.now.lock() += super::recover::BLOCKED_AFTER_S;
+    t.r.lidarr.refresh_statuses().await.unwrap();
+    let now = t.taps.step(t.tap0()).await;
+    assert_eq!((now.phase, now.blocked.as_deref()), (TapPhase::Waiting, Some("dl77")), "{:?}", now.message);
+    assert!(now.message.unwrap().contains("get another"));
+    let rec = t.taps.another_copy(&now.request_id, "dl77").await.unwrap();
+    assert_eq!(rec.state, super::status::RequestState::Downloading, "{:?}", rec.message);
+    let now = t.tap0();
+    assert_eq!((now.phase, now.blocked, now.message), (TapPhase::Downloading, None, None));
+    assert!(now.wanted, "it still plays when it lands");
+}

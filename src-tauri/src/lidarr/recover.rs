@@ -24,7 +24,7 @@ pub const STUCK_AFTER_S: i64 = 10 * 60;
 /// The same when Lidarr gives no reason.
 pub const SLOW_IMPORT_S: i64 = 30 * 60;
 /// Lidarr waiting for someone to import a download by hand stays that way
-/// this long before Platter says so. It's never cleared.
+/// this long before Platter says so. It's never cleared without a tap.
 pub const BLOCKED_AFTER_S: i64 = 2 * 60;
 /// A grabbed download that isn't in Lidarr's queue is given up on after this.
 pub const GONE_AFTER_S: i64 = 15 * 60;
@@ -35,6 +35,14 @@ pub const GONE_NOTE: &str = "The download went away before Lidarr had the album.
 pub const REMOVED_NOTE: &str = "The download was taken out of Lidarr. Get it again to try another copy.";
 pub const PAUSED_NOTE: &str = "Your download client is paused. This comes in once it runs again.";
 pub const CLIENT_AWAY_NOTE: &str = "Lidarr can't reach your download client right now. This carries on once it can.";
+
+impl RequestRecord {
+    /// Whether a download of this request's is over: cleared, deleted because
+    /// the user asked, or broken.
+    pub fn over(&self, download: &str) -> bool {
+        [&self.cleared, &self.dropped, &self.bad].iter().any(|l| l.iter().any(|d| d == download))
+    }
+}
 
 /// What an event is remembered by when Lidarr names no download.
 fn event_key(h: &HistoryItem) -> String {
@@ -54,7 +62,7 @@ pub fn history_that_counts(r: &RequestRecord, history: Vec<HistoryItem>) -> Vec<
         .into_iter()
         .filter(|h| {
             let key = event_key(h);
-            let over = r.bad.contains(&key) || r.cleared.contains(&key);
+            let over = r.over(&key);
             let old = !r.already_in_lidarr && unix_s(&h.date).is_some_and(|t| t < since);
             !over && !old
         })
@@ -64,7 +72,7 @@ pub fn history_that_counts(r: &RequestRecord, history: Vec<HistoryItem>) -> Vec<
 /// Lidarr's queue without the downloads that are over: Lidarr can list one
 /// a little longer, or again with a failed state.
 pub fn queue_that_counts(r: &RequestRecord, queue: &[QueueItem]) -> Vec<QueueItem> {
-    queue.iter().filter(|q| !q.download_id.as_ref().is_some_and(|d| r.cleared.contains(d) || r.bad.contains(d))).cloned().collect()
+    queue.iter().filter(|q| !q.download_id.as_ref().is_some_and(|d| r.over(d))).cloned().collect()
 }
 
 /// The download that came down broken, when that's where the album stands:
@@ -92,7 +100,7 @@ pub fn plain(why: &str) -> String {
     if w.chars().count() > 120 { format!("{}...", w.chars().take(117).collect::<String>().trim_end()) } else { w.to_string() }
 }
 
-fn because(why: Option<&str>) -> String {
+pub(super) fn because(why: Option<&str>) -> String {
     why.map(plain).filter(|w| !w.is_empty()).map(|w| format!(" ({w})")).unwrap_or_default()
 }
 

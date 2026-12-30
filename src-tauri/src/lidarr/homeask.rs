@@ -48,10 +48,16 @@ pub enum HomeAsk {
     /// Where one album stands.
     #[serde(rename_all = "camelCase")]
     Look { album_id: i64, release_group_id: String },
+    /// Delete a download that waits for a hand import: the user tapped
+    /// "Get another copy" (`another`).
+    Another(super::another::AnotherAsk),
     /// From a newer build.
     #[serde(other)]
     Unknown,
 }
+
+/// In the answer to an ask from a newer build.
+pub const TOO_OLD: &str = "too old for that";
 
 impl HomeAsk {
     /// How long the answer may take.
@@ -151,7 +157,7 @@ fn error_of(kind: &str, message: String) -> AppError {
     }
 }
 
-fn read<T: serde::de::DeserializeOwned>(r: HttpResponse) -> AppResult<T> {
+pub(super) fn read<T: serde::de::DeserializeOwned>(r: HttpResponse) -> AppResult<T> {
     serde_json::from_slice(&r.body).map_err(|_| AppError::Network("The answer from home couldn't be read.".into()))
 }
 
@@ -319,6 +325,7 @@ impl Lidarr {
                 artist_id: rec.artist_id.clone(),
                 artist_mbid: rec.artist_mbid.clone(),
                 cleared: rec.cleared.clone(),
+                dropped: rec.dropped.clone(),
                 bad: rec.bad.clone(),
                 attempts: rec.attempts,
                 ..*r
@@ -354,7 +361,11 @@ impl Lidarr {
                 };
                 ok(serde_json::to_vec(&went))
             }
-            HomeAsk::Unknown => Err(AppError::Invalid("This one is too old for that.".into())),
+            HomeAsk::Another(a) => {
+                let me = Lidarr { for_device: Some(ForDevice::default()), ..self.clone() };
+                ok(serde_json::to_vec(&me.drop_for_device(a).await?))
+            }
+            HomeAsk::Unknown => Err(AppError::Invalid(format!("This one is {TOO_OLD}."))),
         }
     }
 

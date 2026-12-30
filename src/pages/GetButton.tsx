@@ -9,6 +9,7 @@
  */
 import { Check, CircleAlert, Clock, Download, LoaderCircle, RotateCw, Search } from "lucide-react";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { AnotherCopy } from "../components/AnotherCopy";
 import { Button } from "../components/Button";
 import { backend } from "../lib/backend";
 import type { AppError, LidarrGetOutcome, LidarrRequest, LidarrRequestInput, LidarrRequestState } from "../lib/types";
@@ -52,6 +53,7 @@ export function getLabel(state: LidarrRequestState, progress?: number | null): s
 /** Why a request that isn't moving waits, when it's something time fixes. */
 function waitLabel(rec: LidarrRequest | null, short: boolean): string | null {
   if (rec?.state === "searching" && rec.comesOut) return short ? "Not out" : "Not out yet";
+  if (rec?.state === "importing" && rec.blocked) return short ? "Waiting" : "Needs a look";
   if (rec?.state === "queued" && rec.waitUntil) return short ? "Waiting" : "Not listed yet";
   return null;
 }
@@ -259,6 +261,7 @@ function OwnerGetButton({ album, known = null, libraryAlbumId = null, refusal = 
           <span className="get-state__text">{compact ? (waitLabel(rec, true) ?? getShortLabel(state, rec?.progress)) : full}</span>
         </span>
         {!compact && rec?.message && rec.message !== QUEUED_NOTE && <span className="get-note">{rec.message}</span>}
+        {!compact && state === "importing" && rec?.blocked && <AnotherCopy requestId={rec.id} downloadId={rec.blocked} title={name} />}
         {state === "notFound" && rec && (
           <>
             <Button size="sm" variant="secondary" icon={<RotateCw size={14} />} onClick={() => void searchAgain()} aria-label={`Search again for ${name}`}>
