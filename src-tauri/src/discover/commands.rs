@@ -3,7 +3,7 @@
 use serde::Serialize;
 use tauri::State;
 
-use super::{CatArtist, CatalogueAlbumPage, CatalogueArtistPage, CataloguePart, CataloguePhoto, CatalogueSearch, Discover, FeaturedArtist, GetAlbumsPlan, NewToYou};
+use super::{CatArtist, CatalogueAlbumPage, CatalogueArtistPage, CataloguePart, CataloguePhoto, CatalogueSearch, Discover, FeaturedArtist, GetAlbumsPlan, NewToYou, SongsToTry};
 use crate::error::AppResult;
 use crate::lidarr::waves::{QueuedGet, Waves};
 
@@ -65,6 +65,12 @@ pub async fn catalogue_fans_also_like(discover: State<'_, Discover>, artist_id: 
 #[tauri::command]
 pub async fn new_to_you(discover: State<'_, Discover>) -> AppResult<NewToYou> {
     discover.new_to_you().await
+}
+
+/// Songs you don't have that you may like, another list every day.
+#[tauri::command]
+pub async fn songs_to_try(discover: State<'_, Discover>) -> AppResult<SongsToTry> {
+    discover.songs_to_try().await
 }
 
 /// "Get albums": what it would queue for an artist, most popular first.

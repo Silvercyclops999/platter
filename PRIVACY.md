@@ -29,6 +29,11 @@ and your own Plex server.
   it's set up, then Wikidata's picture on Wikimedia Commons, then TheAudioDB's
   free tier when you have no key of your own. Each gets the artist's
   MusicBrainz id, nothing else.
+- New to you (off until you turn it on): ListenBrainz and MusicBrainz are
+  asked about the artists you play most, and ListenBrainz for the best known
+  songs of those artists and of the ones it suggests. The requests carry the
+  artists' MusicBrainz ids, and your ListenBrainz user token if you entered
+  one. Covers come from the Cover Art Archive.
 - Search for music you don't have is on unless you turn it off (Settings >
   Search). What you type goes to your Lidarr when it's set up, which asks its
   own metadata service, or to MusicBrainz when it isn't. Nothing else about you

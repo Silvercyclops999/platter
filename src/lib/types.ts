@@ -5147,6 +5147,18 @@ export interface NewToYou {
   artists: NewArtist[];
 }
 
+/** One of "Songs to try": `because` is an artist you play that led to it, null when it's by one of them. */
+export interface TrySong extends CatSong {
+  because: string | null;
+}
+
+/** `songs_to_try`. While `more`, ask again: the list goes on from here. */
+export interface SongsToTry {
+  shown: boolean;
+  songs: TrySong[];
+  more: boolean;
+}
+
 /** An album added to the Missing list by hand. */
 export interface WantedAlbum {
   releaseGroupId: string;

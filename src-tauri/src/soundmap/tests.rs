@@ -506,3 +506,23 @@ async fn refresh_says_its_done_building_afterwards() {
     assert!(!map.refresh().await.unwrap().changed());
     assert_eq!(map.revision(), 1, "nothing changed, same revision");
 }
+
+#[tokio::test]
+async fn songs_that_sound_alike_are_the_ones_measured_alike() {
+    use crate::mixes::service::SoundsLike;
+    let (_d, db) = db();
+    let data = clusters(40);
+    for (i, (_, v)) in data.iter().enumerate() {
+        analysed(&db, &format!("t{i:03}"), "al", v);
+    }
+    // Not placed yet: nothing to compare with.
+    assert!(db.read(|c| store::nearest(c, "t000", 50)).unwrap().is_empty());
+    update(&db).unwrap();
+    let near = db.read(|c| store::nearest(c, "t000", 50)).unwrap();
+    assert_eq!(near.len(), 119 / 20, "one in twenty at most");
+    assert!(near.iter().all(|id| id.as_str() < "t040" && id != "t000"), "its own cluster: {near:?}");
+    assert!(db.read(|c| store::nearest(c, "nope", 50)).unwrap().is_empty());
+    // With no server to ask, this is what radio hears.
+    let ears = crate::bridge::SoundsAlike { servers: crate::backend::Backends::empty(), db: db.clone() };
+    assert_eq!(ears.near("t000", 50).await, near);
+}

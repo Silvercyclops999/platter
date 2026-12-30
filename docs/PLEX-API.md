@@ -226,7 +226,9 @@ or skip info, so the app needs its own local listen log.
 
 #### Sonic
 `GET /library/metadata/{track}/nearest` → `size: 0` because sonic analysis is
-off on this library. Features that use it need a fallback.
+off on this library. Features that use it need a fallback. Radio asks for it
+(`?limit=60&maxDistance=0.25`) and falls back to the song analysis made on
+this computer.
 
 #### Search
 `GET /hubs/search?query=…&sectionId={id}&limit=…` → `Hub[]` per type
@@ -626,8 +628,8 @@ format: one filtered album list per tag value (`?style=<key>`,
 left to album moods (161 more lists for little gain).
 
 The sonically similar endpoint (`/library/metadata/{id}/nearest`) answered
-with no items here: sonic analysis is off on this server, so mixes and radio
-don't use it.
+with no items here: sonic analysis is off on this server. Where it's on,
+radio uses it.
 
 ### 2026-10-14: downloads
 

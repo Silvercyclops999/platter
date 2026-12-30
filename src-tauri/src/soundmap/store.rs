@@ -114,6 +114,27 @@ pub fn basis(c: &Connection) -> AppResult<Option<(Basis, i64)>> {
     }
 }
 
+/// The analysed songs that sound most like this one, closest first. Empty
+/// when it hasn't been analysed. At most one in twenty of the analysed
+/// songs, so a handful of analyses doesn't pass for a likeness.
+pub fn nearest(c: &Connection, id: &str, n: usize) -> AppResult<Vec<String>> {
+    let Some((b, _)) = basis(c)? else { return Ok(Vec::new()) };
+    let own: Option<String> = c
+        .query_row(&format!("SELECT a.features {ANALYSED} AND a.track_id = ?1"), [id], |r| r.get(0))
+        .optional()?;
+    let Some(own) = own.and_then(|f| serde_json::from_str::<Vec<f32>>(&f).ok()).filter(|v| project::usable(v)) else { return Ok(Vec::new()) };
+    let mut all: Vec<(f64, String)> = Vec::new();
+    each_analysed(c, &mut Vec::new(), |a| {
+        if a.track_id != id {
+            all.push((project::apart(&b, &own, &a.features), a.track_id));
+        }
+    })?;
+    let n = n.min(all.len() / 20);
+    all.sort_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
+    all.truncate(n);
+    Ok(all.into_iter().map(|(_, id)| id).collect())
+}
+
 /// Marks analyses the map can't use.
 pub fn skip(c: &mut Connection, skips: &[Skip]) -> AppResult<()> {
     let tx = c.transaction()?;
