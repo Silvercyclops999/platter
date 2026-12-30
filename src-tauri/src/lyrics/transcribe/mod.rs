@@ -353,6 +353,8 @@ struct Running {
     follow: bool,
     /// Someone started waiting on it after it was taken from the queue.
     hurry: bool,
+    /// How it's heard ([`store::set_heard`]), once that's known.
+    heard: Option<i64>,
     cancel: Stop,
     /// When the stage or percent last moved.
     moved: Instant,
@@ -406,6 +408,9 @@ enum Held {
 struct Heard {
     pcm: Arc<Vec<f32>>,
     voiced: bool,
+    /// As good as this computer hears it: the voice was heard, or can't be
+    /// had for this song.
+    best: bool,
     mix: Option<Arc<Vec<f32>>>,
 }
 
@@ -656,14 +661,16 @@ impl Transcriber {
     /// songs to do again.
     async fn upkeep_due(&self, official: bool) -> (bool, bool, bool) {
         let before = now_s() - OFFICIAL_RECHECK_S;
-        let (best, model) = (store::heard_now(self.voice_model().is_some()), model_name(self.model(&self.inner.st.lock())));
+        let kind = self.model(&self.inner.st.lock());
+        let (best, model) = (store::heard_now(self.voice_model().is_some()), model_name(kind));
+        let can = self.inner.deps.models.installed(kind).is_some();
         self.inner
             .deps
             .db
             .read_async(move |c| {
                 let retime = !user::auto_timed_before(c, engine::TIMING_VERSION, 1)?.is_empty();
                 let due = official && !store::official_due(c, before, 1)?.is_empty();
-                let redo = !store::redo_due(c, best, model, 1)?.is_empty();
+                let redo = can && !store::redo_due(c, best, model, 1)?.is_empty();
                 Ok((retime, due, redo))
             })
             .await
@@ -1098,7 +1105,12 @@ impl Transcriber {
     fn enqueue_as(&self, ids: Vec<String>, background: bool, check_other: bool, front: bool, batch: bool, follow: bool, rush: bool) -> AppResult<usize> {
         if front { self.check_usable()? } else { self.check_background()? }
         let start_download = {
-            let st = self.inner.st.lock();
+            let mut st = self.inner.st.lock();
+            // Following playback keeps a failure on screen until someone acts.
+            // Cleared before a download starts: one that fails at once says so.
+            if !follow {
+                st.error = None;
+            }
             self.inner.deps.models.installed(self.model(&st)).is_none() && st.download.is_none()
         };
         if start_download {
@@ -1151,10 +1163,6 @@ impl Transcriber {
                 st.queue.push_front(job);
             }
             st.batch.total += added;
-            // Following playback keeps a failure on screen until someone acts.
-            if !follow {
-                st.error = None;
-            }
             added
         };
         self.inner.wake.notify_one();
@@ -1520,14 +1528,23 @@ impl Transcriber {
                 waiting_for_playback: false,
                 model: self.model(&st),
             };
-            st.current = Some(Running { job: current, follow: job.follow, hurry: false, cancel: cancel.clone(), moved: Instant::now() });
+            st.current = Some(Running { job: current, follow: job.follow, hurry: false, heard: None, cancel: cancel.clone(), moved: Instant::now() });
         }
         self.emit(true);
         let started = Instant::now();
         let outcome = self.work(&job, &cancel).await;
-        {
+        let ended = matches!(outcome, Outcome::Skipped | Outcome::Failed);
+        let (kind, heard) = {
             let mut st = self.inner.st.lock();
-            let hurried = st.current.take().filter(|r| r.hurry);
+            let ran = st.current.take();
+            let how = ran.as_ref().map_or_else(|| (self.model(&st), None), |r| (r.job.model, r.heard));
+            // Someone waits on it now: it goes back as a song asked for.
+            let job = match ran.filter(|r| r.hurry) {
+                Some(r) => Job { background: false, now: true, batch: false, follow: r.follow, ..job.clone() },
+                None => job.clone(),
+            };
+            // After the songs someone is waiting on.
+            let at = st.queue.iter().position(|j| !j.now).unwrap_or(st.queue.len());
             if matches!(outcome, Outcome::Done) && !job.now {
                 let rest = self.inner.deps.pacer.timing().rest;
                 st.rest_until = Some(Instant::now() + rest);
@@ -1535,18 +1552,8 @@ impl Transcriber {
                 st.pace.1 += 1;
             }
             match outcome {
-                Outcome::Retry => {
-                    st.queue.push_back(job.clone());
-                }
-                Outcome::Again if hurried.is_some() => {
-                    let follow = hurried.is_some_and(|r| r.follow);
-                    st.queue.push_front(Job { background: false, now: true, batch: false, follow, ..job.clone() });
-                }
-                Outcome::Again => {
-                    // After the songs someone is waiting on.
-                    let at = st.queue.iter().position(|j| !j.now).unwrap_or(st.queue.len());
-                    st.queue.insert(at, job.clone());
-                }
+                Outcome::Retry if !job.now => st.queue.push_back(job),
+                Outcome::Again | Outcome::Retry => st.queue.insert(at, job),
                 Outcome::Cancelled => {
                     // Its audio isn't needed again.
                     if st.held.as_ref().is_some_and(|h| h.0 == job.track_id) {
@@ -1568,14 +1575,16 @@ impl Transcriber {
                 st.batch.total = st.batch.total.saturating_sub(dropped);
                 st.error = Some(Failure { kind: FailureKind::Transcribe, message: STOPPED.into(), track_id: None });
             }
-        }
+            how
+        };
         // Done again or not, a song isn't queued again and again: the try
         // is noted (one that failed with the voice off is tried again in a
-        // later session). How its words were heard hasn't changed.
-        if job.redo && matches!(outcome, Outcome::Skipped | Outcome::Failed) {
+        // later session). How its words were heard hasn't changed. With the
+        // model gone meanwhile it wasn't a try.
+        if job.redo && ended && self.inner.deps.models.installed(kind).is_some() {
             let id = job.track_id.clone();
-            let best = store::heard_now(self.voice_model().is_some());
-            if let Err(e) = self.inner.deps.db.write_async(move |c| store::set_tried(c, &id, best)).await {
+            let best = heard.unwrap_or_else(|| store::heard_now(self.voice_model().is_some()));
+            if let Err(e) = self.inner.deps.db.write_async(move |c| store::set_tried(c, &id, model_name(kind), best)).await {
                 tracing::warn!("a song done again wasn't noted: {e}");
             }
         }
@@ -1792,7 +1801,11 @@ impl Transcriber {
             Ok(h) => h,
             Err(o) => return o,
         };
-        let (pcm, voiced) = (heard_as.pcm.clone(), heard_as.voiced);
+        let pcm = heard_as.pcm.clone();
+        let heard = store::heard_now(heard_as.best);
+        if let Some(r) = self.inner.st.lock().current.as_mut() {
+            r.heard = Some(heard);
+        }
         self.set_stage(Stage::Transcribing, 0);
         // More threads because nobody's at the computer: back to fewer the
         // moment someone is (the song starts again). On the graphics card
@@ -1820,8 +1833,6 @@ impl Transcriber {
                 return o;
             }
         };
-        // A song too long to separate is as good as it gets here.
-        let heard = store::heard_now(voiced || self.voice_model().is_some());
         self.finish_song(job, kind, segments, seconds, started, threads, heard, cancel).await
     }
 
@@ -1900,6 +1911,13 @@ impl Transcriber {
         }
     }
 
+    /// Until someone waits on the song being done.
+    async fn wait_hurry(&self) {
+        while !self.inner.st.lock().current.as_ref().is_some_and(|r| r.hurry) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
     /// Reads and decodes a song (in stereo too when its voice will be separated).
     async fn read_song(&self, job: &Job, cancel: &Stop) -> Result<audio::Decoded, Outcome> {
         let d = &self.inner.deps;
@@ -1916,6 +1934,7 @@ impl Transcriber {
                     tokio::select! {
                         _ = tokio::time::sleep(OFFLINE_RETRY) => {}
                         _ = wait_flag(cancel.flag()) => {}
+                        _ = self.wait_hurry() => {}
                     }
                     self.inner.st.lock().paused = None;
                     return Err(if cancel.is_set() { Outcome::Cancelled } else { Outcome::Retry });
@@ -1959,7 +1978,10 @@ impl Transcriber {
     async fn hear(&self, job: &Job, song: audio::Decoded, cancel: &Stop) -> Result<Heard, Outcome> {
         let sep = self.inner.deps.voice.as_ref().map(|v| v.separator.clone());
         let (Some(sep), Some(weights), true) = (sep, self.voice_model(), song.stereo.is_some()) else {
-            return Ok(Heard { pcm: Arc::new(song.speech), voiced: false, mix: None });
+            // Too long to separate is as good as it gets. Read before the
+            // voice could be had, it's worth hearing again later.
+            let best = song.stereo_asked && self.voice_model().is_some();
+            return Ok(Heard { pcm: Arc::new(song.speech), voiced: false, best, mix: None });
         };
         // Kept for a second try when the voice alone gives few words.
         let mix = Arc::new(song.speech.clone());
@@ -1977,7 +1999,7 @@ impl Transcriber {
                     let q = quiet::spans(&pcm);
                     quiet::hush(&mut pcm, &q);
                 }
-                Ok(Heard { pcm: Arc::new(pcm), voiced, mix: voiced.then_some(mix) })
+                Ok(Heard { pcm: Arc::new(pcm), voiced, best: heard != voice::Heard::MixAfterTrouble, mix: voiced.then_some(mix) })
             }
             Ok(Err(song)) => {
                 if !job.now {
@@ -2029,10 +2051,13 @@ impl Transcriber {
         if job.redo {
             let (id2, empty, better_only) = (id.clone(), found_lines.is_empty(), job.better_only);
             let keep = d.db.read_async(move |c| {
-                let Some(own) = user::get(c, &id2)?.filter(|o| !o.text.trim().is_empty()) else { return Ok(false) };
                 let was = store::heard(c, &id2)?.unwrap_or(store::HEARD_OLD);
-                let worse = own.auto.is_some_and(|m| store::quality(&m, was) > store::quality(model_name(kind), heard));
-                Ok(empty || better_only && worse)
+                let worse = |m: &str| better_only && store::quality(m, was) > store::quality(model_name(kind), heard);
+                Ok(match user::get(c, &id2)?.filter(|o| !o.text.trim().is_empty()) {
+                    Some(own) => empty || own.auto.is_some_and(|m| worse(&m)),
+                    // No words is a result too.
+                    None => store::empty_model(c, &id2)?.is_some_and(|(m, _)| worse(&m)),
+                })
             });
             if keep.await.unwrap_or(true) {
                 tracing::info!("not better this time: the song keeps the words it has");

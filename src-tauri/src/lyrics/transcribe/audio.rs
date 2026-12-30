@@ -84,11 +84,14 @@ pub fn to_16k_mono(bytes: Vec<u8>, hint: Option<&str>, cancel: &AtomicBool) -> R
 pub struct Decoded {
     pub speech: Vec<f32>,
     pub stereo: Option<Vec<f32>>,
+    /// The stereo was asked for (a song too long has none all the same).
+    pub stereo_asked: bool,
 }
 
 /// Decode a file once to 16 kHz mono and, when `stereo` (seconds at most)
 /// is given, also to interleaved stereo at `stereo_rate`.
 pub fn decode(bytes: Vec<u8>, hint: Option<&str>, cancel: &AtomicBool, stereo: Option<(u32, usize)>) -> Result<Decoded, AudioError> {
+    let stereo_asked = stereo.is_some();
     let bad = |e: DecodeError| AudioError::Unreadable(e.to_string());
     let mut dec = TrackDecoder::open(Box::new(Cursor::new(bytes)), hint).map_err(bad)?;
     let mut conv = Converter::new(dec.rate, dec.channels, RATE, 1).map_err(AudioError::Unreadable)?;
@@ -110,7 +113,7 @@ pub fn decode(bytes: Vec<u8>, hint: Option<&str>, cancel: &AtomicBool, stereo: O
         }
         if out.len() >= cap {
             out.truncate(cap);
-            return Ok(Decoded { speech: out, stereo: None });
+            return Ok(Decoded { speech: out, stereo: None, stereo_asked });
         }
         if cancel.load(Ordering::Relaxed) {
             return Err(AudioError::Cancelled);
@@ -121,5 +124,5 @@ pub fn decode(bytes: Vec<u8>, hint: Option<&str>, cancel: &AtomicBool, stereo: O
         c.finish(&mut s);
         s
     });
-    Ok(Decoded { speech: out, stereo })
+    Ok(Decoded { speech: out, stereo, stereo_asked })
 }

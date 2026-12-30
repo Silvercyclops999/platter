@@ -234,12 +234,34 @@ pub fn segments_from_tokens(segments: &[Vec<RawToken>]) -> Vec<Segment> {
     out
 }
 
-/// The segments of a piece that starts at `from`, none starting before it:
-/// the first word is often timed a moment before the cut.
-pub fn not_before(mut segments: Vec<Segment>, from: u32) -> Vec<Segment> {
-    for w in segments.iter_mut().flat_map(|s| s.words.iter_mut()) {
+/// A word moved back into its piece starts at least this long after the one
+/// before it.
+const WORD_STEP_MS: u32 = 100;
+
+/// The segments heard in a piece, every word starting inside it. The first
+/// is often timed a moment before the cut. Now and then the last ones are
+/// timed past the end, over the next piece's words: they share the time
+/// left, never on top of each other (that's how a stuck model looks).
+pub fn in_piece(mut segments: Vec<Segment>, (from, to): (u32, u32)) -> Vec<Segment> {
+    let mut words: Vec<&mut Word> = segments.iter_mut().flat_map(|s| s.words.iter_mut()).collect();
+    for w in &mut words {
         w.start_ms = w.start_ms.max(from);
         w.end_ms = w.end_ms.max(w.start_ms);
+    }
+    if let Some(mut first) = words.iter().position(|w| w.start_ms >= to) {
+        // As many words before them as it takes to make room.
+        let room = |first: usize| {
+            let after = if first == 0 { from } else { words[first - 1].start_ms };
+            (after, to.saturating_sub(after), (words.len() - first + 1) as u32)
+        };
+        while first > 0 && room(first).1 < room(first).2 * WORD_STEP_MS {
+            first -= 1;
+        }
+        let (after, left, parts) = room(first);
+        for (i, w) in words[first..].iter_mut().enumerate() {
+            w.start_ms = after + left * (i as u32 + 1) / parts;
+            w.end_ms = after + left * (i as u32 + 2) / parts;
+        }
     }
     segments
 }
@@ -357,7 +379,7 @@ pub mod whisper {
     use super::super::pieces;
     use super::{
         DETECT, FALLBACK_CANDIDATES, FALLBACK_STEP, Hints, Progress, RawToken, RecognizeError, Recognizer, Step, Stop,
-        detected_language, is_music_sign, segments_from_tokens, unavailable_here, not_before,
+        detected_language, is_music_sign, segments_from_tokens, unavailable_here, in_piece,
     };
 
     /// The language is heard from this much of the song at a quarter, half
@@ -585,7 +607,7 @@ pub mod whisper {
                 if res.is_err() || cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                all.extend(not_before(segments_from_tokens(&tokens_of(&state, eot, piece.0)), piece.0));
+                all.extend(in_piece(segments_from_tokens(&tokens_of(&state, eot, piece.0)), *piece));
             }
             tracing::info!(
                 audio_s = pcm.len() / 16_000,
@@ -619,8 +641,23 @@ mod tests {
     #[test]
     fn no_word_starts_before_the_piece_it_was_heard_in() {
         let w = |start_ms, end_ms| Word { start_ms, end_ms, text: " a".into() };
-        let got = not_before(vec![Segment { words: vec![w(19_800, 20_100), w(25_000, 25_400)], sure: None }], 20_000);
+        let got = in_piece(vec![Segment { words: vec![w(19_800, 20_100), w(25_000, 25_400)], sure: None }], (20_000, 40_000));
         assert_eq!(got[0].words, [w(20_000, 20_100), w(25_000, 25_400)]);
+    }
+
+    #[test]
+    fn words_timed_past_their_piece_share_the_time_left_in_it() {
+        let at = |starts: &[u32]| {
+            let words = starts.iter().map(|&s| Word { start_ms: s, end_ms: s + 100, text: " a".into() }).collect();
+            let got = in_piece(vec![Segment { words, sure: None }], (20_000, 40_000));
+            got[0].words.iter().map(|w| w.start_ms).collect::<Vec<_>>()
+        };
+        assert_eq!(at(&[30_000, 39_000, 40_100, 41_000]), [30_000, 39_000, 39_333, 39_666]);
+        // No room behind the last word: it moves up too.
+        let crowded = at(&[30_000, 39_990, 40_000, 40_010, 40_020, 40_030]);
+        assert_eq!(crowded[0], 30_000);
+        assert!(crowded.windows(2).all(|w| w[1] >= w[0] + WORD_STEP_MS) && crowded[5] < 40_000, "{crowded:?}");
+        assert!(at(&[41_000, 42_000]).iter().all(|&s| s > 20_000 && s < 40_000));
     }
 
     #[test]

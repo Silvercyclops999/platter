@@ -252,7 +252,7 @@ mod tests {
 
     fn song(seconds: usize) -> Decoded {
         let stereo = (0..seconds * RATE as usize * 2).map(|i| ((i / 2) as f32 * 0.01).sin() * 0.5).collect();
-        Decoded { speech: vec![0.1; seconds * 16_000], stereo: Some(stereo) }
+        Decoded { speech: vec![0.1; seconds * 16_000], stereo: Some(stereo), stereo_asked: true }
     }
 
     fn none() -> Progress {
@@ -301,7 +301,7 @@ mod tests {
         let (_, heard) = voice_or_mix(None, song(1), &Stop::new(), none()).unwrap();
         assert_eq!(heard, Heard::Mix);
         let f = Fake { result: Ok(vec![0.0]), runs: AtomicUsize::new(0) };
-        let long = Decoded { speech: vec![0.0; 16_000], stereo: None };
+        let long = Decoded { speech: vec![0.0; 16_000], stereo: None, stereo_asked: true };
         let (_, heard) = voice_or_mix(Some((&f, Path::new("v"))), long, &Stop::new(), none()).unwrap();
         assert_eq!(heard, Heard::Mix);
         assert_eq!(f.runs.load(Ordering::SeqCst), 0);
