@@ -751,7 +751,7 @@ async fn unknown_commands_and_routes() {
 // ---------------------------------------------------------------- over the wire
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    crate::test_ports::spare_port()
 }
 
 async fn http(addr: SocketAddr, raw: String) -> (u16, serde_json::Value) {

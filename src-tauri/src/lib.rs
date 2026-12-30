@@ -72,6 +72,8 @@ pub mod web;
 
 #[cfg(test)]
 mod plex_requests_tests;
+#[cfg(test)]
+pub(crate) mod test_ports;
 
 use std::sync::Arc;
 use std::time::Duration;
