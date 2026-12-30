@@ -106,9 +106,9 @@ pub fn serve(
                 }
                 continue;
             }
-            Work::Run { req: Request::Transcribe { model, kind, threads, language, prompt, plain_times, beam, lowest, .. }, pcm, stop } => {
+            Work::Run { req: Request::Transcribe { model, kind, threads, language, prompt, plain_times, beam, pieces, words_only, lowest, .. }, pcm, stop } => {
                 lower(lowest);
-                let hints = engine::Hints { language, prompt, plain_times, beam };
+                let hints = engine::Hints { language, prompt, plain_times, beam, pieces, words_only };
                 let reply = match rec.transcribe(&model, kind, &pcm, threads, &hints, stop, progress) {
                     Ok(segments) => Reply::Done { segments },
                     Err(RecognizeError::Cancelled) => Reply::Cancelled,

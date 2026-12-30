@@ -135,6 +135,9 @@ fn turbo_is_the_biggest_model_and_the_voice_beats_the_mix() {
     // The same model: heard from the voice over the mix, then the newest.
     let (voice, mix_newer) = (t("turbo", 100, tstore::HEARD_VOICE), t("turbo", 900, tstore::HEARD_MIX));
     assert_eq!(transcripts::best([&voice, &mix_newer]), Some(&voice));
+    // Heard in pieces, a smaller model beats Turbo's older way, which lost verses.
+    let pieces = t("medium", 50, tstore::HEARD_MIX_PIECES);
+    assert_eq!(transcripts::best([&voice, &pieces]), Some(&pieces));
     // A result from an older build counts as the old way.
     assert_eq!(t("turbo", 1, 0).heard(), tstore::HEARD_OLD);
 }

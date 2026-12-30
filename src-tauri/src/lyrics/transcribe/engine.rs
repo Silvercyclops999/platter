@@ -38,6 +38,15 @@ pub struct Hints {
     /// the usual quick pass, more for a slower and more careful one.
     #[serde(default)]
     pub beam: u8,
+    /// Hear only these pieces, each on its own (start and end in ms, see
+    /// [`super::pieces`]). Empty: the whole song, cut by the speech library.
+    #[serde(default)]
+    pub pieces: Vec<(u32, u32)>,
+    /// Never write music signs ("♪♪♪"), which can take the place of a
+    /// verse. Over music alone the model then makes words up instead, but
+    /// it's unsure of them: [`super::lines::keep_sure`] leaves those out.
+    #[serde(default)]
+    pub words_only: bool,
 }
 
 impl Hints {
@@ -225,6 +234,12 @@ pub fn segments_from_tokens(segments: &[Vec<RawToken>]) -> Vec<Segment> {
     out
 }
 
+/// Whether a token is a music sign ("♪", "♫" and their kin) or the start of
+/// one: they share their first two bytes.
+pub fn is_music_sign(token: &[u8]) -> bool {
+    token.windows(2).any(|b| b == [0xE2, 0x99])
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecognizeError {
     Cancelled,
@@ -329,9 +344,10 @@ pub mod whisper {
     use super::super::gpu;
     use super::super::lines::Segment;
     use super::super::model::ModelKind;
+    use super::super::pieces;
     use super::{
         DETECT, FALLBACK_CANDIDATES, FALLBACK_STEP, Hints, Progress, RawToken, RecognizeError, Recognizer, Step, Stop,
-        detected_language, segments_from_tokens, unavailable_here,
+        detected_language, is_music_sign, segments_from_tokens, unavailable_here,
     };
 
     /// The language is heard from this much of the song at a quarter, half
@@ -426,6 +442,47 @@ pub mod whisper {
         }
     }
 
+    /// Rules the music signs out before the model picks its next token.
+    unsafe extern "C" fn no_signs(
+        _ctx: *mut whisper_rs::whisper_rs_sys::whisper_context,
+        _state: *mut whisper_rs::whisper_rs_sys::whisper_state,
+        _tokens: *const whisper_rs::whisper_rs_sys::whisper_token_data,
+        _n: std::ffi::c_int,
+        logits: *mut f32,
+        signs: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: `signs` is the list set with this callback, alive for the
+        // run, and `logits` has one number per token of the vocabulary.
+        for t in unsafe { &*(signs as *const Vec<i32>) } {
+            unsafe { *logits.add(*t as usize) = f32::NEG_INFINITY };
+        }
+    }
+
+    /// The words' tokens of the piece just heard, which starts `from` ms into the song.
+    fn tokens_of(state: &whisper_rs::WhisperState, eot: i32, from: u32, out: &mut Vec<Vec<RawToken>>) {
+        for seg in state.as_iter() {
+            let mut tokens = Vec::new();
+            for i in 0..seg.n_tokens() {
+                let Some(tok) = seg.get_token(i) else { continue };
+                // Special and timestamp tokens come after end-of-text.
+                if tok.token_id() >= eot {
+                    continue;
+                }
+                // Raw bytes: a token can hold part of a character.
+                let Ok(bytes) = tok.to_bytes() else { continue };
+                let d = tok.token_data();
+                tokens.push(RawToken {
+                    bytes: bytes.to_vec(),
+                    start_ms: from + (d.t0.max(0) * 10) as u32,
+                    end_ms: from + (d.t1.max(0) * 10) as u32,
+                    dtw_ms: (d.t_dtw >= 0).then(|| from + (d.t_dtw * 10) as u32),
+                    p: d.p,
+                });
+            }
+            out.push(tokens);
+        }
+    }
+
     impl Recognizer for Whisper {
         fn unavailable(&self) -> Option<String> {
             unavailable_here()
@@ -462,6 +519,7 @@ pub mod whisper {
             } else {
                 SamplingStrategy::Greedy { best_of: FALLBACK_CANDIDATES }
             };
+            let eot = ctx.token_eot();
             let mut p = FullParams::new(strategy);
             p.set_temperature_inc(FALLBACK_STEP);
             p.set_n_threads(threads as i32);
@@ -474,6 +532,15 @@ pub mod whisper {
             // on a chorus.
             p.set_no_context(true);
             p.set_suppress_nst(true);
+            // That leaves out music signs only when they're one token; the
+            // model writes them in two halves, "♪♪♪" in place of a verse.
+            let signs: Vec<i32> = (0..if hints.words_only { eot } else { 0 }).filter(|t| ctx.token_to_bytes(*t).is_ok_and(is_music_sign)).collect();
+            // SAFETY: `signs` outlives every call to `full` below, the only
+            // time it's read; its ids are all within the vocabulary.
+            unsafe {
+                p.set_filter_logits_callback(Some(no_signs));
+                p.set_filter_logits_callback_user_data(&signs as *const Vec<i32> as *mut std::ffi::c_void);
+            }
             p.set_print_progress(false);
             p.set_print_realtime(false);
             p.set_print_special(false);
@@ -490,14 +557,26 @@ pub mod whisper {
                 p.set_abort_callback(Some(should_abort));
                 p.set_abort_callback_user_data(Arc::as_ptr(&cancel) as *mut std::ffi::c_void);
             }
-            p.set_progress_callback_safe(move |pct: i32| progress(Step::Percent(pct.clamp(0, 100) as u8)));
 
             let started = std::time::Instant::now();
-            let res = state.full(p, pcm);
+            let whole = [(0, (pcm.len() as u64 * 1000 / super::super::audio::RATE as u64) as u32)];
+            let pieces: &[(u32, u32)] = if hints.pieces.is_empty() { &whole } else { &hints.pieces };
+            let mut all = Vec::new();
+            let mut res = Ok(());
+            for (i, piece) in pieces.iter().enumerate() {
+                let (mut p, progress, n) = (p.clone(), progress.clone(), pieces.len());
+                p.set_progress_callback_safe(move |pct: i32| progress(Step::Percent(((i * 100 + pct.clamp(0, 100) as usize) / n) as u8)));
+                res = state.full(p, if hints.pieces.is_empty() { pcm } else { pieces::slice(pcm, *piece) });
+                if res.is_err() || cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                tokens_of(&state, eot, piece.0, &mut all);
+            }
             tracing::info!(
                 audio_s = pcm.len() / 16_000,
                 full_ms = started.elapsed().as_millis() as u64,
                 threads,
+                pieces = hints.pieces.len(),
                 "speech model run"
             );
             if cancel.load(Ordering::Relaxed) {
@@ -505,29 +584,6 @@ pub mod whisper {
             }
             res.map_err(|e| RecognizeError::Failed(e.to_string()))?;
 
-            let eot = ctx.token_eot();
-            let mut all = Vec::new();
-            for seg in state.as_iter() {
-                let mut tokens = Vec::new();
-                for i in 0..seg.n_tokens() {
-                    let Some(tok) = seg.get_token(i) else { continue };
-                    // Special and timestamp tokens come after end-of-text.
-                    if tok.token_id() >= eot {
-                        continue;
-                    }
-                    // Raw bytes: a token can hold part of a character.
-                    let Ok(bytes) = tok.to_bytes() else { continue };
-                    let d = tok.token_data();
-                    tokens.push(RawToken {
-                        bytes: bytes.to_vec(),
-                        start_ms: (d.t0.max(0) * 10) as u32,
-                        end_ms: (d.t1.max(0) * 10) as u32,
-                        dtw_ms: (d.t_dtw >= 0).then(|| (d.t_dtw * 10) as u32),
-                        p: d.p,
-                    });
-                }
-                all.push(tokens);
-            }
             Ok(segments_from_tokens(&all))
         }
 
@@ -543,6 +599,13 @@ mod tests {
 
     fn tok(bytes: &[u8], at: u32) -> RawToken {
         RawToken { bytes: bytes.to_vec(), start_ms: at, end_ms: at + 100, dtw_ms: None, p: 1.0 }
+    }
+
+    #[test]
+    fn music_signs_and_their_halves_are_told_apart_from_words() {
+        assert!(["♪", " ♫♪", "♯"].iter().all(|t| is_music_sign(t.as_bytes())));
+        assert!(is_music_sign(&" ♪".as_bytes()[..3]), "the first half alone");
+        assert!([" verse", "é", "’", "…", "\u{2014}"].iter().all(|t| !is_music_sign(t.as_bytes())));
     }
 
     #[test]

@@ -32,6 +32,7 @@ pub mod helper;
 pub mod lines;
 pub mod model;
 pub mod pace;
+pub mod pieces;
 pub mod quiet;
 pub mod score;
 pub mod setup;
@@ -436,16 +437,6 @@ const REDO_BATCH: usize = 25;
 const VOICE_RETRY: Duration = Duration::from_secs(10 * 60);
 /// Of the transcribing percent, the part the voice separation takes.
 const VOICE_SHARE: u8 = 30;
-/// A song this long that gives fewer lines than [`FEW_LINES`] gives few
-/// words: heard from the voice alone, it's heard again from the whole mix.
-const FEW_WORDS_SECONDS: usize = 60;
-const FEW_LINES: usize = 5;
-
-/// Whether a transcription of `seconds` with `lines` lines found few words.
-fn few_words(lines: usize, seconds: usize) -> bool {
-    seconds >= FEW_WORDS_SECONDS && lines < FEW_LINES
-}
-
 struct Inner {
     deps: Deps,
     st: Mutex<State>,
@@ -628,7 +619,7 @@ impl Transcriber {
         if !voice && self.deferring() {
             return 0;
         }
-        let best = if voice { store::HEARD_VOICE } else { store::HEARD_MIX };
+        let best = store::heard_now(voice);
         let ids = self.inner.deps.db.read_async(move |c| store::redo_due(c, best, REDO_BATCH)).await.unwrap_or_else(|e| {
             tracing::warn!("old transcriptions couldn't be listed: {e}");
             Vec::new()
@@ -653,7 +644,7 @@ impl Transcriber {
     /// songs to do again.
     async fn upkeep_due(&self, official: bool) -> (bool, bool, bool) {
         let before = now_s() - OFFICIAL_RECHECK_S;
-        let best = if self.voice_model().is_some() { store::HEARD_VOICE } else { store::HEARD_MIX };
+        let best = store::heard_now(self.voice_model().is_some());
         self.inner
             .deps
             .db
@@ -1569,7 +1560,7 @@ impl Transcriber {
         // failed with the voice off is tried again in a later session).
         if job.redo && matches!(outcome, Outcome::Skipped | Outcome::Failed) {
             let id = job.track_id.clone();
-            let best = if self.voice_model().is_some() { store::HEARD_VOICE } else { store::HEARD_MIX };
+            let best = store::heard_now(self.voice_model().is_some());
             if let Err(e) = self.inner.deps.db.write_async(move |c| store::set_heard(c, &id, best)).await {
                 tracing::warn!("a song done again wasn't noted: {e}");
             }
@@ -1805,7 +1796,7 @@ impl Transcriber {
             });
             self.setup().hints(kind, song.as_ref().map(|s| s.0.as_str()), song.as_ref().and_then(|s| s.1.as_deref()))
         };
-        let segments = match self.recognize(&id, &model_path, kind, &heard_as, threads, &hints, cancel).await {
+        let segments = match self.listen(&id, &model_path, kind, &heard_as, threads, hints, cancel).await {
             Ok(segments) => segments,
             Err(o) => {
                 // Stopped for a song asked for: keep the audio for later.
@@ -1815,62 +1806,65 @@ impl Transcriber {
                 return o;
             }
         };
-        // Few words from the voice alone: the separation or the hushing may
-        // have lost the singing, so the whole mix is heard too, and the one
-        // with more lines is kept.
-        let found = lines::to_lines(&segments).len();
-        let segments = match heard_as.mix.clone().filter(|_| few_words(found, seconds)) {
-            Some(mix) => {
-                tracing::info!(lines = found, seconds, "few words from the voice alone: hearing the whole mix too");
-                let again = Heard { pcm: mix, voiced: false, mix: None };
-                match self.recognize(&id, &model_path, kind, &again, threads, &hints, cancel).await {
-                    Ok(from_mix) if lines::to_lines(&from_mix).len() > found => from_mix,
-                    Ok(_) => segments,
-                    Err(o) => {
-                        if matches!(o, Outcome::Cancelled) && !job.now {
-                            self.inner.st.lock().held = Some((id.clone(), Held::Heard(heard_as)));
-                        }
-                        return o;
-                    }
-                }
-            }
-            None => segments,
-        };
         // A song too long to separate is as good as it gets here.
-        let heard = if voiced || self.voice_model().is_some() { store::HEARD_VOICE } else { store::HEARD_MIX };
+        let heard = store::heard_now(voiced || self.voice_model().is_some());
         self.finish_song(job, kind, segments, seconds, started, threads, heard, cancel).await
     }
 
-    /// The words the speech model hears in `heard`, with lines found where
-    /// the voice was quiet and unsure ones left out. A cancel is
-    /// [`Outcome::Cancelled`] (the caller keeps the audio); other trouble
-    /// is said and failed.
+    /// The song's words. It's heard in pieces cut where it's quietest; with
+    /// the voice apart, both the voice and the whole mix are heard, and each
+    /// piece keeps the better hearing. Lines found where the voice was quiet
+    /// and unsure ones are left out.
     #[allow(clippy::too_many_arguments)]
-    async fn recognize(
+    async fn listen(
         &self,
         id: &str,
         model_path: &std::path::Path,
         kind: ModelKind,
         heard: &Heard,
         threads: usize,
-        hints: &engine::Hints,
+        mut hints: engine::Hints,
         cancel: &Stop,
     ) -> Result<Vec<lines::Segment>, Outcome> {
+        hints.pieces = pieces::cut(&heard.pcm);
+        hints.words_only = true;
+        let Some(mix) = heard.mix.as_ref().filter(|_| heard.voiced) else {
+            let all = self.recognize(id, model_path, kind, &heard.pcm, threads, &hints, cancel, (0, 100)).await?;
+            return Ok(lines::keep_sure(all, &hints.prompt));
+        };
+        let half = VOICE_SHARE + (100 - VOICE_SHARE) / 2;
+        let voice = self.recognize(id, model_path, kind, &heard.pcm, threads, &hints, cancel, (VOICE_SHARE, half)).await?;
+        let mix = self.recognize(id, model_path, kind, mix, threads, &hints, cancel, (half, 100)).await?;
+        Ok(pieces::both(&hints.pieces, &heard.pcm, voice, mix, &hints.prompt))
+    }
+
+    /// The words the speech model hears in `pcm`. `share` is the part of the
+    /// song's percent this takes. A cancel is [`Outcome::Cancelled`] (the
+    /// caller keeps the audio); other trouble is said and failed.
+    #[allow(clippy::too_many_arguments)]
+    async fn recognize(
+        &self,
+        id: &str,
+        model_path: &std::path::Path,
+        kind: ModelKind,
+        pcm: &Arc<Vec<f32>>,
+        threads: usize,
+        hints: &engine::Hints,
+        cancel: &Stop,
+        share: (u8, u8),
+    ) -> Result<Vec<lines::Segment>, Outcome> {
         let d = &self.inner.deps;
-        let (pcm, voiced) = (heard.pcm.clone(), heard.voiced);
         let started = Instant::now();
         let res = {
             let rec = d.recognizer.clone();
             let (cancel, pcm, hints, model_path) = (cancel.clone(), pcm.clone(), hints.clone(), model_path.to_path_buf());
-            let progress = self.helper_steps(if voiced { VOICE_SHARE } else { 0 }, 100);
+            let progress = self.helper_steps(share.0, share.1);
             tokio::task::spawn_blocking(move || rec.transcribe(&model_path, kind, &pcm, threads, &hints, cancel, progress)).await
         };
         match res {
             Ok(Ok(s)) => {
                 d.speeds.record(kind, d.gpu.active().is_some(), pcm.len() as f64 / audio::RATE as f64, started.elapsed());
-                // The voice's quiet parts were hushed: lines found there are made up.
-                let s = if voiced { quiet::drop_made_up(s, &quiet::spans(&pcm)) } else { s };
-                Ok(lines::keep_sure(s, &hints.prompt))
+                Ok(s)
             }
             Ok(Err(RecognizeError::Cancelled)) => Err(Outcome::Cancelled),
             Ok(Err(RecognizeError::Crashed)) => {

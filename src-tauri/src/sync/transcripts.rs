@@ -7,8 +7,9 @@
 //! each other; each carries the file version (part key) it was made from.
 //! A result for another version of the file is ignored, so a replaced file
 //! is transcribed again. Which result a song shows: lyrics the user wrote or
-//! edited always win; then the bigger model (Turbo the biggest); then the
-//! one heard better (the voice alone over the whole mix); then the newest.
+//! edited always win; then one heard in pieces over any older way; then the
+//! bigger model (Turbo the biggest); then the one heard better (the voice
+//! over the whole mix alone); then the newest.
 //! How it was heard travels too, so a computer that can hear the voice
 //! alone redoes a song another device heard from the mix, and not one
 //! already heard from the voice.
@@ -92,10 +93,15 @@ fn split_key(k: &str) -> Option<(&str, &str)> {
     k.rsplit_once('|')
 }
 
-/// The result a song shows among these: the bigger model, then the one
-/// heard better, then the newest.
+/// How good a result is: heard in pieces before any older way (which lost
+/// whole verses), then the bigger model, then heard better, then newer.
+fn worth(model: &str, heard: i64, at: i64) -> (bool, usize, i64, i64) {
+    (heard >= tstore::HEARD_MIX_PIECES, rank(model), heard, at)
+}
+
+/// The result a song shows among these: the one worth most.
 pub fn best<'a>(results: impl IntoIterator<Item = &'a Transcript>) -> Option<&'a Transcript> {
-    results.into_iter().max_by(|a, b| (rank(&a.model), a.heard(), a.at).cmp(&(rank(&b.model), b.heard(), b.at)))
+    results.into_iter().max_by_key(|t| worth(&t.model, t.heard(), t.at))
 }
 
 /// A result from another device Platter would show: a model it has, and
@@ -145,9 +151,8 @@ pub fn take(store: &SyncStore, db: &DbHandle, track_id: &str) -> AppResult<Optio
 }
 
 /// Save a result in the local tables unless something there wins: the
-/// user's own lyrics (it's kept behind them), or a result from a bigger model (or as big and heard
-/// better, or as big, heard as well and newer), noting how it was heard.
-/// True when it changed anything.
+/// user's own lyrics (it's kept behind them), or a result worth more
+/// ([`worth`]), noting how it was heard. True when it changed anything.
 fn put_here(db: &DbHandle, track_id: &str, t: &Transcript) -> AppResult<bool> {
     // From another device (or a Bridge): only a model Platter has, lyrics
     // no longer than the editor takes, and never stamped in the future
@@ -193,7 +198,7 @@ fn put_here(db: &DbHandle, track_id: &str, t: &Transcript) -> AppResult<bool> {
                 }
                 return Ok(false);
             }
-            if (rank(&model), heard_here, at) > (rank(&t.model), t.heard(), t.at) {
+            if worth(&model, heard_here, at) > worth(&t.model, t.heard(), t.at) {
                 return Ok(false);
             }
         }
