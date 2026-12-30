@@ -256,17 +256,22 @@ pub fn resolve(
 ) -> AppResult<Option<SiriAnswer>> {
     let mut found = None;
     for a in readings(ask) {
-        found = pick(db, &a, at, how)?;
+        found = match (pick(db, &a, at, how)?, &at.offline) {
+            // Not on the phone: another reading may be.
+            (Some(Pick::Play(p)), Some(kept)) => on_phone(db, p, kept)?.map(Pick::Play),
+            (f, _) => f,
+        };
         if found.is_some() {
             break;
         }
     }
+    let offline = at.offline.as_ref();
     let picked = match found {
         Some(Pick::Resume) => return Ok(Some(SiriAnswer::Resume)),
         Some(Pick::Everything) => {
             let mut p = play(shuffle_all()?, "your library");
             p.shuffle = true;
-            Some(p)
+            Some(p).filter(|p| offline.is_none_or(|k| k.plays(&CarAction::Play(p.context.clone()))))
         }
         Some(Pick::Play(p)) => Some(p),
         None => None,
@@ -282,20 +287,23 @@ pub fn resolve(
     };
     // "Play this next" with nothing in the player: play it.
     p.queue = if at.playing.is_none() && !at.can_resume { SiriQueue::Now } else { ask.queue };
-    if let Some(kept) = &at.offline {
-        let here = match &p.start_track_id {
-            Some(t) => kept.tracks.contains(t),
-            None => kept.plays(&CarAction::Play(p.context.clone())),
-        };
-        if !here {
-            // Part of it may be: the songs of theirs, or of the playlist,
-            // that are kept.
-            let some = if p.start_track_id.is_none() { kept_part(db, &p.context, kept)? } else { None };
-            let Some(ids) = some else { return Ok(None) };
-            p.context = tracks(ids);
-        }
-    }
     Ok(Some(SiriAnswer::Play(p)))
+}
+
+/// What of `p` plays with no signal: all of it when it's kept, or the songs
+/// of theirs, or of the playlist, that are; None when nothing is.
+fn on_phone(db: &DbHandle, p: SiriPlay, kept: &Kept) -> AppResult<Option<SiriPlay>> {
+    let here = match &p.start_track_id {
+        Some(t) => kept.tracks.contains(t),
+        None => kept.plays(&CarAction::Play(p.context.clone())),
+    };
+    if here {
+        return Ok(Some(p));
+    }
+    if p.start_track_id.is_some() {
+        return Ok(None);
+    }
+    Ok(kept_part(db, &p.context, kept)?.map(|ids| SiriPlay { context: tracks(ids), ..p }))
 }
 
 enum Pick {
@@ -385,7 +393,7 @@ fn pick(db: &DbHandle, ask: &SiriAsk, at: &Situation, how: Match) -> AppResult<O
     }
     // "Play Kanye West radio", "play music like Kanye West".
     if ask.kind == SiriKind::Station
-        && let Some(a) = find_artist(db, name.or(ask.artist()).unwrap_or_default(), Match::Close)?
+        && let Some(a) = find_artist(db, name.or(ask.artist()).unwrap_or_default(), how)?
     {
         let ctx = context(ContextKind::Radio, &format!("artist:{}", a.id));
         return Ok(Some(Pick::Play(play(ctx, format!("music like {}", a.title)))));
@@ -457,7 +465,7 @@ fn pick(db: &DbHandle, ask: &SiriAsk, at: &Situation, how: Match) -> AppResult<O
     {
         return Ok(Some(Pick::Play(p)));
     }
-    if let Some(p) = named(db, ask, name, how)? {
+    if let Some(p) = named(db, ask, name, at, how)? {
         return Ok(Some(Pick::Play(p)));
     }
     if how == Match::Sure {
@@ -480,7 +488,7 @@ fn pick(db: &DbHandle, ask: &SiriAsk, at: &Situation, how: Match) -> AppResult<O
 const CANDIDATES: u32 = 20;
 
 /// The song, album, artist or playlist called `name`.
-fn named(db: &DbHandle, ask: &SiriAsk, name: &str, how: Match) -> AppResult<Option<SiriPlay>> {
+fn named(db: &DbHandle, ask: &SiriAsk, name: &str, at: &Situation, how: Match) -> AppResult<Option<SiriPlay>> {
     use crate::db::types::SearchKind;
     let filter = match ask.kind {
         SiriKind::Song => SearchFilter::Songs,
@@ -507,14 +515,27 @@ fn named(db: &DbHandle, ask: &SiriAsk, name: &str, how: Match) -> AppResult<Opti
         let song_fits = |t: &&crate::model::Track| {
             sure(&t.title) && their(&[&t.artist_title, t.track_artist.as_deref().unwrap_or_default()])
         };
+        // With no signal, the copy that's on the phone.
+        let here = |t: &crate::model::Track| at.offline.as_ref().is_none_or(|k| k.tracks.contains(&t.id));
+        let kept_album = |a: &crate::model::Album| {
+            at.offline.as_ref().is_none_or(|k| k.plays(&CarAction::Play(context(ContextKind::Album, &a.id))))
+        };
         // The song on the album asked for, else the song.
         let find_song = || {
-            let mut fits = found.songs.iter().filter(song_fits);
-            found.songs.iter().filter(song_fits).find(|t| on_album(t)).or_else(|| fits.next()).map(song)
+            let fits: Vec<_> = found.songs.iter().filter(song_fits).collect();
+            let best = |ok: &dyn Fn(&crate::model::Track) -> bool| fits.iter().find(|t| ok(t)).copied();
+            best(&|t| here(t) && on_album(t)).or_else(|| best(&here)).or_else(|| best(&on_album)).or_else(|| best(&|_| true)).map(song)
         };
-        let find_album = || found.albums.iter().find(|a| sure(&a.title) && their(&[&a.artist_title])).map(album);
-        let find_artist = || found.artists.iter().find(|a| sure(&a.title)).map(artist);
+        let find_album = || {
+            let fits = || found.albums.iter().filter(|a| sure(&a.title) && their(&[&a.artist_title]));
+            fits().find(|a| kept_album(a)).or_else(|| fits().next()).map(album)
+        };
+        // "Halo by Beyonce" is neither a band nor a playlist called Halo.
+        let find_artist = || found.artists.iter().find(|a| sure(&a.title) && their(&[&a.title])).map(artist);
         let find_playlist = || {
+            if ask.artist().is_some() && ask.kind != SiriKind::Playlist {
+                return None;
+            }
             let n = words(&bare_name);
             let n = n.strip_prefix("my ").unwrap_or(&n);
             found.playlists.iter().find(|p| sure(&p.title) || is_called(&p.title, n)).map(playlist)
@@ -524,12 +545,12 @@ fn named(db: &DbHandle, ask: &SiriAsk, name: &str, how: Match) -> AppResult<Opti
             let ok = |t: &str| if sure_only { sure(t) } else { shares_a_word(t, name) };
             match top.kind {
                 SearchKind::Album => top.album.as_ref().filter(|a| ok(&a.title) && (!sure_only || their(&[&a.artist_title]))).map(album),
-                SearchKind::Artist => top.artist.as_ref().filter(|a| ok(&a.title)).map(artist),
-                SearchKind::Playlist => top.playlist.as_ref().filter(|p| ok(&p.title)).map(playlist),
+                SearchKind::Artist => top.artist.as_ref().filter(|a| ok(&a.title) && (!sure_only || their(&[&a.title]))).map(artist),
+                SearchKind::Playlist => top.playlist.as_ref().filter(|p| ok(&p.title) && (!sure_only || ask.artist().is_none())).map(playlist),
                 _ => top
                     .track
                     .as_ref()
-                    .filter(|t| ok(&t.title) && (!sure_only || song_fits(t)))
+                    .filter(|t| ok(&t.title) && (!sure_only || (song_fits(t) && here(t))))
                     .map(song),
             }
         };
@@ -566,7 +587,7 @@ fn find_artist(db: &DbHandle, name: &str, how: Match) -> AppResult<Option<crate:
     if name.trim().is_empty() {
         return Ok(None);
     }
-    let mut found = crate::db::search::search(db, name, SearchFilter::Artists, Some(5))?.artists;
+    let mut found = crate::db::search::search(db, name, SearchFilter::Artists, Some(CANDIDATES))?.artists;
     if let Some(i) = found.iter().position(|a| searchtext::spelled_like(name, &a.title)) {
         return Ok(Some(found.swap_remove(i)));
     }
@@ -882,14 +903,29 @@ fn split(s: &str) -> Vec<String> {
     searchtext::words(s).iter().map(|w| searchtext::canon(&w.text).to_string()).collect()
 }
 
-/// The words of `name` that tell titles apart.
+/// The words of `name` that tell titles apart, each once. Numbers do:
+/// "Part 1" isn't "Part 2".
 fn telling(name: &str) -> Vec<String> {
-    split(name).into_iter().filter(|w| w.chars().count() > 1 && !STOP_WORDS.contains(&w.as_str())).collect()
+    let mut out: Vec<String> = Vec::new();
+    for w in split(name) {
+        if (w.chars().count() > 1 || is_number(&w)) && !STOP_WORDS.contains(&w.as_str()) && !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+fn is_number(w: &str) -> bool {
+    !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn shares_a_word(title: &str, name: &str) -> bool {
     let t = split(title);
-    let want = telling(name);
+    let mut want = telling(name);
+    // A number in common says nothing, unless it's all there is.
+    if want.iter().any(|w| !is_number(w)) {
+        want.retain(|w| !is_number(w));
+    }
     if want.is_empty() {
         return !t.is_empty() && t == split(name);
     }
@@ -929,9 +965,12 @@ fn without_guests(title: &str) -> String {
         // What comes after the brackets stays ("Song (feat. X) [Remix]").
         Some(at) if matches!(low.as_bytes()[at], b'(' | b'[') => {
             let close = low[at..].find([')', ']']).map_or(title.len(), |i| at + i + 1);
-            format!("{} {}", title[..at].trim(), title[close..].trim()).trim().to_string()
+            match (title.get(..at), title.get(close..)) {
+                (Some(before), Some(after)) => format!("{} {}", before.trim(), after.trim()).trim().to_string(),
+                _ => title.trim().to_string(),
+            }
         }
-        Some(at) => title[..at].trim().to_string(),
+        Some(at) => title.get(..at).unwrap_or(title).trim().to_string(),
         None => title.trim().to_string(),
     }
 }
@@ -960,9 +999,24 @@ fn is_called(title: &str, name: &str) -> bool {
     !n.is_empty() && t.len() > n.len() && t.starts_with(&n) && t[n.len()..].iter().all(edition)
 }
 
-/// `credit` ("Kanye West", "JAY-Z & Kanye West") is or has the artist heard.
+/// `credit` ("Kanye West", "JAY-Z & Kanye West") is or has the artist
+/// heard: one of the names on it, or the start of one ("Kendrick", "Tyler").
+/// The end of one isn't: "Drake" isn't Nick Drake.
 fn is_artist(credit: &str, heard: &str) -> bool {
-    searchtext::spelled_like(heard, credit) || has_all_words(credit, heard)
+    use crate::share::matching::artist_names;
+    if searchtext::spelled_like(heard, credit) {
+        return true;
+    }
+    let names = artist_names(credit);
+    let on_it = |one: &str| {
+        let n = split(one).len();
+        names.iter().any(|name| {
+            let start: Vec<String> = split(name).into_iter().take(n).collect();
+            n > 0 && (searchtext::spelled_like(one, name) || (start.len() == n && searchtext::spelled_like(one, &start.join(" "))))
+        })
+    };
+    let heard = artist_names(heard);
+    !heard.is_empty() && heard.iter().all(|h| on_it(h))
 }
 
 fn song(t: &crate::model::Track) -> SiriPlay {
@@ -1522,6 +1576,13 @@ mod tests {
         ] {
             assert!(is_called(title, name), "{title} is {name}");
         }
+        for (title, name) in [
+            ("Father Stretch My Hands Pt. 1", "Father Stretch My Hands Pt. 2"),
+            ("Led Zeppelin III", "Led Zeppelin II"),
+            ("The Dark Side of the Moon", "Side to Side"),
+        ] {
+            assert!(!is_called(title, name), "{title} isn't {name}");
+        }
         for (title, name) in [("Stronger Than Me", "Stronger"), ("Donda 2", "Donda"), ("Middle Child", "child of mine"), ("The Wall", "The")] {
             assert!(!is_called(title, name), "{title} isn't {name}");
         }
@@ -1531,6 +1592,14 @@ mod tests {
         assert_eq!(without_guests("(With You)"), "(With You)", "a title that starts that way keeps it");
         assert!(is_artist("JAŸ-Z & Kanye West", "Jay-Z"));
         assert!(is_artist("A$AP Rocky", "ASAP Rocky"));
+        assert!(is_artist("Kendrick Lamar", "Kendrick"));
+        assert!(is_artist("Tyler, The Creator", "Tyler"));
+        assert!(is_artist("JAŸ-Z & Kanye West", "Kanye West and Jay-Z"));
+        assert!(!is_artist("Nick Drake", "Drake"));
+        assert!(!is_artist("TV on the Radio", "Radio"));
+        assert!(!is_artist("James Taylor", "Taylor Swift"));
+        // Letters whose length changes when lowered are left whole.
+        assert_eq!(without_guests("ẞé(feat x) İ"), "ẞé(feat x) İ");
     }
 
     #[tokio::test]
@@ -1663,6 +1732,31 @@ mod tests {
         let p = played_at(&db, &ask("Road Trip", SiriKind::Playlist), &off);
         assert_eq!(p.context.track_ids, Some(vec!["30".to_string(), "32".to_string()]), "in the playlist's order");
         assert_eq!(answer(&db, &ask("Donda", SiriKind::Album), &off), None);
+    }
+
+    #[tokio::test]
+    async fn with_no_signal_the_copy_on_the_phone_plays() {
+        let (db, _d) = library().await;
+        // The same song on two albums; only the second is downloaded.
+        db.write(|c| Ok(c.execute("UPDATE tracks SET title = 'Otis' WHERE id = '34'", [])?)).unwrap();
+        for id in ["30", "34"] {
+            let off = Situation { offline: Some(Kept { tracks: [id.to_string()].into(), ..Default::default() }), ..Default::default() };
+            for kind in [SiriKind::Song, SiriKind::Unknown] {
+                assert_eq!(played_at(&db, &ask("Otis", kind), &off).start_track_id.as_deref(), Some(id), "{kind:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_artist_said_with_the_name_counts_for_every_kind() {
+        let (db, _d) = library().await;
+        // A band and a playlist by that name, but someone else's song.
+        for name in ["Tame Impala", "Road Trip"] {
+            assert_eq!(sure(&db, &asked(name, Some("Beyonce"), SiriKind::Unknown)), None, "{name}");
+        }
+        assert_eq!(sure(&db, &asked("Tame Impala", Some("Tame Impala"), SiriKind::Unknown)).unwrap().context, context(ContextKind::Artist, "11"));
+        // One word in common isn't a station for them.
+        assert_eq!(sure(&db, &ask("West Coast radio", SiriKind::Unknown)), None);
     }
 
     #[tokio::test]

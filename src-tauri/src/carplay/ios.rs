@@ -567,6 +567,11 @@ pub(super) fn reach(app: &AppHandle<Wry>) -> Reach {
     super::reach(&plex.health(), plex.saved_sign_in(), others)
 }
 
+/// Signed out of Plex, whatever other servers are set up.
+pub(super) fn signed_out(app: &AppHandle<Wry>) -> bool {
+    app.try_state::<PlexState>().is_some_and(|plex| super::reach(&plex.health(), plex.saved_sign_in(), false) == Reach::SignedOut)
+}
+
 fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
@@ -1606,7 +1611,8 @@ fn open_list(app: &AppHandle<Wry>, which: &CarList, page: usize, turn: Option<us
     let offline = REACH.with(Cell::get) == Some(Reach::Unreachable);
     let mtm = MainThreadMarker::new();
     // Read on the main thread (list handlers run there).
-    let room = turn.or_else(|| mtm.map(room)).unwrap_or(super::LIST_SHORT);
+    let now = mtm.map_or(super::LIST_SHORT, room);
+    let (page, room) = turn.map_or((page, now), |laid_out| super::turned_to(page, laid_out, now));
     // The list whose Older, Newer, More or letter row was picked: the one
     // showing now. Only it gets the new page.
     let showing = match (turn, mtm) {
