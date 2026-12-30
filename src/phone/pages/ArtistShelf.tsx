@@ -3,7 +3,7 @@
  * their artist) or Fans also like (library artists first, then artists that
  * aren't in the library, which open their catalogue page).
  */
-import { openAlbumSheet } from "../holdMenus";
+import { openAlbumSheet, openArtistSheet } from "../holdMenus";
 import { backend } from "../../lib/backend";
 import { useLoad } from "../../lib/useLoad";
 import { useCatalogueFans } from "../../pages/catalogue";
@@ -34,7 +34,7 @@ export function PhoneArtistShelf({ id, shelf }: { id: string; shelf: ArtistShelf
       ) : (
         <TileGrid label={title} round>
           {data.similar.map((a) => (
-            <Tile key={a.id} title={a.title} sub="Artist" thumb={a.thumb} round kind="artist" onOpen={() => nav.go({ name: "artist", id: a.id })} />
+            <Tile key={a.id} title={a.title} sub="Artist" thumb={a.thumb} round kind="artist" onOpen={() => nav.go({ name: "artist", id: a.id })} onHold={() => openArtistSheet(a)} />
           ))}
           {more.map((a) => (
             <Tile

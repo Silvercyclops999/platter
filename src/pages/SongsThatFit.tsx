@@ -1,5 +1,7 @@
 import { Play, RefreshCw } from "lucide-react";
 import { Art } from "../components/Art";
+import { openContextMenu } from "../components/ContextMenu";
+import { trackMenuItems } from "../components/TrackRow";
 import { formatDuration, trackArtistLine } from "../lib/format";
 import type { Playlist } from "../lib/types";
 import { usePlaylistFits } from "../lib/usePlaylistFits";
@@ -13,6 +15,7 @@ export function SongsThatFit({ playlist, songCount }: { playlist: Playlist; song
   const fits = usePlaylistFits(playlist, songCount);
   if (!fits || (fits.songs && fits.songs.length === 0 && !fits.offered)) return null;
   const { songs } = fits;
+  const playFrom = (id: string) => void player.playTracks(songs!.map((t) => t.id), id);
   return (
     <section className="pl-finder pl-fits" aria-labelledby="pl-fits-title" aria-busy={!songs || fits.refreshing}>
       <div className="pl-finder__head">
@@ -27,8 +30,16 @@ export function SongsThatFit({ playlist, songCount }: { playlist: Playlist; song
       <ul className="pl-finder__list" aria-label="Songs that fit">
         {songs
           ? songs.map((t) => (
-              <li key={t.id} className="pl-finder__row" onDoubleClick={() => void player.playTracks([t.id])}>
-                <button type="button" className="pl-fits__play" aria-label={`Play ${t.title}`} onClick={() => void player.playTracks([t.id])}>
+              <li
+                key={t.id}
+                className="pl-finder__row"
+                onDoubleClick={() => playFrom(t.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openContextMenu(`Options for ${t.title}`, trackMenuItems(t), e);
+                }}
+              >
+                <button type="button" className="pl-fits__play" aria-label={`Play ${t.title}`} onClick={() => playFrom(t.id)}>
                   <Art path={t.thumb} size={40} />
                   <Play size={18} fill="currentColor" aria-hidden="true" className="pl-fits__play-icon" />
                 </button>

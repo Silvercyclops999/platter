@@ -87,7 +87,7 @@ export function PhoneHome() {
             const live = playingCtx?.id === id && playingCtx?.kind === info.kind;
             return (
               <li key={info.key}>
-                <button type="button" ref={holdRef(holdForRoute(info.route))} className={`ph-shortcut ${live ? "is-playing" : ""}`} onClick={() => nav.go(info.route)}>
+                <button type="button" ref={holdRef(holdForRoute(info.route, info))} className={`ph-shortcut ${live ? "is-playing" : ""}`} onClick={() => nav.go(info.route)}>
                   <Art path={info.thumb} size={56} round={info.round} kind={info.kind} tint={info.tint} sleeve={info.kind === "album" ? { title: info.title, artist: info.sub } : undefined} />
                   <span className="ph-shortcut__title">{info.title}</span>
                 </button>
@@ -102,7 +102,7 @@ export function PhoneHome() {
         <Carousel key={s.id} title={s.title} onAll={() => nav.go(s.id === "recentlyPlayed" ? { name: "recents" } : { name: "homeShelf", shelf: s.id })}>
           {s.items.slice(0, 12).map((i) => {
             const info = itemInfo(i);
-            return <ShelfCard key={info.key} title={info.title} sub={info.sub} thumb={info.thumb} round={info.round} kind={info.kind} onOpen={() => nav.go(info.route)} onHold={holdForRoute(info.route)} />;
+            return <ShelfCard key={info.key} title={info.title} sub={info.sub} thumb={info.thumb} round={info.round} kind={info.kind} onOpen={() => nav.go(info.route)} onHold={holdForRoute(info.route, info)} />;
           })}
         </Carousel>
       ))}

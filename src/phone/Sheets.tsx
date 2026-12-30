@@ -6,6 +6,7 @@
  */
 import {
   ArrowDownToLine,
+  ArrowUpDown,
   CircleSlash,
   Bookmark,
   Check,
@@ -32,6 +33,7 @@ import {
   Sparkles,
   Trash2,
   UserMinus,
+  UserPlus,
   UserRound,
   UsersRound,
   Blend as BlendIcon,
@@ -45,6 +47,7 @@ import type { Album, Playlist, QueueItem, Track } from "../lib/types";
 import { useLoad } from "../lib/useLoad";
 import { openShareCard } from "../stores/shareCard";
 import { bookmarkPage, bookmarkTrack } from "../stores/curate";
+import { isCreditId } from "../lib/credits";
 import { useApp } from "../stores/app";
 import { addToShared, isShared, useCircle } from "../stores/circle";
 import { collaboratorPlaylists, editablePlaylists } from "../components/PlaylistPicker";
@@ -67,7 +70,7 @@ import { TurnSheet } from "./TurnSheet";
 import { FADE_MS, reduced } from "./motion";
 import { DeviceSheet } from "./DeviceSheet";
 import { SignalSheet } from "./SignalSheet";
-import { phone, usePhoneUi, type Sheet } from "./phoneUi";
+import { phone, usePhoneUi, type ArtistRef, type Sheet } from "./phoneUi";
 import { CUSTOM_MAX, CUSTOM_MIN, SLEEP_CHOICES, cancelSleep, sameChoice, sleepLabel, startSleep, useSleep } from "../stores/sleep";
 import { Dialog } from "../components/Dialog";
 import { RECENT_LIMIT } from "../shell/QueuePanel";
@@ -146,7 +149,9 @@ const SheetFor = memo(function SheetFor({ sheet }: { sheet: Sheet }) {
     case "album":
       return <AlbumSheet album={sheet.album} />;
     case "playlist":
-      return <PlaylistSheet playlist={sheet.playlist} />;
+      return <PlaylistSheet playlist={sheet.playlist} onReorder={sheet.onReorder} />;
+    case "artist":
+      return <ArtistSheet artist={sheet.artist} />;
     case "addTo":
       return <AddToSheet track={sheet.track} />;
     case "versions":
@@ -688,6 +693,8 @@ export { cycleRepeat };
 export function TrackSheet({ track, inPlaylist, queueItemId }: { track: Track; inPlaylist?: import("./phoneUi").InPlaylist; queueItemId?: string }) {
   const liked = isLiked(track.id);
   const isCurrent = usePlayer((s) => s.state?.track?.id === track.id);
+  // Now playing has its own Lyrics and queue buttons, right behind this sheet.
+  const playerOpen = usePhoneUi((s) => s.nowPlaying);
   // "Remove from this playlist": only from that playlist's own page.
   const fromPlaylist = inPlaylist ?? null;
   const act = (f: () => unknown, keep = false) => () => {
@@ -720,7 +727,7 @@ export function TrackSheet({ track, inPlaylist, queueItemId }: { track: Track; i
     { label: "Go to artist", icon: UserRound, run: act(() => phone.go({ name: "artist", id: track.artistId }), true) },
   ];
   const more: Action[] = [
-    ...(isCurrent
+    ...(isCurrent && !playerOpen
       ? [
           { label: "Lyrics", icon: MicVocal, run: act(() => (phone.closeSheets(), phone.openPlayer(), phone.openLyrics()), true) },
           { label: "Go to queue", icon: ListMusic, run: act(() => phone.show({ kind: "queue" }), true) },
@@ -837,8 +844,48 @@ async function queueList(p: Playlist) {
   }
 }
 
+async function queueTopSongs(a: ArtistRef) {
+  try {
+    await player.addToQueue((await backend.artistPage(a.id)).popular, a.thumb);
+  } catch {
+    useToasts.getState().push({ kind: "error", message: `Couldn't add ${a.title}'s songs to the queue` }, 4000);
+  }
+}
+
+/** An artist: their radio, following them, their top songs in the queue, and a bookmark. */
+function ArtistSheet({ artist }: { artist: ArtistRef }) {
+  const following = useSocial((s) => s.followIds.has(artist.id));
+  // Someone only credited on songs isn't an artist of the library: nothing to follow.
+  const credited = isCreditId(artist.id);
+  const act = (f: () => unknown) => () => {
+    tap("selection");
+    phone.closeSheets();
+    void f();
+  };
+  const head = (
+    <div className="ph-track-head">
+      <Art path={artist.thumb} size={56} round kind="artist" monogram={artist.title} />
+      <span className="ph-row__text">
+        <span className="ph-row__title">{artist.title}</span>
+        <span className="ph-row__sub">Artist</span>
+      </span>
+    </div>
+  );
+  const items: Action[] = [
+    { label: "Artist radio", icon: Radio, run: act(() => player.playRadio(`artist:${artist.id}`)) },
+    ...(credited ? [] : [{ label: following ? "Unfollow" : "Follow", icon: following ? UserMinus : UserPlus, run: act(() => setFollow(artist, !following)) }]),
+    { label: "Add top songs to queue", icon: ListEnd, run: act(() => queueTopSongs(artist)) },
+    { label: "Bookmark", icon: Bookmark, run: act(() => bookmarkPage("artist", artist.id, artist.title, { thumb: artist.thumb })) },
+  ];
+  return (
+    <SheetFrame title={artist.title} onClose={phone.pop} head={head}>
+      <ActionList items={items} />
+    </SheetFrame>
+  );
+}
+
 /** A followed artist whose new albums Lidarr gets: just show them instead, or unfollow. */
-function FollowingSheet({ artist }: { artist: { id: string; title: string; thumb: string | null } }) {
+function FollowingSheet({ artist }: { artist: ArtistRef }) {
   const justShow = useJustShow(artist.id);
   // Says plainly whether their new music comes in, and if not, why.
   const status = useFollowStatus(artist.id, true);
@@ -871,7 +918,7 @@ function FollowingSheet({ artist }: { artist: { id: string; title: string; thumb
   );
 }
 
-function PlaylistSheet({ playlist }: { playlist: Playlist }) {
+function PlaylistSheet({ playlist, onReorder }: { playlist: Playlist; onReorder?: () => void }) {
   const act = (f: () => unknown) => () => {
     tap("selection");
     phone.closeSheets();
@@ -894,6 +941,7 @@ function PlaylistSheet({ playlist }: { playlist: Playlist }) {
   const items: Action[] = [
     ...(plex ? [downloadAction(dl, { kind: "playlist", id: playlist.id, title: playlist.title }, act)] : []),
     { label: "Add to queue", icon: ListEnd, run: act(() => queueList(playlist)) },
+    ...(onReorder ? [{ label: "Change the order", icon: ArrowUpDown, run: act(onReorder) }] : []),
     ...(own && !playlist.smart ? [{ label: "Edit name and description", icon: Pencil, run: act(() => editDetails(playlist)) }] : []),
     ...(plex ? [{ label: "Share", icon: Share, run: act(() => openShareCard({ kind: "playlist", id: playlist.id, title: playlist.title, thumb: playlist.thumb })) }] : []),
     ...(own ? [{ label: "Delete playlist", icon: Trash2, danger: true, run: act(() => (plex ? askDelete(playlist) : deleteSmartPlaylist(playlist.id))) }] : []),

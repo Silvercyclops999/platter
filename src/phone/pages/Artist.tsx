@@ -1,12 +1,12 @@
 /**
  * An artist on the phone: a large photo with the name over it, which the
  * page slides up over as it scrolls; what of theirs is in your library;
- * follow, radio, shuffle and play; top tracks, everyone's or yours;
+ * follow, its menu (radio first), shuffle and play; top tracks, everyone's or yours;
  * their eras; the discography with the records you can get (Get, through
  * Lidarr); Appears on and Fans also like, each with See all.
  */
-import { openAlbumSheet } from "../holdMenus";
-import { Pause, Play, Radio } from "lucide-react";
+import { openAlbumSheet, openArtistSheet } from "../holdMenus";
+import { MoreHorizontal, Pause, Play } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Art } from "../../components/Art";
 import { backend } from "../../lib/backend";
@@ -201,8 +201,8 @@ export function PhoneArtist({ id }: { id: string }) {
                 {following ? "Following" : "Follow"}
               </button>
             )}
-            <button type="button" className="ph-icon-btn" aria-label={`${artist.title} radio`} onClick={() => nav.go({ name: "radio", seed: `artist:${artist.id}` })}>
-              <Radio size={22} aria-hidden="true" />
+            <button type="button" className="ph-icon-btn" aria-label={`More for ${artist.title}`} onClick={() => openArtistSheet(artist)}>
+              <MoreHorizontal size={24} aria-hidden="true" />
             </button>
           </div>
           <div className="ph-actions__right">
@@ -267,7 +267,7 @@ export function PhoneArtist({ id }: { id: string }) {
         {rest && data.similar.length + fans.length > 0 && (
           <Shelf title="Fans also like" onAll={() => nav.go({ name: "artistShelf", id, shelf: "fansAlsoLike" })}>
             {data.similar.slice(0, 12).map((a) => (
-              <ShelfCard key={a.id} title={a.title} thumb={a.thumb} round kind="artist" onOpen={() => nav.go({ name: "artist", id: a.id })} />
+              <ShelfCard key={a.id} title={a.title} thumb={a.thumb} round kind="artist" onOpen={() => nav.go({ name: "artist", id: a.id })} onHold={() => openArtistSheet(a)} />
             ))}
             {fans.slice(0, 8).map((a) => (
               <button key={a.mbid} type="button" className="ph-card-tile is-round" onClick={() => nav.go({ name: "catalogueArtist", mbid: a.mbid })}>
