@@ -212,7 +212,101 @@ async fn a_refusal_is_kept_after_its_let_go_of_on_the_queue() {
     assert!(a.reason.unwrap().contains("doesn't know this album"));
 }
 
+#[tokio::test]
+async fn protecting_an_artist_takes_their_albums_off_the_queue() {
+    let w = brought().await;
+    w.bring.get_everything().await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Static"]);
+    *w.getter.left.lock() = Some(without("Low Tide", None, Why::Protected));
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"], "the other one is picked again and stays");
+    let a = album(&w, "Shoreline").await;
+    assert_eq!((a.group, a.state), (Group::Protected, AlbumState::Missing));
+    // Asked for by name, it stays on through a later change.
+    w.bring.get(Ask::These(vec![a.key])).await.unwrap();
+    w.bring.pass().await;
+    let mut both = without("Low Tide", None, Why::Protected);
+    both.add("Nova", None, Why::Blocked);
+    *w.getter.left.lock() = Some(both);
+    w.bring.pass().await;
+    let mut q = queued(&w);
+    q.sort();
+    assert_eq!(q, ["Shoreline", "Static"]);
+}
+
+#[tokio::test]
+async fn the_queue_stays_when_its_not_known_who_to_leave_out() {
+    let w = brought().await;
+    w.bring.get(Ask::Main).await.unwrap();
+    w.bring.pass().await;
+    *w.getter.left.lock() = None;
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline"]);
+    assert_eq!(album(&w, "Shoreline").await.state, AlbumState::Asked);
+}
+
+/// Rows from before protected artists were left out: one waiting to be
+/// picked, one that isn't on the queue any more.
+#[tokio::test]
+async fn albums_an_older_version_asked_for_arent_asked_for_again_by_themselves() {
+    let w = brought_without(without("Low Tide", None, Why::Protected)).await;
+    let (shoreline, fallen) = (album(&w, "Shoreline").await.key, album(&w, "Static").await.key);
+    w.db.write(|c| {
+        let mut st = c.prepare("INSERT INTO import_bring_albums (key, artist, album, asked_at, state, release_group_id) VALUES (?1, ?2, ?3, 1, ?4, ?5)")?;
+        st.execute(rusqlite::params![shoreline, "Low Tide", "Shoreline", "picking", None::<String>])?;
+        st.execute(rusqlite::params![fallen, "Echo Field", "Static", "asked", RG[1]])?;
+        Ok(())
+    })
+    .unwrap();
+    w.getter.strays.lock().insert(RG[1].into(), Stray::Lost);
+    for _ in 0..3 {
+        w.bring.pass().await;
+    }
+    assert!(queued(&w).is_empty(), "{:?}", queued(&w));
+    assert_eq!(album(&w, "Shoreline").await.group, Group::Protected);
+    assert_eq!(album(&w, "Static").await.state, AlbumState::Missing, "taken off or only listed: it waits for Get");
+}
+
 // ------------------------------------------------------------------ one service, two ways in
+
+#[tokio::test]
+async fn likes_sent_from_the_download_stay_sent_until_the_account_has_its_own() {
+    let w = world();
+    read_as(&w, "streaming", EXPORT);
+    w.bring.pass().await;
+    let sent = w.server.liked.lock().len();
+    assert!(sent > 0);
+    // An account that can't say what's liked yet. The user may have unliked
+    // some of these since, so none goes again.
+    read_as(&w, "streaming-account", "Track name,Artist name,Album,Playlist name\nGhost Town,Echo Field,Static,Road Trip\n");
+    w.bring.pass().await;
+    read_as(&w, "streaming", EXPORT);
+    w.bring.pass().await;
+    assert_eq!(w.db.read(bring::liking).unwrap().len(), 2);
+    assert_eq!(w.server.liked.lock().len(), sent);
+    // Its own likes come.
+    read_as(&w, "streaming-account", EXPORT);
+    w.bring.pass().await;
+    assert_eq!(w.db.read(bring::liking).unwrap(), ["streaming-account"]);
+    assert_eq!(w.server.liked.lock().len(), sent);
+}
+
+#[tokio::test]
+async fn a_playlist_the_account_shows_later_isnt_made_a_second_time() {
+    let w = world();
+    read_as(&w, "streaming", EXPORT);
+    read_as(&w, "streaming-account", "Track name,Artist name,Album,Playlist name\nBloom,The Paper Kites,Lights Out,Quiet\n");
+    w.bring.pass().await;
+    assert_eq!(w.server.made.lock().len(), 2);
+    // The account's own read, not brought over again.
+    let input = super::files::read_input(&w.file("account.csv", EXPORT.as_bytes())).unwrap();
+    let (_, parsed) = super::sources::detect(&input).unwrap();
+    let prepared = w.db.read(|c| super::store::prepare(c, "streaming-account", parsed, w.db.source_ranks())).unwrap();
+    w.db.write(|c| super::store::write(c, "streaming-account", None, prepared, false, 4_000_000)).unwrap();
+    w.bring.pass().await;
+    assert_eq!(w.server.made.lock().len(), 2, "{:?}", w.server.made.lock());
+}
 
 fn targets(w: &World) -> Vec<String> {
     w.db.read(|c| -> AppResult<Vec<String>> {

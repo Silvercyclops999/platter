@@ -139,6 +139,9 @@
   font: inherit;
   text-align: left;
 }
+.bring-fold:hover .bring-fold__icon {
+  color: var(--color-text-primary);
+}
 .bring-fold:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 4px;
@@ -357,6 +360,12 @@
   .bring-album__end {
     grid-column: 3;
     grid-row: 1 / span 2;
+  }
+  .bring-album__end {
+    grid-row: 1;
+  }
+  .bring-fold {
+    min-height: 44px;
   }
   .bring-lidarr > .btn {
     flex-basis: 100%;

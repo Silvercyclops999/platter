@@ -238,6 +238,12 @@ function LidarrInline({ onReady }: { onReady: () => void }) {
   const [busy, setBusy] = useState(false);
   const [red, setRed] = useState<LidarrReport["findings"]>([]);
   const [error, setError] = useState<string | null>(null);
+  // The button that opened it may be far down the page.
+  const first = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    first.current?.focus({ preventScroll: true });
+    first.current?.scrollIntoView?.({ block: "center" });
+  }, []);
   useEffect(() => {
     if (saved) return;
     backend.bringLidarrGuesses().then(
@@ -282,6 +288,7 @@ function LidarrInline({ onReady }: { onReady: () => void }) {
       <label className="bring-field">
         <span className="bring-field__label">Address</span>
         <input
+          ref={first}
           type="url"
           className="setting-text"
           value={url}
@@ -399,7 +406,10 @@ export function BringPage() {
       },
       (e) => {
         setAsking(false);
-        toast.error(failText("Couldn't ask for the albums", e));
+        // Lidarr may be set up now even so: the buttons are back to try again.
+        setSetup(null);
+        load();
+        toast.error(failText("Couldn't ask for the albums", e, 400));
       },
     );
   };
@@ -411,6 +421,8 @@ export function BringPage() {
   if (sent?.songsAdded && !sent.playlistsMade) done.push(`added ${plural(sent.songsAdded, "song")} to your playlists`);
   if (sent?.removed) done.push(`${done.length ? "took" : "Took"} off ${plural(sent.removed, "song")}`);
   const toGet = st?.progress.toGet ?? 0;
+  /** Get was pressed before: new albums may come by themselves from then on. */
+  const asked = !!st && st.progress.onTheWay + st.progress.notFound > 0;
   const unsure = st?.summary.unsure ?? 0;
   const headLines = (
     <>
@@ -492,9 +504,9 @@ export function BringPage() {
             or drop it anywhere on this page
           </span>
         </div>
-        {some && toGet > 0 && !setup && (
+        {some && toGet > 0 && !setup && (!st!.lidarr.practiceUntil || !asked) && (
           <p className="bring-text bring-text--muted bring-pace" data-testid="bring-pace">
-            <Pace albums={toGet} /> Nothing is asked for until you press Get.
+            {!st!.lidarr.practiceUntil && <Pace albums={toGet} />} {!asked && "Nothing is asked for until you press Get."}
           </p>
         )}
         {setup && <LidarrInline onReady={() => get(null, setup === "singles")} />}

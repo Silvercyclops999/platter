@@ -581,10 +581,7 @@ impl Waves {
             let off = |q: &QueuedGet| rgids.is_empty() || rgids.iter().any(|r| r.eq_ignore_ascii_case(&q.release_group_id));
             let gone: Vec<String> = st.queued.iter().filter(|q| off(q)).map(|q| q.release_group_id.to_ascii_lowercase()).collect();
             st.queued.retain(|q| !off(q));
-            st.taken_off.retain(|r| !gone.contains(r));
-            st.taken_off.extend(gone);
-            let over = st.taken_off.len().saturating_sub(KEEP_TAKEN_OFF);
-            st.taken_off.drain(..over);
+            note_taken_off(&mut st, gone);
             self.save(&st)?;
         }
         self.status()
@@ -647,6 +644,9 @@ impl Waves {
         let mut st = self.state();
         let get = st.needs_you.iter().find(|n| n.key == key).and_then(|n| n.get.clone());
         st.needs_you.retain(|n| n.key != key);
+        if let (false, Some(g)) = (retry, &get) {
+            note_taken_off(&mut st, vec![g.release_group_id.to_ascii_lowercase()]);
+        }
         if let (true, Some(g)) = (retry, get) {
             st.queued.insert(0, g);
         }
@@ -1043,6 +1043,14 @@ impl Waves {
             }
         }
     }
+}
+
+/// Remembers albums the user took off the queue, or let go of.
+fn note_taken_off(st: &mut WaveState, gone: Vec<String>) {
+    st.taken_off.retain(|r| !gone.contains(r));
+    st.taken_off.extend(gone);
+    let over = st.taken_off.len().saturating_sub(KEEP_TAKEN_OFF);
+    st.taken_off.drain(..over);
 }
 
 /// Takes into a pass's progress what was changed from outside it: `now` is

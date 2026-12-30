@@ -43,7 +43,8 @@ const STATE_WORDS: Record<BringAlbum["state"], string> = {
 };
 
 function AlbumRow({ a, i, onGet }: { a: BringAlbum; i: number; onGet: (key: string) => void }) {
-  const word = a.state === "missing" && a.group === "blocked" ? "Blocked in Lidarr" : a.state === "missing" && a.group === "protected" ? "Protected" : STATE_WORDS[a.state];
+  const blocked = a.group === "blocked" && (a.state === "missing" || a.state === "notFound");
+  const word = blocked ? "Blocked in Lidarr" : a.state === "missing" && a.group === "protected" ? "Protected" : STATE_WORDS[a.state];
   return (
     <li className={`bring-row bring-album is-${a.state}`} aria-label={`${a.album} by ${a.artist}, ${word}`}>
       <span className="bring-row__num tabular" aria-hidden="true">
@@ -68,9 +69,9 @@ function AlbumRow({ a, i, onGet }: { a: BringAlbum; i: number; onGet: (key: stri
       <span className="bring-album__state">
         {/* The list says it for the ones just waiting. */}
         {(a.state !== "missing" || a.group === "protected" || a.group === "blocked") && <span className="bring-album__word">{word}</span>}
-        {a.state === "notFound" && a.reason && <span className="bring-album__reason">{a.reason.replace(/^Lidarr couldn't find it\.\s*/, "")}</span>}
+        {a.state === "notFound" && !blocked && a.reason && <span className="bring-album__reason">{a.reason.replace(/^Lidarr couldn't find it\.\s*/, "")}</span>}
       </span>
-      {a.state === "notFound" ? (
+      {a.state === "notFound" && !blocked ? (
         <Button size="sm" variant="ghost" icon={<RotateCw size={14} />} onClick={() => onGet(a.key)}>
           Try again
         </Button>
@@ -174,12 +175,12 @@ export function BringAlbums({ st, asking, onGet, onGetSingles }: AlbumsProps) {
           count={singles.length}
           lead={
             <>
-              Each of these is a whole album for a single song, so they wait until you ask. <Pace albums={singles.length} />
+              Each of these is a whole album for a single song, so the main Get leaves them out.{!st.lidarr.practiceUntil && <> <Pace albums={singles.length} /></>}
             </>
           }
           action={
             <Button size="sm" variant="secondary" disabled={asking} onClick={onGetSingles}>
-              Get {singles.length === 1 ? "this one too" : `these ${n(singles.length)} too`}
+              Get {singles.length === 1 ? "this one" : `these ${n(singles.length)}`}
             </Button>
           }
         >
@@ -192,10 +193,10 @@ export function BringAlbums({ st, asking, onGet, onGetSingles }: AlbumsProps) {
           count={out.length}
           lead={
             blocked === out.length
-              ? "By artists you blocked in Lidarr, so Platter doesn't ask for them."
+              ? "By artists blocked in Lidarr, so Platter doesn't ask for them."
               : blocked > 0
-                ? "By artists you protected or blocked. A protected artist's album comes only when you get it yourself."
-                : "By artists you protected. Their albums come only when you get them yourself."
+                ? "By protected artists and ones blocked in Lidarr. A protected artist's album comes only when you get it yourself."
+                : "By protected artists. Their albums come only when you get them yourself."
           }
         >
           <Rows list={out} label="Albums left out" onGet={onGet} />

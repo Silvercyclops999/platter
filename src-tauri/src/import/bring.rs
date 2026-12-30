@@ -66,9 +66,14 @@ const UNSENT: &str = "bring.unsent";
 const GOT_ALL: &str = "bring.gotAll";
 /// The artists to leave out, as last read from Lidarr (JSON [`Known`]).
 const LEFT_OUT: &str = "bring.leftOut";
-/// How long that is trusted before asking for more albums.
+/// Set once albums that fell off the queue can be told from ones the user
+/// took off it (before, that wasn't kept).
+const KNOWS_OFF: &str = "bring.knowsOff";
+/// The page reads that again after this long. Asking always reads it new.
 const LEFT_OUT_FOR_MS: i64 = 10 * 60 * 1000;
-/// How long the page waits for it when it was never read.
+/// The ones the albums on the queue were last checked against (JSON [`LeftOut`]).
+const GUARDED: &str = "bring.guarded";
+/// How long the page waits for it.
 const LEFT_OUT_WAIT: Duration = Duration::from_secs(5);
 /// Couldn't check who to leave out: nothing is asked for.
 pub const NO_LEFT_OUT: &str = "Platter couldn't check which artists to leave out, so nothing was asked for. Try again in a moment.";
@@ -123,7 +128,6 @@ pub fn mark_brought(c: &Connection, source: &str, now_ms: i64) -> AppResult<()> 
          ON CONFLICT (source) DO UPDATE SET brought_at = excluded.brought_at",
         params![source, now_ms],
     )?;
-    // The account goes on with the playlists its data download made.
     hand_over(c, DOWNLOAD, ACCOUNT)
 }
 
@@ -133,7 +137,9 @@ const ACCOUNT: &str = super::account::SOURCE;
 
 /// The playlists `from` made that `to` has too go on as `to`'s, with the
 /// songs sent, so the same playlist is never made twice. One `to` already
-/// made (or the user deleted) stays as it is.
+/// made (or the user deleted) stays as it is. The likes sent go along once
+/// `to` has likes of its own: until then `from`'s are the ones that count,
+/// and what was sent for them has to stay known.
 fn hand_over(c: &Connection, from: &str, to: &str) -> AppResult<()> {
     let both: i64 = c.query_row("SELECT count(*) FROM import_bring_sources WHERE source IN (?1, ?2)", params![from, to], |r| r.get(0))?;
     if both < 2 {
@@ -154,7 +160,10 @@ fn hand_over(c: &Connection, from: &str, to: &str) -> AppResult<()> {
             moved.push((a, b));
         }
     }
-    moved.push((liked_target(from), liked_target(to)));
+    let likes: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM import_likes WHERE source = ?1)", [to], |r| r.get(0))?;
+    if likes {
+        moved.push((liked_target(from), liked_target(to)));
+    }
     for (a, b) in moved {
         // What was sent stays known as sent, and whose it was.
         c.execute(
@@ -826,6 +835,11 @@ impl LeftOut {
         put(&mut self.mbids, mbid.unwrap_or_default().trim().to_ascii_lowercase());
     }
 
+    /// Whether it leaves out anyone `before` didn't.
+    fn adds_to(&self, before: &LeftOut) -> bool {
+        self.names.keys().any(|k| !before.names.contains_key(k)) || self.mbids.keys().any(|k| !before.mbids.contains_key(k)) || !self.groups.is_subset(&before.groups)
+    }
+
     pub fn by_name(&self, artist: &str) -> Option<Why> {
         self.names.get(&fold_artist(artist)).copied()
     }
@@ -1125,7 +1139,16 @@ pub fn set_album(c: &Connection, key: &str, state: AlbumState, release_group_id:
     Ok(())
 }
 
-/// MusicBrainz says it's by an artist left out: back to not asked for.
+/// An album asked for before goes back to be picked, keeping its turn.
+fn pick_again(c: &Connection, key: &str) -> AppResult<()> {
+    c.execute(
+        "UPDATE import_bring_albums SET state = CASE state WHEN ?2 THEN ?3 ELSE 'picking' END, release_group_id = NULL, reason = NULL WHERE key = ?1",
+        params![key, ASKED_BY_HAND, PICKING_BY_HAND],
+    )?;
+    Ok(())
+}
+
+/// It's by an artist left out: back to not asked for.
 fn leave_out(c: &Connection, key: &str, why: Why) -> AppResult<()> {
     c.execute("UPDATE import_bring_albums SET state = ?2, release_group_id = NULL, reason = NULL WHERE key = ?1", params![key, why.as_str()])?;
     Ok(())
@@ -1307,6 +1330,9 @@ impl Bring {
         let s = crate::settings::load(self.db());
         let (likes, lists) = (s.bring_like_arrivals, s.bring_fill_playlists);
         let explicit_ok = s.explicit_content == crate::settings::ExplicitContent::Allowed;
+        // A later read of the account may have what only its data download
+        // had before.
+        self.db().write_async(|c| hand_over(c, DOWNLOAD, ACCOUNT)).await?;
         let plan = self.db().read_async(move |c| plan(c, likes, lists, explicit_ok)).await?;
         let mut sent = Sent::default();
         let mut failed: Option<AppError> = None;
@@ -1408,7 +1434,8 @@ impl Bring {
         crate::settings::load(self.db()).explicit_content == crate::settings::ExplicitContent::Allowed
     }
 
-    /// Reads who to leave out and keeps it.
+    /// Reads who to leave out and keeps it. Asking for albums needs it read
+    /// now: without it nothing is asked for.
     async fn read_left_out(&self) -> AppResult<LeftOut> {
         *self.tried.lock() = Some(self.now());
         let left = self.inner.getter.left_out().await?;
@@ -1426,15 +1453,6 @@ impl Bring {
             })
             .await?;
         Ok(left)
-    }
-
-    /// Who to leave out, read in the last few minutes. Asking for albums
-    /// needs it: without it nothing is asked for.
-    async fn left_out(&self) -> AppResult<LeftOut> {
-        match self.db().read_async(known).await? {
-            Some(k) if (0..LEFT_OUT_FOR_MS).contains(&(self.now() - k.at)) => Ok(k.left),
-            _ => self.read_left_out().await,
-        }
     }
 
     /// Who to leave out, for showing the page: as last read when it can't be
@@ -1519,7 +1537,7 @@ impl Bring {
         if self.db().read_async(|c| new(c, &LeftOut::default())).await?.is_empty() {
             return Ok(0);
         }
-        let left = self.left_out().await?;
+        let left = self.read_left_out().await?;
         let now = self.now();
         let n = self
             .db()
@@ -1585,20 +1603,20 @@ impl Bring {
     /// What became of the albums on the queue: one Lidarr refused is kept as
     /// not found, one the user took off goes back to not asked for, and one
     /// that left without being asked for (it was only listed in practice
-    /// mode) goes on it again once practice is over. Returns how many went
-    /// on again.
+    /// mode) is picked again once practice is over, which looks again at who
+    /// to leave out. Returns how many are.
     pub async fn follow_up(&self) -> AppResult<usize> {
+        // From before what the user took off was kept: nothing says who took
+        // these off, so they wait for Get.
+        let unsure = !self.db().read_async(|c| Ok(crate::db::store::kv_get(c, KNOWS_OFF)?.is_some())).await?;
         let refused = self.inner.getter.refused();
-        let asked: Vec<(String, String, QueuedGet)> = self
+        let asked: Vec<(String, String)> = self
             .db()
             .read_async(|c| {
                 Ok(albums(c, &LeftOut::default())?
                     .into_iter()
                     .filter(|a| a.state == AlbumState::Asked)
-                    .filter_map(|a| {
-                        let rg = a.release_group_id?.to_ascii_lowercase();
-                        Some((a.key, rg.clone(), QueuedGet { release_group_id: rg, title: a.album, artist: a.artist, artist_mbid: None, artist_id: None }))
-                    })
+                    .filter_map(|a| Some((a.key, a.release_group_id?.to_ascii_lowercase())))
                     .collect())
             })
             .await?;
@@ -1606,20 +1624,26 @@ impl Bring {
         let strays = self.inner.getter.strays(&ids);
         let practice = self.inner.getter.practice_until().is_some();
         let (mut again, mut not_found, mut off) = (Vec::new(), Vec::new(), Vec::new());
-        for (key, rg, get) in asked {
+        for (key, rg) in asked {
             if let Some(why) = refused.get(&rg) {
                 not_found.push((key, format!("{NOT_FOUND}. {why}")));
                 continue;
             }
             match strays.get(&rg) {
                 Some(Stray::TakenOff) => off.push(key),
-                Some(Stray::Lost) if !practice => again.push(get),
+                Some(Stray::Lost) if unsure => off.push(key),
+                Some(Stray::Lost) if !practice => again.push(key),
                 _ => {}
             }
         }
-        if !not_found.is_empty() || !off.is_empty() {
+        let n = again.len();
+        if unsure || n > 0 || !not_found.is_empty() || !off.is_empty() {
             self.db()
                 .write_async(move |c| {
+                    crate::db::store::kv_set(c, KNOWS_OFF, "1")?;
+                    for k in &again {
+                        pick_again(c, k)?;
+                    }
                     for (k, why) in &not_found {
                         set_album(c, k, AlbumState::NotFound, None, Some(why))?;
                     }
@@ -1630,9 +1654,51 @@ impl Bring {
                 })
                 .await?;
         }
+        Ok(n)
+    }
+
+    /// Someone was protected or blocked since albums went on the queue:
+    /// those not asked of Lidarr yet are picked again, which leaves theirs
+    /// out. Returns how many.
+    pub async fn guard(&self) -> AppResult<usize> {
+        let waiting: Vec<(String, String)> = self
+            .db()
+            .read_async(|c| {
+                let mut st = c.prepare_cached("SELECT key, release_group_id FROM import_bring_albums WHERE state = 'asked' AND release_group_id IS NOT NULL")?;
+                Ok(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?)
+            })
+            .await?;
+        if waiting.is_empty() || !self.inner.getter.ready() {
+            return Ok(0);
+        }
+        let left = self.read_left_out().await?;
+        let before = self
+            .db()
+            .read_async(|c| Ok(crate::db::store::kv_get(c, GUARDED)?.and_then(|s| serde_json::from_str::<LeftOut>(&s).ok()).unwrap_or_default()))
+            .await?;
+        if left == before {
+            return Ok(0);
+        }
+        let mut again = Vec::new();
+        if left.adds_to(&before) {
+            for (key, rg) in waiting {
+                if self.inner.getter.unqueue(&rg)? {
+                    again.push(key);
+                }
+            }
+        }
         let n = again.len();
+        let json = serde_json::to_string(&left).map_err(|e| AppError::Internal(e.to_string()))?;
+        self.db()
+            .write_async(move |c| {
+                for k in &again {
+                    pick_again(c, k)?;
+                }
+                crate::db::store::kv_set(c, GUARDED, &json)
+            })
+            .await?;
         if n > 0 {
-            self.inner.getter.enqueue(again)?;
+            tracing::info!(albums = n, "bring over: who to leave out changed, the queue is looked at again");
         }
         Ok(n)
     }
@@ -1648,7 +1714,7 @@ impl Bring {
         if waiting.is_empty() {
             return Ok(0);
         }
-        let left = match self.left_out().await {
+        let left = match self.read_left_out().await {
             Ok(l) => l,
             Err(e) => {
                 tracing::info!("bring over: picking waits until it's known who to leave out ({})", e.message());
@@ -1658,6 +1724,10 @@ impl Bring {
         let nobody = LeftOut::default();
         let mut queued = 0;
         for ToPick { key, artist, album, by_hand } in waiting.into_iter().take(PICKS_PER_PASS) {
+            if let Some(why) = left.by_name(&artist).filter(|_| !by_hand) {
+                self.db().write_async(move |c| leave_out(c, &key, why)).await?;
+                continue;
+            }
             match self.inner.getter.pick(&artist, &album, if by_hand { &nobody } else { &left }).await {
                 Ok(Picked::Group(rg, title)) => {
                     self.inner.getter.enqueue(vec![QueuedGet {
@@ -1750,6 +1820,9 @@ impl Bring {
         }
         if let Err(e) = self.follow_up().await {
             tracing::warn!("bring over: albums on the queue: {e}");
+        }
+        if let Err(e) = self.guard().await {
+            tracing::warn!("bring over: who to leave out: {e}");
         }
         if let Err(e) = self.drop_unwanted().await {
             tracing::warn!("bring over: albums not wanted any more: {e}");
