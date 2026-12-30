@@ -8,6 +8,8 @@
 		<string>INUpdateMediaAffinityIntent</string>
 		<string>INAddMediaIntent</string>
 	</array>
+	<key>NSSiriUsageDescription</key>
+	<string>So you can ask Siri to play your music, with your playlists and artists by name.</string>
 	<key>INSupportedMediaCategories</key>
 	<array>
 		<string>INMediaCategoryMusic</string>

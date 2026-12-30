@@ -47,10 +47,12 @@ export const SIRI_DISLIKE: SelectOption<string>[] = [
 /** What to say, for the "Ask Siri" row. */
 export const SIRI_PHRASES =
   'End with "on Platter". "Play The Beatles on shuffle", "play the album Abbey Road", "play my Road Trip playlist", ' +
-  '"play Daily Mix 2", "play hip-hop", "play the newest album by The Beatles", "play something", "play Yesterday next", ' +
-  '"add Abbey Road to the queue", "play more like this", "I like this song", "I don\'t like this song", ' +
-  '"add this to my Road Trip playlist". Pause, skip and "turn on shuffle" work too. Songs you don\'t have are ' +
-  "got through Lidarr when it's set up.";
+  '"play Daily Mix 2", "play hip-hop", "play music from the 90s", "play my downloads", "play my top songs", ' +
+  '"play the newest album by The Beatles", "play something", "play Yesterday next", "add Abbey Road to the queue", ' +
+  '"play more like this", "I like this song", "I don\'t like this song", "add this to my Road Trip playlist". ' +
+  'Pause, skip and "turn on shuffle" work too. Songs you don\'t have are got through Lidarr when it\'s set up. ' +
+  "Siri learns your playlists, your artists and what you play, so after a while it may not need to hear the name. " +
+  "Turn that off in the iPhone's Settings, under Platter. A private session is never shared with Siri.";
 
 /** The phone's one look choice: follow the phone's light or dark, or one look. */
 export type PhoneLook = "device" | "studio" | "studioBlack" | "sleeve" | "other";

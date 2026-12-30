@@ -24,11 +24,12 @@ use objc2_foundation::{NSNumber, NSString};
 use parking_lot::Mutex;
 use tauri::{AppHandle, Manager, Wry};
 
-use super::siri::{self, Getting, Playing, SiriAnswer, SiriAsk, SiriKind, SiriPlay, SiriQueue, SiriSort, Situation};
+use super::siri::{self, Getting, Match, Playing, SiriAnswer, SiriAsk, SiriKind, SiriPlay, SiriQueue, SiriSort, Situation};
 use super::{Kept, Reach};
 use crate::audio::events::PlayerStatus;
 use crate::audio::player::PlayerHandle;
 use crate::audio::queue::AddAt;
+use crate::audio::source::ContextKind;
 use crate::db::DbHandle;
 use crate::lidarr::tap::TapInput;
 
@@ -87,8 +88,14 @@ define_class!(
             answer_later(completion, Fallback::Unsupported { class: c"INPlayMediaMediaItemResolutionResult", array: true }, move |done| {
                 let item = ask.and_then(decide_play).map(|(_, d)| d);
                 let result = match item {
-                    Some(Decided::Play(p)) => successes(c"INPlayMediaMediaItemResolutionResult", &p.title, item_type(&p)),
-                    Some(Decided::Get(t)) => successes(c"INPlayMediaMediaItemResolutionResult", &format!("{} by {}", t.title, t.artist), ITEM_SONG),
+                    Some(Decided::Play(p)) => {
+                        let key = siri::key_of(&p.context, p.start_track_id.as_deref());
+                        let kind = if p.start_track_id.is_some() { ITEM_SONG } else { item_type(p.context.kind) };
+                        successes(c"INPlayMediaMediaItemResolutionResult", key.as_deref(), &p.title, kind)
+                    }
+                    Some(Decided::Get(t, _)) => {
+                        successes(c"INPlayMediaMediaItemResolutionResult", None, &format!("{} by {}", t.title, t.artist), ITEM_SONG)
+                    }
                     Some(Decided::Resume) => one_in_array(not_required(c"INPlayMediaMediaItemResolutionResult")),
                     None => one_in_array(unsupported(c"INPlayMediaMediaItemResolutionResult")),
                 };
@@ -112,7 +119,7 @@ define_class!(
             answer_later(completion, Fallback::Unsupported { class, array: true }, move |done| {
                 let song = ask.and_then(|ask| song_for(&wait_for_app()?, &ask));
                 done.send(match song {
-                    Some((_, title)) => successes(class, &title, ITEM_SONG),
+                    Some((_, title)) => successes(class, None, &title, ITEM_SONG),
                     None => one_in_array(unsupported(class)),
                 });
             });
@@ -142,7 +149,7 @@ define_class!(
             answer_later(completion, Fallback::Unsupported { class, array: true }, move |done| {
                 let song = ask.and_then(|ask| song_for(&wait_for_app()?, &ask));
                 done.send(match song {
-                    Some((_, title)) => successes(class, &title, ITEM_SONG),
+                    Some((_, title)) => successes(class, None, &title, ITEM_SONG),
                     None => one_in_array(unsupported(class)),
                 });
             });
@@ -260,13 +267,16 @@ fn response(reply: Reply, ok: bool) -> Option<Retained<AnyObject>> {
     }
 }
 
-/// An `INMediaItem` for Siri to say back.
-fn media_item(title: &str, kind: isize) -> Option<Retained<AnyObject>> {
+/// What an item with no key of its own ([`siri::key_of`]) is called.
+const NO_KEY: &str = "platter";
+
+/// An `INMediaItem` for Siri to say back; `key` is what Platter knows it by.
+pub(super) fn media_item(key: Option<&str>, title: &str, kind: isize) -> Option<Retained<AnyObject>> {
     // SAFETY: INMediaItem's initialiser (iOS 13); strings are copied.
     unsafe {
         let class = AnyClass::get(c"INMediaItem")?;
         let alloc: *mut AnyObject = msg_send![class, alloc];
-        let id = NSString::from_str("platter");
+        let id = NSString::from_str(key.unwrap_or(NO_KEY));
         let title = NSString::from_str(title);
         let r: *mut AnyObject = msg_send![
             alloc,
@@ -287,8 +297,8 @@ fn one_in_array(obj: Option<Retained<AnyObject>>) -> Option<Retained<AnyObject>>
 }
 
 /// `[class successesWithResolvedMediaItems:@[item]]`.
-fn successes(class: &CStr, title: &str, kind: isize) -> Option<Retained<AnyObject>> {
-    let items = one_in_array(media_item(title, kind))?;
+fn successes(class: &CStr, key: Option<&str>, title: &str, kind: isize) -> Option<Retained<AnyObject>> {
+    let items = one_in_array(media_item(key, title, kind))?;
     // SAFETY: the media item resolution classes' class method.
     unsafe { msg_send![AnyClass::get(class)?, successesWithResolvedMediaItems: &*items] }
 }
@@ -314,12 +324,8 @@ fn playlist_destination(class: &CStr, title: &str) -> Option<Retained<AnyObject>
     }
 }
 
-fn item_type(p: &SiriPlay) -> isize {
-    use crate::audio::source::ContextKind;
-    if p.start_track_id.is_some() {
-        return ITEM_SONG;
-    }
-    match p.context.kind {
+pub(super) fn item_type(kind: ContextKind) -> isize {
+    match kind {
         ContextKind::Album => ITEM_ALBUM,
         ContextKind::Artist => ITEM_ARTIST,
         ContextKind::Playlist | ContextKind::Liked | ContextKind::Mix => ITEM_PLAYLIST,
@@ -374,9 +380,43 @@ unsafe fn read_search(search: *mut AnyObject) -> SiriAsk {
             ask.this = r == 1;
             ask.genres = texts(s, sel!(genreNames));
             ask.moods = texts(s, sel!(moodNames));
+            ask.years = read_years(msg_send![s, releaseDate]);
         }
     }
     ask
+}
+
+/// The years of an `INDateComponentsRange`.
+///
+/// SAFETY: `range` is null or an INDateComponentsRange.
+unsafe fn read_years(range: *mut AnyObject) -> Option<(i32, i32)> {
+    let range = unsafe { range.as_ref() }?;
+    // SAFETY: both ends are NSDateComponents or nil; `year` is an NSInteger.
+    let year = |part: *mut AnyObject| unsafe { part.as_ref().map_or(isize::MAX, |p| msg_send![p, year]) };
+    unsafe { siri::years_from(year(msg_send![range, startDateComponents]), year(msg_send![range, endDateComponents])) }
+}
+
+/// A request with no search is for something Platter told Siri about (a
+/// suggestion on the lock screen): the item it came with, by its key, and
+/// its name in case it's gone from the library since.
+///
+/// SAFETY: `intent` is an INPlayMediaIntent.
+unsafe fn read_item(intent: &AnyObject, ask: &mut SiriAsk) {
+    unsafe {
+        let items: *mut AnyObject = msg_send![intent, mediaItems];
+        let first: *mut AnyObject = match items.as_ref() {
+            Some(items) => msg_send![items, firstObject],
+            None => std::ptr::null_mut(),
+        };
+        let item: *mut AnyObject = if first.is_null() { msg_send![intent, mediaContainer] } else { first };
+        ask.key = text(item, sel!(identifier)).filter(|k| k != NO_KEY);
+        ask.name = text(item, sel!(title));
+        if let Some(i) = item.as_ref() {
+            // INMediaItem's `type`, an NSInteger enum.
+            let kind: isize = msg_send![i, type];
+            ask.kind = SiriKind::from_media_type(kind);
+        }
+    }
 }
 
 /// What Siri heard, from an INPlayMediaIntent.
@@ -386,6 +426,9 @@ fn read_play(intent: &AnyObject) -> SiriAsk {
     unsafe {
         let search: *mut AnyObject = msg_send![intent, mediaSearch];
         let mut ask = read_search(search);
+        if search.is_null() {
+            read_item(intent, &mut ask);
+        }
         let shuffled: *mut NSNumber = msg_send![intent, playShuffled];
         ask.shuffle = shuffled.as_ref().is_some_and(|n| n.boolValue());
         let resume: *mut NSNumber = msg_send![intent, resumePlayback];
@@ -445,8 +488,9 @@ fn wait_for_app() -> Option<AppHandle<Wry>> {
 enum Decided {
     Play(SiriPlay),
     Resume,
-    /// A song you don't have, to get.
-    Get(TapInput),
+    /// A song you don't have, to get; and something close to it in the
+    /// library, to play when it can't be got.
+    Get(Box<TapInput>, Option<SiriPlay>),
 }
 
 /// The last play request worked out, so handling doesn't repeat the
@@ -491,28 +535,52 @@ fn work_out(app: &AppHandle<Wry>, ask: &SiriAsk) -> Option<Decided> {
     let all = || {
         if offline { db.read(super::shuffle_downloads_context) } else { db.read(super::shuffle_library_context) }
     };
-    match siri::resolve(&db, ask, &at, all) {
-        Ok(Some(SiriAnswer::Play(p))) => return Some(Decided::Play(p)),
-        Ok(Some(SiriAnswer::Resume)) => return Some(Decided::Resume),
-        Ok(None) => {}
-        Err(e) => {
+    let look = |how| {
+        siri::resolve(&db, ask, &at, how, all).unwrap_or_else(|e| {
             tracing::warn!("Siri: the library couldn't be searched: {e}");
-            return None;
-        }
+            None
+        })
+    };
+    let decided = |a| match a {
+        SiriAnswer::Play(p) => Decided::Play(p),
+        SiriAnswer::Resume => Decided::Resume,
+    };
+    if let Some(a) = look(Match::Sure) {
+        return Some(decided(a));
     }
+    // Not here by that name: something close is, or it's music you don't
+    // have. Getting the real one comes first.
+    let near = look(Match::Close);
     if offline {
-        tracing::info!("Siri: nothing on the phone fits, and there's no signal");
-        return None;
+        if near.is_none() {
+            tracing::info!("Siri: nothing on the phone fits, and there's no signal");
+        }
+        return near.map(decided);
     }
-    // Music you don't have: looked up, to get through Lidarr.
+    if (near.is_none() || siri::named_well(ask))
+        && let Some(t) = catalogue(app, ask, near.is_some())
+    {
+        let near = match near {
+            Some(SiriAnswer::Play(p)) => Some(p),
+            _ => None,
+        };
+        return Some(Decided::Get(Box::new(t), near));
+    }
+    near.map(decided)
+}
+
+/// The song asked for among music you don't have, to get through Lidarr.
+/// With something close in the library (`near`) the look is a short one.
+fn catalogue(app: &AppHandle<Wry>, ask: &SiriAsk, near: bool) -> Option<TapInput> {
     let query = siri::catalogue_query(ask)?;
     let discover = app.try_state::<crate::discover::Discover>()?.inner().clone();
-    let look = async move { tokio::time::timeout(LOOKUP_WAIT, discover.search_part(&query, "songs")).await };
+    let wait = if near { LOOKUP_WAIT / 2 } else { LOOKUP_WAIT };
+    let look = async move { tokio::time::timeout(wait, discover.search_part(&query, "songs")).await };
     match tauri::async_runtime::block_on(look) {
         Ok(Ok(part)) => {
-            let found = siri::tap_for(ask, &part.songs).map(Decided::Get);
+            let found = siri::tap_for(ask, &part.songs);
             if found.is_none() {
-                tracing::info!("Siri: nothing in the library or the catalogue fits");
+                tracing::info!(near, "Siri: not in the library by that name, nor in the catalogue");
             }
             found
         }
@@ -546,10 +614,16 @@ fn act_play(app: &AppHandle<Wry>, d: Decided) -> bool {
             }
             Ok::<(), crate::error::AppError>(())
         }),
-        Decided::Get(input) => {
-            let Some(taps) = app.try_state::<crate::lidarr::tap::Taps>().map(|t| t.inner().clone()) else { return false };
+        Decided::Get(input, near) => {
+            let instead = || {
+                near.is_some_and(|p| {
+                    tracing::info!("Siri: it can't be got, playing the closest there is");
+                    act_play(app, Decided::Play(p))
+                })
+            };
+            let Some(taps) = app.try_state::<crate::lidarr::tap::Taps>().map(|t| t.inner().clone()) else { return instead() };
             let get = async move {
-                let out = taps.tap(input).await?;
+                let out = taps.tap(*input).await?;
                 // Someone the server is shared with: the tap became a request to its owner.
                 Ok(out.tap.is_some() || out.needs.as_ref().is_some_and(|n| n.kind == "requested"))
             };
@@ -558,7 +632,7 @@ fn act_play(app: &AppHandle<Wry>, d: Decided) -> bool {
                     tracing::info!("Siri: getting a song you don't have");
                     true
                 }
-                Getting::NothingFits | Getting::Failed => false,
+                Getting::NothingFits | Getting::Failed => instead(),
             }
         }
     }
@@ -817,4 +891,5 @@ pub fn install_early() {
 /// The app is up: requests can be handled.
 pub fn attach(app: &AppHandle<Wry>) {
     let _ = APP.set(app.clone());
+    super::siri_tell::attach(app);
 }
