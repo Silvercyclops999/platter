@@ -1499,7 +1499,7 @@ CREATE TABLE IF NOT EXISTS file_lyrics (
     part_key TEXT PRIMARY KEY,
     body     TEXT NOT NULL
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS lyrics_heard (
+CREATE TABLE IF NOT EXISTS user_lyrics_heard (
     track_id TEXT PRIMARY KEY,
     body     TEXT NOT NULL
 ) WITHOUT ROWID;

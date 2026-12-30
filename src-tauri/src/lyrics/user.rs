@@ -123,7 +123,7 @@ pub fn get(c: &Connection, track_id: &str) -> AppResult<Option<OwnLyrics>> {
 /// A transcription they replace is kept behind them, for its timing.
 pub fn put(c: &Connection, track_id: &str, text: &str, prefer: bool, now: i64) -> AppResult<()> {
     c.execute(
-        "INSERT OR REPLACE INTO lyrics_heard (track_id, body) SELECT track_id, body FROM user_lyrics WHERE track_id = ?1 AND auto IS NOT NULL",
+        "INSERT OR REPLACE INTO user_lyrics_heard (track_id, body) SELECT track_id, body FROM user_lyrics WHERE track_id = ?1 AND auto IS NOT NULL",
         params![track_id],
     )?;
     c.execute(
@@ -137,7 +137,7 @@ pub fn put(c: &Connection, track_id: &str, text: &str, prefer: bool, now: i64) -
 
 /// The transcription behind the user's own lyrics, for their timing.
 pub fn heard(c: &Connection, track_id: &str) -> AppResult<Option<Lyrics>> {
-    let body: Option<String> = c.query_row("SELECT body FROM lyrics_heard WHERE track_id = ?1", params![track_id], |r| r.get(0)).optional()?;
+    let body: Option<String> = c.query_row("SELECT body FROM user_lyrics_heard WHERE track_id = ?1", params![track_id], |r| r.get(0)).optional()?;
     Ok(body.and_then(|text| heard_lyrics(&text)))
 }
 
@@ -159,9 +159,9 @@ pub fn put_auto_timed(c: &Connection, track_id: &str, text: &str, model: &str, n
     if n > 0 {
         set_timing(c, track_id, timing)?;
         noted(c, track_id)?;
-        c.execute("DELETE FROM lyrics_heard WHERE track_id = ?1", params![track_id])?;
+        c.execute("DELETE FROM user_lyrics_heard WHERE track_id = ?1", params![track_id])?;
     } else {
-        c.execute("INSERT OR REPLACE INTO lyrics_heard (track_id, body) VALUES (?1, ?2)", params![track_id, text])?;
+        c.execute("INSERT OR REPLACE INTO user_lyrics_heard (track_id, body) VALUES (?1, ?2)", params![track_id, text])?;
     }
     Ok(n > 0)
 }
