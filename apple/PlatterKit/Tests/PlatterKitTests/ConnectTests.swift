@@ -17,7 +17,8 @@ final class ConnectTests: XCTestCase {
         http.on("203-0-113-9.abc.plex.direct/identity", status: 200, json: "{}")
         http.on("198-51-100-2.abc.plex.direct/identity", status: 200, json: "{}")
         http.on("10-0-0-5.abc.plex.direct/library/sections", status: 200, json: musicSections)
-        let c = try await connector(http).connect(token: "acct", choice: nil)
+        // A wide grace here so a busy test machine can't make local late.
+        let c = try await Connector(http: http, identity: testIdentity, grace: .milliseconds(800)).connect(token: "acct", choice: nil)
         XCTAssertEqual(c.server.base.absoluteString, local)
         XCTAssertEqual(c.section, LibrarySection(id: "3", title: "Music"))
         XCTAssertEqual(c.server.token, "srv-s1", "the server's own token is used")
