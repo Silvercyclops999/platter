@@ -86,13 +86,15 @@ pub fn better(pieces: &[(u32, u32)], a: Vec<Segment>, b: Vec<Segment>) -> Vec<Se
 pub fn both(pieces: &[(u32, u32)], pcm: &[f32], voice: Vec<Segment>, mix: Vec<Segment>, prompt: &str) -> Vec<Segment> {
     let quiet = quiet::spans(pcm);
     let voice = quiet::drop_made_up(voice, &quiet);
-    let found = |s: &[Segment]| lines::to_lines(&lines::sure_ones(s.to_vec(), prompt)).len();
+    // The mix only counts as what would be shown of it.
+    let found = |s: &[Segment]| lines::to_lines(s).len();
+    let whole = lines::keep_sure(mix.clone(), prompt);
     // Few words from the voice: separating it or hushing it may have lost
     // the singing, so the mix alone counts when it has more.
-    let (lines, seconds) = (found(&voice), pcm.len() / RATE as usize);
-    if seconds >= FEW_WORDS_SECONDS && lines < FEW_LINES && found(&mix) > lines {
+    let (lines, seconds) = (found(&lines::sure_ones(voice.clone(), prompt)), pcm.len() / RATE as usize);
+    if seconds >= FEW_WORDS_SECONDS && lines < FEW_LINES && found(&whole) > lines {
         tracing::info!(lines, seconds, "few words from the voice alone: the whole mix's are used");
-        return lines::keep_sure(mix, prompt);
+        return whole;
     }
     lines::keep_sure(better(pieces, voice, quiet::drop_made_up(mix, &quiet)), prompt)
 }
@@ -117,6 +119,21 @@ mod tests {
         let lost = vec![seg(1_000, "peace out", 0.95)];
         let verse = vec![seg(1_000, "a whole verse with a lot more words in it", 0.85)];
         assert_eq!(better(&pieces, lost, verse.clone()), verse);
+    }
+
+    #[test]
+    fn a_few_words_from_the_voice_beat_a_mix_that_sounds_made_up() {
+        let pcm: Vec<f32> = (0..70 * RATE as usize).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let pieces = cut(&pcm);
+        let line = |at: u32, text: &str, sure| {
+            let words = text.split(' ').enumerate().map(|(i, w)| Word { start_ms: at + i as u32 * 400, end_ms: at + i as u32 * 400 + 300, text: format!(" {w}") });
+            Segment { words: words.collect(), sure: Some(sure) }
+        };
+        let voice = vec![line(1_000, "hold on to me", 0.9), line(30_000, "hold on tonight", 0.9)];
+        let mix = |sure| (0..10).map(|i| line(i * 6_000, "words nobody ever sang", sure)).collect::<Vec<_>>();
+        let got = both(&pieces, &pcm, voice.clone(), mix(0.5), "");
+        assert!(voice.iter().all(|v| got.contains(v)), "{got:?}");
+        assert_eq!(both(&pieces, &pcm, voice, mix(0.85), "").len(), 10, "a clear mix with more lines wins");
     }
 
     #[test]
