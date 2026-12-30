@@ -22,8 +22,8 @@ Click the dot for details, like how fast the server answers and whether your mus
 
 You can pick a different quality for each.
 
-- Settings, Sound, Streaming quality at home is Original to begin with, which plays each file as it is.
-- Settings, Sound, Streaming quality away from home is 320 kbps to begin with. Your server makes an MP3 at that rate.
+- Settings, Playback and sound, Streaming quality at home is Original to begin with, which plays each file as it is.
+- Settings, Playback and sound, Streaming quality away from home is 320 kbps to begin with. Your server makes an MP3 at that rate.
 
 A file that's already smaller than the chosen rate plays as it is. Changes apply from the next song.
 
@@ -43,29 +43,29 @@ macOS can keep apps off your home network. If it does, Platter shows "macOS is b
 
 ## Switching servers
 
-Settings, Account and servers, Music servers lists every server Platter uses.
+Settings, Accounts and services, Servers and libraries lists every server Platter uses.
 
 - Press **Add a server** to add another Plex, Jellyfin or Subsonic server.
 - Press **Make primary** on a server to make its library your main one.
 - Press **Remove** to take a Jellyfin or Subsonic server out.
 
-Settings, Account and servers, Servers and libraries adds music libraries from your other Plex servers and from servers shared with you. With more than one server in, the sidebar has a Show music from menu: pick All servers to see everything together, or one server to see only its music.
+Settings, Accounts and services, Servers and libraries adds music libraries from your other Plex servers and from servers shared with you. With more than one server in, the sidebar has a Show music from menu: pick All servers to see everything together, or one server to see only its music.
 
 ### Plex Home users
 
-If your Plex account is a Plex Home, switch users from the app menu. Each user keeps their own library, likes, history, queue, downloads and settings. Settings, Account and servers, Remember the last Home user decides whether Platter starts as whoever used it last.
+If your Plex account is a Plex Home, switch users from the app menu. Each user keeps their own library, likes, history, queue, downloads and settings. Settings, Accounts and services, Remember the last Home user decides whether Platter starts as whoever used it last.
 
 ## Jellyfin and Subsonic servers
 
 Platter also plays from Jellyfin, and from Navidrome and other Subsonic servers. Both are in beta. You type your server's address, so these servers have no relay: your computer has to be able to reach that address.
 
-1. Open Settings, Account and servers, Music servers and press **Add a server**, or choose one on the welcome screen.
+1. Open Settings, Accounts and services, Servers and libraries and press **Add a server**, or choose one on the welcome screen.
 2. Pick Jellyfin, or Navidrome or another Subsonic server, and type its address.
 3. For Jellyfin, approve Platter with a Quick Connect code or sign in with your password. For a Subsonic server, use an API key (the safer choice) or your password.
 
-Subsonic servers can't tell Platter when their music changes, so Platter asks every 5 minutes. You can change that in Settings, Account and servers, Check Subsonic servers for changes every.
+Subsonic servers can't tell Platter when their music changes, so Platter asks every 5 minutes. You can change that in Settings, Accounts and services, Check Subsonic servers for changes every.
 
-Settings, Account and servers, Keep my queue on the server saves your queue on servers that can hold one, so another app signed in to the same account can pick it up. It writes to your server, so it's off until you turn it on.
+Settings, Accounts and services, Keep my queue on the server saves your queue on servers that can hold one, so another app signed in to the same account can pick it up. It writes to your server, so it's off until you turn it on.
 
 ### Plain http addresses
 
@@ -73,7 +73,7 @@ An address typed without http or https tries https first. When the address is pl
 
 ### Edit address
 
-When a Subsonic server moves (https instead of http, another port, or a proxy in front of it), press **Edit address** on it in Settings, Account and servers, Music servers and type the new address. Then type its API key or password again, because Platter never sends the saved one to a new address.
+When a Subsonic server moves (https instead of http, another port, or a proxy in front of it), press **Edit address** on it in Settings, Accounts and services, Servers and libraries and type the new address. Then type its API key or password again, because Platter never sends the saved one to a new address.
 
 Platter checks the new address is the same server, so its songs, downloads, likes and history stay. If it can't tell, it says so: tick I'm sure this is the same server and press **Save** again. Moving from https to plain http needs the http tick too.
 

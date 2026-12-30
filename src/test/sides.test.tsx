@@ -163,11 +163,11 @@ describe("settings", () => {
       const adv = within(region).queryByRole("button", { name: /^Advanced/ });
       if (adv && adv.getAttribute("aria-expanded") !== "true") await user.click(adv);
     };
-    const library = await screen.findByRole("region", { name: "Library" });
+    const library = await screen.findByRole("region", { name: "Library and lyrics" });
     await open(library);
     const show = within(library).getByRole("switch", { name: "Show vinyl sides" });
     expect(show).toBeChecked();
-    const playback = screen.getByRole("region", { name: "Playback" });
+    const playback = screen.getByRole("region", { name: "Playback and sound" });
     await open(playback);
     const flip = within(playback).getByRole("switch", { name: "Pause to flip at the end of a side" });
     expect(flip).not.toBeChecked();

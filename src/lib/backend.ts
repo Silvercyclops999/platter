@@ -354,7 +354,7 @@ export interface Backend {
   homeSwitch(uuid: string, pin?: string): Promise<void>;
   /** Settings: remember the last Home user on this device. */
   homeRememberSet(on: boolean): Promise<void>;
-  /** Settings, Library: every server and music library the account can reach. Asks each server. */
+  /** Settings, Library and lyrics: every server and music library the account can reach. Asks each server. */
   librarySources(): Promise<LibrarySources>;
   /** The servers the library has music from (the sidebar switcher). Doesn't ask the servers. */
   libraryServers(): Promise<LibraryServers>;

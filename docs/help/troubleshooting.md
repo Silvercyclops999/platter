@@ -40,14 +40,14 @@ If downloads stop with a banner about the storage limit, remove some downloads o
 
 1. In the lyrics view, choose **Wrong lyrics?** to pick other lyrics that were found, or turn lyrics off for that song.
 2. If the words are right but the timing is off, use the minus and plus buttons (or the `-` and `+` keys) to move them by half a second.
-3. To have Platter skip lyrics that belong to another song, turn on Settings, Lyrics, Check lyrics against the song. It needs the speech model on this computer.
+3. To have Platter skip lyrics that belong to another song, turn on Settings, Library and lyrics, Check lyrics against the song. It needs the speech model on this computer.
 
 Lyrics marked "Not checked" may be for another version. See [Lyrics and transcription](lyrics-and-transcription.md).
 
 ## Discord not showing
 
 1. Check that the Discord app is open on this computer. Platter shows your status once it is.
-2. Check Settings, Integrations, Discord, Show what you're playing on Discord is on. It's off until you turn it on.
+2. Check Settings, Accounts and services, Discord, Show what you're playing on Discord is on. It's off until you turn it on.
 3. A private session hides your status. So does an unreleased song if you turned off showing them.
 
 If Discord shows the Platter icon instead of the cover, the cover couldn't be found or uploaded. It tries again on the next play.

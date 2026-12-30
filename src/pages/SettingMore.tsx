@@ -1,15 +1,16 @@
 /**
  * The "?" beside a Settings row's title: its longer text in a small popover,
- * so the row itself keeps a one-line description.
+ * so the row itself keeps a one-line description. A help page about it is
+ * linked at the end of that text.
  */
 import { HelpCircle, Info } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { usePhoneForm } from "../phone/form";
 
 /** Space kept between the popover and the window's edge. */
 const EDGE = 8;
 
-export function MoreText({ title, text }: { title: string; text: string }) {
+export function MoreText({ title, text, learn }: { title: string; text: string; learn?: ReactNode }) {
   const [open, setOpen] = useState(false);
   // On a phone the text opens as a small card at the foot of the screen, behind an info mark.
   const phone = usePhoneForm((x) => x.phone);
@@ -70,6 +71,7 @@ export function MoreText({ title, text }: { title: string; text: string }) {
       </button>
       <span id={id} ref={pop} role="note" className="setting-more__pop" hidden={!open} style={shift ? { transform: `translateX(${shift}px)` } : undefined}>
         {text}
+        {learn && <span className="setting-more__learn">{learn}</span>}
       </span>
     </span>
   );

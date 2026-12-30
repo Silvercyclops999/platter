@@ -1,5 +1,5 @@
 /**
- * Settings, Library, Tag editor: the music folder, the tag check for the
+ * Settings, Library and lyrics, Tag editor: the music folder, the tag check for the
  * whole library, the last edits with Undo, and Plex's library settings (read only).
  */
 import { CircleCheck, CircleHelp, CircleX } from "lucide-react";
@@ -208,7 +208,7 @@ export async function firstConnectLibraryCheck(): Promise<void> {
   try {
     const sections = await backend.tagEditLibrarySettings();
     const off = sections.flatMap((s) => s.items.filter((i) => i.ok === false).map((i) => `${i.label} (${s.title})`));
-    if (off.length) toast.error(`Plex library settings need a look: ${off.join(", ")}. Settings, Library has the steps`);
+    if (off.length) toast.error(`Plex library settings need a look: ${off.join(", ")}. Settings, Library and lyrics has the steps`);
   } catch {
     // Not connected yet: Settings shows it later.
   }

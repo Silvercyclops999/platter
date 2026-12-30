@@ -121,7 +121,7 @@ pub struct LibraryChoice {
     pub id: String,
     pub title: String,
     /// Unreleased albums in it. None: Platter hasn't read this library, so
-    /// it can't tell (include it in Settings, Library first).
+    /// it can't tell (include it in Settings, Library and lyrics first).
     pub unreleased: Option<u32>,
     /// In "Libraries I share by default".
     pub default: bool,
@@ -376,7 +376,7 @@ impl Sharing {
                     // A library Platter hasn't read can't be checked: refuse rather than guess.
                     if let Some((k, _)) = with.iter().find(|(_, ids)| ids.is_none()) {
                         let t = music.iter().find(|m| &m.key == k).map(|m| m.title.clone()).unwrap_or_default();
-                        return Ok(ShareStatus::Refused { message: format!("Platter hasn't read {t} yet, so it can't keep its unreleased music out. Include it in Settings, Library, then share.") });
+                        return Ok(ShareStatus::Refused { message: format!("Platter hasn't read {t} yet, so it can't keep its unreleased music out. Turn it on in Settings, Accounts and services, then share.") });
                     }
                     hidden = match self.label(&with).await {
                         Ok(n) => n,

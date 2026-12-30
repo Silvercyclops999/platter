@@ -24,21 +24,20 @@ beforeEach(async () => {
 async function librariesRow() {
   render(<SettingsPage />);
   const row = await waitFor(() => {
-    const r = document.querySelector('[data-setting="libraries"]');
+    const r = document.querySelector('[data-setting="servers"]');
     expect(r).toBeTruthy();
     return r as HTMLElement;
   });
-  const list = await within(row).findByRole("list", { name: "Servers and libraries" });
-  return { row, list };
+  const list = await within(row).findByRole("list", { name: "Music servers" });
+  await within(list).findByRole("switch", { name: "Include Music on Basement Server" });
+  return { list };
 }
 
-describe("Settings, Library: servers and libraries", () => {
+describe("Settings, servers and libraries", () => {
   it("lists owned and shared servers with their libraries, the main one always in", async () => {
-    const { row, list } = await librariesRow();
-    expect(within(row).getByText("1 library")).toBeInTheDocument();
+    const { list } = await librariesRow();
     const servers = within(list).getAllByRole("listitem").filter((li) => li.classList.contains("library-source"));
     expect(servers.map((s) => s.querySelector(".library-source__name")?.textContent)).toEqual(["Basement Server", "Cabin NAS", "Zed's Plex"]);
-    expect(servers[0]).toHaveTextContent("Connected");
     expect(servers[0]).toHaveTextContent("Yours, on your network");
     expect(servers[1]).toHaveTextContent("Yours, offline");
     expect(servers[2]).toHaveTextContent("Shared with you, through the Plex relay");
@@ -50,12 +49,11 @@ describe("Settings, Library: servers and libraries", () => {
 
   it("includes a shared library and leaves it out again, kept for this device", async () => {
     const user = userEvent.setup();
-    const { row, list } = await librariesRow();
+    const { list } = await librariesRow();
     const zed = within(list).getByRole("switch", { name: "Include Zed's music on Zed's Plex" });
     await user.click(zed);
     expect(zed).toBeChecked();
     await waitFor(async () => expect((await mock.settingsGet()).libraries).toEqual([ZED]));
-    expect(within(row).getByText("2 libraries")).toBeInTheDocument();
     await user.click(zed);
     await waitFor(async () => expect((await mock.settingsGet()).libraries).toEqual([]));
     expect(zed).not.toBeChecked();

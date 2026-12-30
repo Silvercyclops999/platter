@@ -224,7 +224,7 @@ export async function confirmDelete() {
   }
 }
 
-/** Deleted playlists still kept (Settings, Library), newest first; null until loaded. */
+/** Deleted playlists still kept (Settings, Library and lyrics), newest first; null until loaded. */
 export const useDeletedPlaylists = create<{ list: KeptPlaylist[] | null }>(() => ({ list: null }));
 
 export async function loadDeletedPlaylists(): Promise<void> {

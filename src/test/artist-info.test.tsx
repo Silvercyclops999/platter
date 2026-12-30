@@ -333,7 +333,7 @@ describe("artist page with outside info", () => {
 describe("Artist info settings", () => {
   it("has the rows on the Artist info sources page with Wikipedia on and the keyed sources waiting for keys", async () => {
     render(<SettingsPage />);
-    const group = await screen.findByRole("region", { name: "Integrations" });
+    const group = await screen.findByRole("region", { name: "Accounts and services" });
     expect(within(group).getAllByRole("heading", { level: 3, name: "Artist info sources" })[0]).toBeInTheDocument();
     expect(within(group).getByRole("checkbox", { name: "Wikipedia and Wikidata (bios and facts)" })).toBeChecked();
     expect(await within(group).findByLabelText("Last.fm API key")).toBeInTheDocument();

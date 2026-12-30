@@ -104,7 +104,7 @@ async fn set_folder(e: &TagEditor, settings: &SettingsState, local: String) -> A
     Ok(check)
 }
 
-/// Settings, Library, Music folder: Choose.
+/// Settings, Library and lyrics, Music folder: Choose.
 #[tauri::command]
 pub async fn tagedit_pick_music_folder(
     app: AppHandle,

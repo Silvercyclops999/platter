@@ -273,7 +273,7 @@ pub fn files(n: usize) -> String {
     if n == 1 { "1 file".into() } else { format!("{n} files") }
 }
 
-pub const NEEDS_FOLDER: &str = "Set up the music folder in Settings, Library to edit tags.";
+pub const NEEDS_FOLDER: &str = "Set up the music folder in Settings, Library and lyrics to edit tags.";
 
 impl TagEditor {
     pub fn new(db: DbHandle, plex: Arc<dyn PlexSide>, hooks: Arc<dyn Hooks>, log_path: Option<std::path::PathBuf>) -> Self {

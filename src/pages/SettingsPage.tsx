@@ -63,7 +63,6 @@ import { DISCOGS_TOKEN_DESCRIPTION, DiscogsImportControl, DiscogsTokenControl, d
 import { FolderKeywords, ReleaseStatusTag, ReleaseStatusValues } from "./ArchiveSettings";
 import { COVER_PX_OPTIONS, DoctorChecksList, DoctorNote } from "./DoctorSettings";
 import { AcoustIdKeyControl, SOUND_ID_DESCRIPTION, SOUND_ID_SCOPE_OPTIONS, soundIdNote, useSoundIdStatus } from "./SoundIdSettings";
-import { LibraryCount, LibrarySourceList } from "./LibrarySourceSettings";
 import { ServerCount, ServerList } from "./ServerSettings";
 import { InfoKeyControl, keyNote, useInfoKeys } from "./ArtistInfoSettings";
 import { FeedNote, FeedPortField, useFeedStatus } from "./FeedSettings";
@@ -448,7 +447,7 @@ const AI_PROVIDERS: SelectOption<AiProvider>[] = [
 
 export interface RowDef {
   key: string;
-  /** One of the ten groups (GROUPS). */
+  /** One of the groups (GROUPS). */
   section: GroupName;
   /** The integration or tool page the row lives on, if not the group itself. */
   page?: PageId;
@@ -531,6 +530,8 @@ const RowText = memo(function RowText({
   const phone = usePhoneForm((x) => x.phone);
   const line = phone ? shortLine(description) : description;
   const info = phone ? [line !== description ? description : null, more].filter(Boolean).join(" ") || undefined : more;
+  // One mark per row: with longer text the help page is linked inside it, else after the line.
+  const link = learn && <LearnMore page={learn[0]} anchor={learn[1]} about={title} />;
   return (
     <div className="setting-row__text">
       <div className="setting-row__head">
@@ -538,7 +539,7 @@ const RowText = memo(function RowText({
           {title}
         </div>
         {inMoreMark && <span className="setting-row__in-more">In More</span>}
-        {info && <MoreText title={title} text={info} />}
+        {info && <MoreText title={title} text={info} learn={link} />}
       </div>
       <p id={ids.desc} className="setting-row__desc">
         {line}
@@ -548,12 +549,7 @@ const RowText = memo(function RowText({
             <span className="setting-row__note">{note}</span>
           </>
         )}
-        {learn && (
-          <>
-            {" "}
-            <LearnMore page={learn[0]} anchor={learn[1]} about={title} />
-          </>
-        )}
+        {!info && link && <> {link}</>}
       </p>
       {footnote && <p className="setting-row__desc">{footnote}</p>}
     </div>
@@ -1053,9 +1049,9 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
   /** A history source's Include switch (with how its import stands) and its Remove row. */
   /** Where each source's Include switch lives: Plex's in Library, the others on their service's page. */
   const HISTORY_HOME: Record<PlayHistorySource, { section: GroupName; page?: PageId }> = {
-    plexHistory: { section: "Library" },
-    tautulli: { section: "Integrations", page: "tautulli" },
-    lastfm: { section: "Integrations", page: "scrobbling" },
+    plexHistory: { section: "Library and lyrics" },
+    tautulli: { section: "Accounts and services", page: "tautulli" },
+    lastfm: { section: "Accounts and services", page: "scrobbling" },
   };
   const historyRows = (source: PlayHistorySource, title: string, description: string, more: string): RowDef[] => {
     const st = history.source(source);
@@ -1073,7 +1069,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     if (st && (st.plays > 0 || st.importing || st.error || st.paused)) {
       rows.push({
         key: `remove-${source}`,
-        section: "Integrations",
+        section: "Accounts and services",
         page: "libraryImport",
         title: `Remove imported plays from ${SOURCE_NAMES[source]}`,
         description: `Deletes only the plays Platter brought in from ${SOURCE_NAMES[source]}. Your own plays in Platter stay.`,
@@ -1110,7 +1106,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Account
     {
       key: "account",
-      section: "Account and servers",
+      section: "Accounts and services",
       title: auth?.username ? `Signed in as ${auth.username}` : "Signed in",
       description: auth?.server
         ? `${auth.server.name}${conn ? `, ${CONNECTION_LABEL[conn]}` : ""}`
@@ -1128,7 +1124,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "showPlexAvatar",
-      section: "Account and servers",
+      section: "Accounts and services",
       title: "Show my Plex profile picture",
       description: "Shows your Plex picture on the app menu button. This device only.",
       more: "Shows your Plex account's picture on the app menu button. Off shows the first letter of your name. This device only.",
@@ -1138,7 +1134,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       ? ([
           {
             key: "homeRemember",
-            section: "Account and servers",
+            section: "Accounts and services",
             title: "Remember the last Home user",
             description: "Starts as whoever used Platter last. This device only.",
             more: "Platter starts as whoever used it last. Off always starts as the account that signed in. Switch users from the app menu. This device only.",
@@ -1173,7 +1169,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     ),
     {
       key: "qualityHome",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Streaming quality at home",
       description: "Used on your home network. Original plays the file as it is.",
       more: "Used on your home network. Original plays the file as it is. Changes apply from the next song.",
@@ -1182,7 +1179,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "qualityAway",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Streaming quality away from home",
       description: "Used over remote access or the Plex relay.",
       more: "Used over remote access or the Plex relay. The relay stays capped by the server.",
@@ -1204,14 +1202,16 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "showFormatBadge",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Show format badge",
       description: "Shows the format, bit depth and sample rate (like FLAC 24/96) next to songs and albums.",
       control: (ids) => toggle(s, "showFormatBadge", ids),
     },
     {
       key: "signalPathBadge",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Show the signal path badge",
       description: "A badge in the player bar that shows what happens to the sound on its way out.",
       more: "A badge in the player bar with the playing song's format. Click it to see each step from the file to your output device, whether it's bit-perfect, and what to change if it isn't. The More player options menu and the expanded view open it too.",
@@ -1220,7 +1220,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Playback
     {
       key: "shuffleStyle",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Shuffle style",
       description: "Spread keeps songs by the same artist apart. Standard is plain random.",
       more: "Spread keeps songs by the same artist apart. Standard is a plain random order.",
@@ -1228,7 +1228,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "resumeContexts",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Albums and playlists resume where you left off",
       description: "Playing one again picks up at the song and spot you stopped.",
       more: "Playing an album or playlist again picks up at the song and spot you stopped. Off starts at the first song.",
@@ -1236,14 +1236,14 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "queueEnd",
-      section: "Playback",
+      section: "Playback and sound",
       title: "When the queue ends",
       description: "Keep playing similar music from your library once the last song finishes, or stop there.",
       control: (ids) => select(s, (x) => x.queueEnd, QUEUE_END, ids, (v) => updateSettings({ queueEnd: v })),
     },
     {
       key: "smartShuffle",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Smart shuffle",
       description: "Adds a third shuffle setting that mixes in suggestions from your library.",
       more: "On playlists and Liked Songs, gives the shuffle button a third setting that adds a suggestion from your library after every two songs. Suggestions show a sparkle in the queue.",
@@ -1251,7 +1251,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "precacheCount",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Songs to load ahead",
       description: "Upcoming songs saved here so they start at once. 1 to 50.",
       more: "How many upcoming songs to save on this computer so they start instantly and survive a dropped connection. 1 to 50.",
@@ -1259,7 +1259,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "reportPlays",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Report plays to your server",
       description: `Lets ${serverName ?? "your server"} count plays and show what's playing in your other apps.`,
       control: (ids) => toggle(s, "reportPlays", ids),
@@ -1274,7 +1274,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "outputDevice",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Output device",
       description: "Where music plays on this computer.",
       more: "Where music plays on this computer. System default follows your computer's sound setting. If the device you pick is unplugged, Platter pauses and switches to the system default.",
@@ -1282,7 +1283,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "abLoopHandles",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Loop part of a song from the seek bar",
       description: "Right-click or Alt+click the seek bar to mark a part that repeats.",
       more: "Right-click or Alt+click the seek bar to mark a start, then an end. The part between them repeats until you clear it with Esc or the A-B chip.",
@@ -1291,10 +1292,10 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library
     {
       key: "servers",
-      section: "Account and servers",
-      title: "Music servers",
-      description: "Add Plex, Jellyfin or Subsonic servers and pick their libraries.",
-      more: "Add a Plex, Jellyfin, Navidrome or other Subsonic server, choose the primary server, and pick which music libraries come from each. Music on more than one server shows once. Each server's sign-in stays in this computer's keychain. Jellyfin and Plex passwords are never kept; a Subsonic server needs its API key or password on every request, so that one is kept there too. Use an API key where the server offers one.",
+      section: "Accounts and services",
+      title: "Servers and libraries",
+      description: "Where your music comes from. Turn on the libraries you want.",
+      more: "Every music server you can reach, your own and ones shared with you, each with its libraries. Add a Plex, Jellyfin, Navidrome or other Subsonic server, and choose the primary one. Music on more than one server shows once and plays from the best copy, and the sidebar lets you look at one server or all of them. Which libraries are on is for this device only. Each server's sign-in stays in this computer's keychain. Jellyfin and Plex passwords are never kept; a Subsonic server needs its API key or password on every request, so that one is kept there too. Use an API key where the server offers one.",
       control: () => <ServerCount />,
       block: () => <ServerList />,
     },
@@ -1302,7 +1303,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       ? ([
           {
             key: "subsonicCheckMinutes",
-            section: "Account and servers",
+            section: "Accounts and services",
             title: "Check Subsonic servers for changes every",
             description: "How often Platter asks Navidrome and other Subsonic servers for new music.",
             more: "Navidrome and other Subsonic servers can't tell Platter when their music changes, so Platter asks. New music shows up after the next check. Edits to music already in your library arrive with the weekly full sync. This device only.",
@@ -1313,7 +1314,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       : []),
     {
       key: "saveQueueOnServer",
-      section: "Account and servers",
+      section: "Accounts and services",
       cap: "resumeQueue",
       title: "Keep my queue on the server",
       description: "Saves what's playing on the server so another app can pick it up.",
@@ -1321,17 +1322,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       control: (ids) => toggle(s, "saveQueueOnServer", ids),
     },
     {
-      key: "libraries",
-      section: "Account and servers",
-      title: "Servers and libraries",
-      description: "Add music from your other Plex servers and ones shared with you.",
-      more: "Add music from your other Plex servers and from servers shared with you. With more than one server, the sidebar lets you look at one or all of them, and an album on two servers shows once and plays from the best copy. This device only.",
-      control: () => <LibraryCount settings={s} />,
-      block: () => <LibrarySourceList settings={s} />,
-    },
-    {
       key: "popularSource",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Popular songs on artist pages",
       description: "Rank an artist's popular songs by everyone's plays or by your own.",
       more: "Rank an artist's popular songs by how many people play them (from ListenBrainz, or Last.fm top tracks), or by your own plays. With neither source on, your plays are used.",
@@ -1339,7 +1331,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "linkFeatured",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Link featured artists",
       description: "Every name in a song's artist line opens a page, featured artists too.",
       more: "Every name in a song's artist line opens a page, including featured artists who have no albums in your library. Their pages show the songs that credit them.",
@@ -1347,7 +1339,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "libraryChipsRemember",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Remember library filters",
       description: "Albums, artists and songs open with the filters you used last. This device only.",
       more: "Albums, artists and songs keep the filter chips you chose last (type, lossless or hi-res, decade, added recently) when you come back or restart Platter. Off, they open unfiltered each time Platter starts. This device only.",
@@ -1690,7 +1682,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       ? [
           {
             key: "librarySafe",
-            section: "Library" as const,
+            section: "Library and lyrics" as const,
             title: "Your library",
             description: safeLine.alert ? `${safeLine.title}. They stay listed for 30 days.` : `${safeLine.title}. ${safeLine.sub}.`,
             more: "Every sync checks what your server still has. Songs and playlists that leave it, deleted in another app or lost with a drive, are listed for 30 days so nothing goes missing quietly. A song that comes back, or is replaced by a better copy, drops off the list.",
@@ -1704,7 +1696,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       : []),
     {
       key: "resync",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Resync library",
       description: `Reads your whole library from ${serverName ?? "your server"} again.`,
       more: "Use it if something looks out of date. Progress shows at the top.",
@@ -1718,7 +1710,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Search
     {
       key: "searchSuggestions",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show suggestions as you type",
       description: "Completions and matches appear under the search box as you type.",
       more: "Completions and matching artists, albums, songs and playlists appear under the search box while you type.",
@@ -1726,14 +1718,14 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "searchTypos",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Forgive typos in search",
       description: "When the words as typed find little, search also shows close spellings, below the exact matches.",
       control: (ids) => toggle(s, "searchTypos", ids),
     },
     {
       key: "searchRecents",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Remember recent searches",
       description: "Things you open from search show when you click the empty box.",
       more: "Things you open from search show up when you click the empty search box. Kept on this computer only.",
@@ -1748,7 +1740,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "catalogueSearch",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show music you don't have in search",
       description: "Search also shows artists, albums and songs you don't have.",
       more: "In with your library's results, artists, albums and songs you don't have, to open, get or buy. Only asked once you stop typing, and only the search text is sent.",
@@ -1756,7 +1748,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "catalogueSource",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Where music you don't have comes from",
       description: "Lidarr's own search, or MusicBrainz. Songs always come from MusicBrainz.",
       more: "Lidarr's own search is quick and has pictures; MusicBrainz is used when Lidarr isn't set up or can't answer. Songs always come from MusicBrainz.",
@@ -1774,7 +1766,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "askBeforeGet",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Ask before each Get",
       description: "Show where an album will land and wait for your OK each time.",
       more: "Show where an album will land and wait for your OK each time, instead of sending it at once with a few seconds to undo.",
@@ -1782,7 +1774,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "getAlbumsKinds",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Album kinds for Get albums",
       description: "What Get albums ticks to start with, and which releases you don't have artist pages show.",
       more: "Which kinds Get albums on an artist's page ticks to start with (you can change them each time). The same kinds decide which releases you don't have show in an artist's discography and full discography: albums, singles and EPs, live albums, compilations.",
@@ -1800,7 +1792,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "discographyChip",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Discography opens on",
       description: "The release type artist pages show first. The chip you pick last is kept. This device only.",
       control: (ids) =>
@@ -1808,7 +1800,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "discographySort",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Full discography order",
       description: "Newest release first, or by name from A to Z. This device only.",
       control: (ids) =>
@@ -1825,14 +1817,14 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "discographyReverse",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Reverse the full discography's order",
       description: "Oldest first, or Z to A. This device only.",
       control: (ids) => toggle(s, "discographyReverse", ids),
     },
     {
       key: "discographyView",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Full discography view",
       description: "Releases with their songs, or a grid of covers. This device only.",
       control: (ids) =>
@@ -2079,7 +2071,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Mixes
     {
       key: "homeMixes",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show made-for-you mixes on Home",
       description: "Daily Mixes, the daylist and Discover, made on this computer.",
       more: "Daily Mixes, the daylist, Discover and your mood and genre mixes, made on this computer from what you play.",
@@ -2087,14 +2079,14 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "mixVariety",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Mix variety",
       description: "Familiar sticks mostly to songs you play a lot. Adventurous brings in more you haven't heard much.",
       control: (ids) => select(s, (x) => x.mixVariety, VARIETY, ids, (v) => updateSettings({ mixVariety: v })),
     },
     {
       key: "mixExclude",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Leave out of mixes",
       description: "Artists, albums and genres that never go in mixes or radio.",
       control: (ids) => (s ? <MixExclusions settings={s} ids={ids} /> : loading),
@@ -2109,14 +2101,14 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "daylistHours",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Refresh the daylist",
       description: "How often the daylist changes to fit the time of day.",
       control: (ids) => select(s, (x) => String(x.daylistHours), DAYLIST_HOURS, ids, (v) => updateSettings({ daylistHours: Number(v) })),
     },
     {
       key: "hiddenItems",
-      section: "Library",
+      section: "Library and lyrics",
       page: "hidden",
       title: "Hidden songs and artists",
       description: "Mixes, radio and shuffle skip these. They still play when you pick them.",
@@ -2301,7 +2293,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: playlists
     {
       key: "playlistAskDuplicates",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Ask before adding a song that's already in a playlist",
       description: "Asks before adding a song a playlist already has.",
       more: "When a song you add from a menu or by dragging is already in that playlist, ask whether to add it again.",
@@ -2309,7 +2301,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "playlistNewName",
-      section: "Library",
+      section: "Library and lyrics",
       title: "New playlists start with name",
       description: "#N becomes the next free number: My playlist #1, #2 and so on.",
       more: "The name a new playlist gets. #N becomes the next free number, so you get My playlist #1, #2 and so on.",
@@ -2319,7 +2311,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       ? [
           {
             key: "deletedPlaylists",
-            section: "Library" as const,
+            section: "Library and lyrics" as const,
             title: "Deleted playlists",
             description: "Kept 30 days, also ones deleted in another app. Bring one back with its songs.",
             more: "When a playlist is deleted, here or in another app, Platter keeps its name, description and songs on this device for 30 days. Bring back makes it again, leaving out songs your library no longer has.",
@@ -2331,7 +2323,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: likes
     {
       key: "likedMeans",
-      section: "Library",
+      section: "Library and lyrics",
       // Only where likes are star ratings (Plex); elsewhere a like is a like.
       cap: "starRatings",
       title: "Liked means",
@@ -2341,7 +2333,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "bookmarksInLibrary",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show bookmarks in Your Library",
       description: "A Bookmarks row under Liked Songs. Bookmark the playing song with Alt+Shift+M.",
       more: "A Bookmarks row under Liked Songs lists the songs and pages you bookmarked. Bookmark the playing song with Alt+Shift+M.",
@@ -2349,7 +2341,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "pinsInLibrary",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show pins at the top of Your Library",
       description: "Up to 4 pinned items stay above everything else.",
       more: "Up to 4 playlists, albums, artists or folders you pin stay above everything else. Pin one from its menu. Pins sync with your other devices.",
@@ -2357,7 +2349,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "spineWidthByTracks",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Spine width follows track count",
       description: "In the Shelf view, albums with more songs stand thicker. Saved on this computer.",
       more: "Your Library's Shelf view stands albums as spines. With this on, a spine is wider the more songs the album has, so a double album reads thicker than a single. Off, every spine is the same width. Saved on this computer only.",
@@ -2366,7 +2358,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: stats
     {
       key: "statsPage",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show the Stats page",
       description: "Your listening in numbers, counted on this computer.",
       more: "Your listening in numbers: minutes, top songs, artists, albums and genres for any range of days. Opens from your profile menu and a Stats row in Your Library. Your stats in a song's, artist's or album's menu shows your plays, minutes and rank for it. Compare shares only a summary of your top artists and songs, never your history. Wrapped is your year in cards from December 1, with a Your Top Songs list for each year with 30 plays or more.",
@@ -2390,7 +2382,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "artistAliases",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Same artist under two names",
       description: "Names matched to one artist count as one in Stats. Join others here.",
       more: "An artist who changed their name can show up twice. With this on, names your server matched to the same MusicBrainz artist are counted as one on their own, and Not the same artist keeps a pair apart. Join any others by hand below. Their plays add up under the name you played most. The switch syncs with your look and settings; the names you join or keep apart are kept in the sync file when Followed artists and hidden items is synced.",
@@ -2400,7 +2392,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: the listening diary
     {
       key: "keepDiary",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Keep a listening diary",
       description: "A private journal of albums you play start to finish, to rate and write about.",
       more: "When you play an album from start to finish, a dated entry goes in your diary with how much you played and where: this computer, and headphones or speakers when the output's name says. Add a rating and a short note, or log any album from its menu. Album pages show when you first heard them. The diary is never shared or scrobbled, and stays on this computer unless you sync it.",
@@ -2428,7 +2420,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: the physical collection
     {
       key: "showPhysicalCollection",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show physical collection",
       description: "Mark albums you own on vinyl, CD or cassette, and see them on your shelf.",
       more: "Mark albums you own on vinyl, CD, cassette or another format from an album's menu, with notes on each copy. Shows an On vinyl badge on the album, an On the shelf filter in Your Library, and your shelf page with its numbers.",
@@ -2436,7 +2428,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "shelfMissingList",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show what's missing from the shelf",
       description: "Lists the albums you play most that you don't own, on your shelf page.",
       more: "Lists the albums you play most that you don't own on any format, on your shelf page.",
@@ -2444,7 +2436,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "shelfOpen",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Your shelf",
       description: "Every album you own, what a Discogs import found that isn't in your library, and what's missing.",
       control: () =>
@@ -2457,7 +2449,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: sleeve notes
     {
       key: "showSleeveNotes",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show sleeve notes",
       description: "A Sleeve notes tab on album pages, and Credits in every song's menu.",
       more: "Album pages get a Sleeve notes tab next to the songs: who produced, wrote, played on, engineered, mixed and mastered each song, when and where it was recorded, the label, catalogue number, country, barcode, format and edition, and the release's own notes. Each fact is marked with where it came from: your files' tags, Plex, MusicBrainz or Discogs. Names open a page with everything in your library they're credited on.",
@@ -2465,7 +2457,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "sleeveLookups",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Look up credits online",
       description: "Sleeve notes ask MusicBrainz, and Discogs once you've added a token.",
       more: "When you open an album's sleeve notes, Platter looks the release up on MusicBrainz (by its MusicBrainz id, or its artist and title when there's none) and, if you've added a Discogs token, on Discogs. Answers are kept on this computer, so offline you still see what was found. Unreleased music is never looked up. Off: only your files' tags and Plex.",
@@ -2473,7 +2465,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "showVinylSides",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show vinyl sides",
       description: "Album songs are grouped into Side A, Side B and so on, with Play side.",
       more: "When an album has a vinyl edition on MusicBrainz or Discogs, its songs are grouped by the record's sides, and each side can be played on its own from its heading or the album's menu. Any album can be split by hand with Split into sides in its menu; splits are kept for every device you sync. The album still plays in order.",
@@ -2482,7 +2474,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: crates
     {
       key: "showCrates",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show crates",
       description: "A Crates page in Explore on Home: your records by label, producer, studio, era and genre.",
       more: "Crates file your records the way a shop would. Labels come from your files' tags, Plex and the sleeve notes you've opened; producers from credit tags and sleeve notes; studios from sleeve notes looked up online. A crate needs two records or more. Each crate's page plays everything in it, and a record that's on the sound map opens there.",
@@ -2490,7 +2482,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "crateShelves",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Crate shelves on album pages",
       description: "Album pages end with more from the same label, producer and studio.",
       more: "Under the songs, an album page shows up to two shelves such as More from its label and More produced by its producer, from your library only. Any other crates it's in are listed under More crates.",
@@ -2498,7 +2490,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "likeControlRows",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show the like control on song rows",
       description: "Show the plus on hover, on every row, or not in rows.",
       more: "On hover shows the plus when you point at a song (songs in Liked Songs always show their tick). Always shows it on every row; Off hides it in rows.",
@@ -2507,7 +2499,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Integrations: artist info
     {
       key: "artistInfoSources",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "artistInfo",
       title: "Free sources",
       description: "Only an artist's or album's name or MusicBrainz id is sent.",
@@ -2528,7 +2520,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "infoLastfm",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "artistInfo",
       title: "Last.fm",
       description: "Listener counts, tags and a bio. Needs your own free Last.fm API key.",
@@ -2538,7 +2530,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "infoFanart",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "artistInfo",
       title: "Fanart.tv",
       description: "Banners, logos and photos Plex has no art for. Needs your Fanart.tv key.",
@@ -2548,7 +2540,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "infoAudiodb",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "artistInfo",
       title: "TheAudioDB",
       description: "A photo and bio when nothing else has one. Needs your own key.",
@@ -2558,7 +2550,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "infoListenbrainzToken",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "artistInfo",
       title: "ListenBrainz token",
       description: "Optional. Some artists need a ListenBrainz user token.",
@@ -2568,7 +2560,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "infoCache",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "artistInfo",
       title: "Clear artist info cache",
       description: "Artist info is kept for 30 days. Clearing it fetches it again as you browse.",
@@ -2582,7 +2574,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Integrations: Discogs
     {
       key: "discogsToken",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "discogs",
       title: "Discogs token",
       description: "A personal access token from Discogs, kept in this computer's keychain.",
@@ -2592,7 +2584,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "discogsImport",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "discogs",
       title: "Import your collection",
       description: "Marks albums in your Discogs collection and lists the ones you don't have.",
@@ -2603,7 +2595,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Integrations: the now-playing feed for widgets
     {
       key: "nowPlayingFeed",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "widgetFeed",
       title: "What's playing, for desktop widgets",
       description: "Serves what's playing to widgets on this computer only. This device only.",
@@ -2613,7 +2605,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "nowPlayingFeedPort",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "widgetFeed",
       title: "Feed port number",
       description: "The port on 127.0.0.1 the feed uses. This device only.",
@@ -2682,7 +2674,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Transitions
     {
       key: "crossfade",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Crossfade songs",
       description: "Smart overlaps only the quiet end and start. Fixed fades over the time you set.",
       more: "Smart overlaps only the quiet end of a song and the quiet start of the next, so songs that end cold aren't cut and fades keep their shape. Fixed fades over the time you set. Skipping always cuts straight to the next song.",
@@ -2690,7 +2682,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "crossfadeSkipAlbums",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Never crossfade within an album",
       description: "Songs from one album played in order run straight into each other.",
       more: "Songs from the same album played in album order run straight into each other, with no gap and no fade.",
@@ -2698,7 +2690,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "automix",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Blend songs like a DJ (Automix)",
       description: "On mixes, radio and playlists with Mix on. Songs meet on the beat when they can.",
       more: "DJ-style transitions on playlists you turn Mix on for, mixes and radio. When two songs have a steady beat at close tempos they meet on the beat, otherwise they fade into each other. Platter works out each song's tempo and key on this computer while it's idle. Never on albums.",
@@ -2706,7 +2698,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "automixWhere",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Where Automix plays",
       description: "Playlists and mixes, or everywhere except albums.",
       more: "Playlists and mixes covers playlists with Mix on, mixes, radio and what plays after a list ends. Everywhere except albums adds songs, artists and Liked Songs.",
@@ -2715,7 +2707,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "automixStyle",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Transition style",
       description: "Smooth blends for longer. Energetic keeps blends short and swaps songs on the bar.",
       note: s && !s.automix ? "Turn on Automix to use this." : undefined,
@@ -2723,7 +2715,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "flipPause",
-      section: "Playback",
+      section: "Playback and sound",
       title: "Pause to flip at the end of a side",
       description: "With the record player showing, playback stops between sides until you flip.",
       more: "When the record player shows in expanded now playing and an album plays from one side into the next, playback pauses at the end of the side, the tonearm lifts, and a Flip button plays on. Needs Show vinyl sides.",
@@ -2733,7 +2725,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Loudness
     {
       key: "leveling",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Level loudness between songs",
       description: "Plays songs at a similar volume. Smart keeps an album's own dynamics.",
       more: "Plays songs at a similar volume by turning each one up or down, never by squashing it. It uses your server's loudness analysis and each song's own loudness, which Platter also measures as songs play when the server has none. Smart keeps an album's own dynamics while you play it in order and levels each song otherwise.",
@@ -2741,7 +2734,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "preampDb",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Volume before the equalizer",
       description: "Raises or lowers every song, from -12 to +12 dB. This device only.",
       more: "Raises or lowers every song, from -12 to +12 dB. Songs your server hasn't analysed get only this. This device only.",
@@ -2749,7 +2743,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "limiter",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Keep loud parts from distorting",
       description: "Gently holds back peaks so the preamp and EQ boosts never distort. This device only.",
       control: (ids) => toggle(s, "limiter", ids),
@@ -2757,7 +2752,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Equalizer
     {
       key: "eqEnabled",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Use the equalizer",
       description: "Ten bands, presets, and a profile for each output. This device only.",
       more: "Shape the sound with ten bands from 31 Hz to 16 kHz. Drag the points, or focus one and use the arrow keys (Shift for bigger steps). Pick a preset, save your own, and give an output device its own profile. This device only.",
@@ -2910,7 +2906,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "releaseRadar",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Find new releases (release radar)",
       description: "New albums from artists you follow and play most, as a Home shelf.",
       more: "New albums, EPs and singles from artists you follow and play most, looked up on MusicBrainz about once a day, as a shelf on Home and a page. Only their names and MusicBrainz ids are sent.",
@@ -2918,7 +2914,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "fansAlsoLikeCatalogue",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show artists you don't have in Fans also like",
       description: "Artist pages add similar artists you don't have, dimmed.",
       more: "Artist pages add similar artists that aren't in your library (from ListenBrainz), dimmed, opening their own page.",
@@ -2926,7 +2922,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "homeNewToYou",
-      section: "Library",
+      section: "Library and lyrics",
       title: "New to you on Home",
       description: "A Home shelf of artists like your favourites that you don't have yet.",
       more: "A shelf of artists like the ones you play most that aren't in your library, from ListenBrainz and MusicBrainz. Only artists' MusicBrainz ids are sent.",
@@ -2934,7 +2930,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "dismissedArtists",
-      section: "Library",
+      section: "Library and lyrics",
       page: "hidden",
       title: "Artists you're not interested in",
       description: "Never suggested in New to you or Fans also like. Undo one to see them again.",
@@ -3023,7 +3019,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Integrations: scrobbling
     {
       key: "scrobbleLastfm",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "scrobbling",
       title: "Send plays to Last.fm",
       description: "Sends songs you play past halfway to your Last.fm profile.",
@@ -3033,7 +3029,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "scrobbleListenbrainz",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "scrobbling",
       title: "Send plays to ListenBrainz",
       description: "Sends the same plays to ListenBrainz with your user token.",
@@ -3053,7 +3049,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Integrations: AI provider
     {
       key: "aiProvider",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "ai",
       title: "AI provider",
       description: "Turns a description into a prompted playlist. None hides them.",
@@ -3064,7 +3060,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       ? ([
           {
             key: "aiKey",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "ai",
             title: "Anthropic key",
             description: "Your own key from the Anthropic Console, kept in this computer's keychain.",
@@ -3073,7 +3069,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "aiModel",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "ai",
             title: "AI model",
             description: "The Claude model prompted playlists use.",
@@ -3084,7 +3080,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Integrations: Tautulli (its play history counts in Stats once set up)
     {
       key: "tautulliUrl",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "tautulli",
       title: "Tautulli address",
       description: "Tautulli's address with its port. Empty keeps Tautulli off.",
@@ -3093,7 +3089,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "tautulliKey",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "tautulli",
       title: "Tautulli key",
       description: "From Tautulli's Settings > Web Interface, kept in this computer's keychain.",
@@ -3107,7 +3103,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       : ([
           {
             key: "lidarrGuide",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Set up Lidarr step by step",
             description: "The address, the key, the safety check and what the artist modes mean.",
@@ -3119,7 +3115,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       ? ([
           {
             key: "streamingLiked",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "libraryImport",
             group: "Connected account",
             title: "Liked songs",
@@ -3129,7 +3125,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "streamingPlaylists",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "libraryImport",
             group: "Connected account",
             title: "Playlists",
@@ -3139,7 +3135,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "streamingAlbums",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "libraryImport",
             group: "Connected account",
             title: "Saved albums",
@@ -3149,7 +3145,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "streamingFollows",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "libraryImport",
             group: "Connected account",
             title: "Followed artists",
@@ -3159,7 +3155,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "streamingRemove",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "libraryImport",
             group: "Connected account",
             title: "Take off what I take off there",
@@ -3171,7 +3167,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       : []),
     {
       key: "bringLikeArrivals",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "libraryImport",
       group: "Bringing music over",
       title: "Like songs as they arrive",
@@ -3181,7 +3177,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "bringFillPlaylists",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "libraryImport",
       group: "Bringing music over",
       title: "Add missing songs to playlists as they arrive",
@@ -3191,7 +3187,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "bringGetNew",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "libraryImport",
       group: "Bringing music over",
       title: "Get new albums by themselves",
@@ -3201,7 +3197,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "bringInPerDay",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "libraryImport",
       group: "Bringing music over",
       title: "Albums a day",
@@ -3211,7 +3207,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "lidarrUrl",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "lidarr",
       title: "Lidarr address at home",
       description: "Lidarr's address on your home network, with its port. Empty keeps it off.",
@@ -3220,7 +3216,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "lidarrAwayUrl",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "lidarr",
       title: "Lidarr address away from home",
       description: "Optional. How Lidarr is reached away from home. Use https.",
@@ -3229,7 +3225,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "lidarrKey",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "lidarr",
       title: "Lidarr key",
       description: "From Lidarr's Settings > General. Kept in this computer's keychain, never in settings or logs.",
@@ -3240,7 +3236,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       ? ([
           {
             key: "lidarrStagingFolder",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Lidarr staging folder",
             description: "A Lidarr root folder no Plex library scans, for protected artists.",
@@ -3253,7 +3249,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       ? ([
           {
             key: "lidarrHeaders",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Extra sign-in details for the away address",
             description: "Optional. Headers your proxy needs, sent only to the away address.",
@@ -3266,7 +3262,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Integrations: Lidarr away from home. A line only when it can't be reached.
     {
       key: "lidarrAway",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "lidarr",
       title: "Away from home",
       description: "Lidarr can't be reached away from home right now.",
@@ -3277,7 +3273,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "homeSideLidarr",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "lidarr",
       title: "Let my other devices use Lidarr through this computer",
       description: "Your other devices reach Lidarr through this one while it's open. This device only.",
@@ -3287,7 +3283,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Integrations: Platter Bridge. Each benefit's switch, under the card's More once one is paired.
     {
       key: "bridgeLyrics",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "bridge",
       shown: !!bridge?.bridges.length,
       title: "Lyrics for every song",
@@ -3297,7 +3293,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "bridgeLyricsHours",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "bridge",
       shown: !!bridge?.bridges.length,
       title: "Night hours",
@@ -3307,7 +3303,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "bridgeLidarr",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "bridge",
       shown: !!bridge?.bridges.length,
       title: "Lidarr from anywhere",
@@ -3319,7 +3315,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       ? ([
           {
             key: "lidarrCheck",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             cap: "realFilePaths",
             title: "Check Lidarr's setup",
@@ -3330,7 +3326,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "lidarrWork",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Practice mode and catching up",
             description: "Catches up with what Lidarr did. The first week it only notes what it would do.",
@@ -3340,7 +3336,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "lidarrArtists",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Managed and protected artists",
             description: "Lidarr owns Managed artists' folders; Protected ones stay curated.",
@@ -3350,7 +3346,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "lidarrWaiting",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Waiting for you",
             description: "Protected albums Lidarr brought into the staging folder.",
@@ -3360,7 +3356,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "lidarrScanAfterImport",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Ask Plex to scan after Lidarr imports",
             description: "Asks Plex to scan a Managed album's folder when it doesn't show up.",
@@ -3369,7 +3365,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "lidarrFreeStaging",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Free up staging space after adding",
             description: "Frees a protected album's staging copy once it's in your library.",
@@ -3378,7 +3374,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "lidarrTapToGet",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Tap a song you don't have to get and play it",
             description: "A search result you don't own plays on tap. Lidarr gets just its album.",
@@ -3388,7 +3384,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "lidarrPreferFastest",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Prefer the fastest download",
             description: "For a tap, usenet comes first, then the best seeded torrent, at your quality or better.",
@@ -3398,7 +3394,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "lidarrClearFailed",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Clear downloads that can't be imported",
             description: "Takes them out of Lidarr's queue, blocklists that copy and looks for another.",
@@ -3407,7 +3403,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "lidarrPlayArriving",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             cap: "realFilePaths",
             title: "Play while it's still arriving",
@@ -3418,7 +3414,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "requestsFromOthers",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Let people you share with request music",
             description: "They see Request where you see Get. You say yes or no.",
@@ -3427,7 +3423,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "lidarrChanges",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Changes",
             description: "Everything Platter changed in Lidarr, when and from which device, with Put it back where it can.",
@@ -3436,7 +3432,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "showMissingReleases",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Show missing official releases",
             description: "Artist pages list official albums you don't have, with Request.",
@@ -3445,7 +3441,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "followGet",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "New albums from artists you follow",
             description: "Get them, or just show them on Release radar.",
@@ -3455,7 +3451,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "followGetSingles",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Get singles too",
             description: "Singles from artists you follow are got as well as albums and EPs.",
@@ -3464,7 +3460,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "autoRequestCap",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Most new albums a day",
             description: "Albums past the limit wait for the next day. A notification says what's coming.",
@@ -3475,7 +3471,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             ? ([
                 {
                   key: "betterCopies",
-                  section: "Integrations",
+                  section: "Accounts and services",
                   page: "lidarr",
                   title: "Better copies",
                   description: "Better copies of your released albums come in and swap in. Never anything unreleased.",
@@ -3485,7 +3481,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
                 },
                 {
                   key: "betterCopiesAim",
-                  section: "Integrations",
+                  section: "Accounts and services",
                   page: "lidarr",
                   title: "Aim for",
                   description: "Lossless is CD quality. Hi-res needs a Lidarr profile that stops at FLAC 24bit.",
@@ -3496,7 +3492,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
                 },
                 {
                   key: "upgradesAsk",
-                  section: "Integrations",
+                  section: "Accounts and services",
                   page: "lidarr",
                   title: "Ask before each swap",
                   description: "On shows what would change and waits for you. Off swaps on its own.",
@@ -3505,7 +3501,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
                 },
                 {
                   key: "upgradeOfficialPrefix",
-                  section: "Integrations",
+                  section: "Accounts and services",
                   page: "lidarr",
                   title: "Official source note starts with",
                   description: "A song without an ISRC swaps only when its source note starts with this.",
@@ -3514,7 +3510,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
                 },
                 {
                   key: "musicShare",
-                  section: "Integrations",
+                  section: "Accounts and services",
                   page: "lidarr",
                   cap: "realFilePaths",
                   title: "Where this computer reaches your music",
@@ -3525,7 +3521,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
                 },
                 {
                   key: "lidarrUpgrades",
-                  section: "Integrations",
+                  section: "Accounts and services",
                   page: "lidarr",
                   title: "Upgrades",
                   description: "Better copies asked for from this computer, and the swaps made. Undo is on each album's page.",
@@ -3536,7 +3532,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             : []),
           {
             key: "lidarrRequests",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "lidarr",
             title: "Requests",
             description: "Albums requested from this computer and where each stands in Lidarr.",
@@ -3549,7 +3545,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Integrations: Discord
     {
       key: "discordStatus",
-      section: "Integrations",
+      section: "Accounts and services",
       page: "discord",
       title: "Show what you're playing on Discord",
       description: "Shows the song, artist and cover while music plays. This device only.",
@@ -3562,7 +3558,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       : ([
           {
             key: "discordClearOnPause",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "discord",
             title: "Clear status when paused",
             description: "Pausing removes the status. Off keeps the song on your profile, marked as paused.",
@@ -3588,7 +3584,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "discordFindSong",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "discord",
             title: "Find this song button",
             description: "Adds a button that opens the song's song.link page, for released songs only.",
@@ -3598,7 +3594,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "discordCoverSource",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "discord",
             title: "Cover art source",
             description: "Where the cover on your Discord status comes from.",
@@ -3617,7 +3613,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "discordStatusLine",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "discord",
             title: "Discord status shows",
             description: "What the member list shows after \"Listening to\": Platter, the artist, or the song.",
@@ -3627,7 +3623,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
           },
           {
             key: "discordListenAlong",
-            section: "Integrations",
+            section: "Accounts and services",
             page: "discord",
             title: "Show the Listen along button on Discord",
             description: "Shows a listening session you host and how many are in it.",
@@ -3639,7 +3635,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Lyrics and the full-window view
     {
       key: "lyricsMode",
-      section: "Lyrics",
+      section: "Library and lyrics",
+      group: "Lyrics",
       title: "Show synced lyrics automatically",
       description: "Opens the expanded view on lyrics while now playing is open.",
       more: "Auto-show opens the expanded view on lyrics when a song with synced lyrics starts while now playing is open. Off shows lyrics only from the lyrics button.",
@@ -3647,7 +3644,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "lyricsLrclib",
-      section: "Lyrics",
+      section: "Library and lyrics",
+      group: "Lyrics",
       title: "Lyrics from LRCLIB when your server has none",
       description: "Looks songs up on LRCLIB, a free lyrics library. Kept 30 days.",
       more: "Looks the song up on LRCLIB, a free lyrics library, sending its artist, title, album and length. Songs it doesn't know are searched by artist and title only. Results are kept for 30 days.",
@@ -3655,7 +3653,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "lyricsPreferOwn",
-      section: "Lyrics",
+      section: "Library and lyrics",
+      group: "Lyrics",
       title: "Prefer my own lyrics over your server's",
       description: "Songs you've written lyrics for show yours, even when your server has some.",
       more: "Songs you've written lyrics for in Platter show yours, even when your server has some. Off shows yours only when your server has none, unless you chose otherwise for the song.",
@@ -3663,7 +3662,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "lyricsLiveTiming",
-      section: "Lyrics",
+      section: "Library and lyrics",
+      group: "Lyrics",
       title: "Show borrowed timing on live versions",
       description: "Live versions follow the studio recording's timing anyway.",
       more: "Lyrics found by artist and title are usually timed to the studio recording, so on a live version they show without timing. On keeps that timing and follows along anyway. Lyrics files next to the song and your own lyrics always keep theirs.",
@@ -3671,7 +3671,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "lyricsReleasedForVersions",
-      section: "Lyrics",
+      section: "Library and lyrics",
+      group: "Lyrics",
       title: "Use released lyrics for other versions",
       description: "Other versions show the released version's lyrics without asking.",
       more: "Unreleased songs, alternate versions, live takes and songs with a version tag show lyrics found for the released version without asking. Off asks first with Use anyway, unless the check finds they match the song.",
@@ -3679,7 +3680,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "lyricsChoices",
-      section: "Lyrics",
+      section: "Library and lyrics",
+      group: "Lyrics",
       title: "Lyrics choices and timing",
       description: "Lyrics you picked, turned off or retimed. Reset lets Platter pick again.",
       more: "Lyrics you picked with Wrong lyrics?, songs you turned lyrics off for, and timing you moved. They win over everything automatic and travel in your sync file. Reset lets Platter pick again.",
@@ -3687,7 +3689,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "showPronunciation",
-      section: "Lyrics",
+      section: "Library and lyrics",
+      group: "Lyrics",
       title: "Show pronunciation",
       description: "A romanised line under Japanese, Korean, Chinese, Hindi and Cyrillic lyrics.",
       more: "A romanised line under lyrics in Japanese, Korean, Chinese, Hindi and Cyrillic scripts, also in synced lyrics as they play. Made on this computer; nothing is sent anywhere.",
@@ -3695,7 +3698,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "translationService",
-      section: "Lyrics",
+      section: "Library and lyrics",
+      group: "Lyrics",
       title: "Translation service address",
       description: "A LibreTranslate-compatible service. Not set: lyrics are never sent.",
       more: "The address of a LibreTranslate-compatible service, like one you run yourself. With one set, lyrics have a Translate button that sends their lines there. Not set: lyrics are never sent for translation.",
@@ -3703,14 +3707,16 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "translateTo",
-      section: "Lyrics",
+      section: "Library and lyrics",
+      group: "Lyrics",
       title: "Translate lyrics into",
       description: "The language the Translate button asks for.",
       control: (ids) => select(s, (x) => x.translateTo, TRANSLATE_TO, ids, (v) => updateSettings({ translateTo: v })),
     },
     {
       key: "nowPlayingLyricsCard",
-      section: "Lyrics",
+      section: "Library and lyrics",
+      group: "Lyrics",
       title: "Lyrics card in now playing",
       description: `Shows a song's first lines in the now playing view when ${serverName ?? "your server"} has lyrics.`,
       control: (ids) => (
@@ -3780,7 +3786,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: the tag editor (the only part that writes to files)
     {
       key: "musicFolder",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Tag editor",
       title: "Music folder",
@@ -3792,7 +3798,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "rescanAfterTagEdit",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Tag editor",
       title: "Rescan in Plex after saving",
@@ -3801,7 +3807,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "askBeforeManyFiles",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Tag editor",
       title: "Ask before saving more than 50 files",
@@ -3810,7 +3816,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "checkTags",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Tag editor",
       title: "Check tags",
@@ -3822,7 +3828,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       ? [
           {
             key: "recentTagEdits",
-            section: "Library" as const,
+            section: "Library and lyrics" as const,
             page: "tags" as const,
             group: "Tag editor",
             title: "Recent tag edits",
@@ -3835,7 +3841,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       : []),
     {
       key: "plexLibrarySettings",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Tag editor",
       title: "Plex library settings",
@@ -3847,7 +3853,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: tags read from the files
     {
       key: "readFileTags",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "File tags",
       title: "Read extra tags from files",
@@ -3858,7 +3864,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "explicitContent",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Explicit content",
       description: "Filtered leaves out songs tagged explicit and says how many were skipped.",
       more: "Filtered leaves songs tagged explicit out of albums, playlists and anything else you play, and says how many were skipped. Applies the next time something starts.",
@@ -3866,7 +3872,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "explicitLookup",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Find explicit songs online",
       description: "Asks Deezer which songs are explicit when the files don't say. Files never change.",
       more: "When a song's file doesn't say whether it's explicit, Platter looks its album up on Deezer by artist and album name, in the background, and shows an E on the explicit songs. A file's own tag always wins. Unreleased music is never looked up, and your files are never changed. Off stops new lookups; marks already found stay.",
@@ -3874,7 +3880,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "showFanEdits",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show fan and AI edits",
       description: "Songs tagged as fan or AI edits show in albums and play.",
       more: "Songs tagged as fan edits or AI edits show in albums and play. Off hides them, and albums made only of them.",
@@ -3882,7 +3888,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "groupEditions",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Group album editions",
       description: "Editions that share a group tag show as one card with an edition picker.",
       more: "Albums that share a group tag, like a deluxe edition or builds of an unreleased album, show as one card. The album page gets an edition picker.",
@@ -3890,7 +3896,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "countUnmatchedUnreleased",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "File tags",
       title: "Count albums Plex couldn't match as unreleased",
@@ -3900,7 +3906,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "checkUnmatchedMusicbrainz",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "File tags",
       title: "Check MusicBrainz for albums Plex couldn't match",
@@ -3923,7 +3929,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: the archive (unreleased music, versions and eras)
     {
       key: "archiveFolderKeywords",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Archive",
       title: "Folder names that hint at unreleased music",
@@ -3933,7 +3939,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "releaseStatusTag",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Archive",
       title: "Release status tag",
@@ -3943,7 +3949,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "releaseStatusValues",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Archive",
       title: "Release status values",
@@ -3953,7 +3959,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "showVersionCounts",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Archive",
       title: "Show other versions on songs",
@@ -3963,7 +3969,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "showEraCards",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Archive",
       title: "Show era cards on artist pages",
@@ -3973,7 +3979,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "showLineage",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Archive",
       title: "Show lineage",
@@ -3983,7 +3989,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "compareLevelMatch",
-      section: "Library",
+      section: "Library and lyrics",
       page: "tags",
       group: "Archive",
       title: "Compare versions at the same loudness",
@@ -3994,7 +4000,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: smart playlists
     {
       key: "showDescribePlaylist",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show \"Describe a playlist\"",
       description: "Type what you want and it becomes smart playlist rules. Nothing is sent.",
       more: "Type what you want, like \"chill late-night stuff from 2016 I haven't played lately\", and it becomes smart playlist rules you can change before saving. It's read on this computer from your library's own names; nothing is sent anywhere.",
@@ -4003,7 +4009,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: the sound map
     {
       key: "showSoundMap",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Show the sound map",
       description: "A map of your library where songs that sound alike sit together.",
       more: "A map of your library where songs that sound alike sit together, in Explore on Home once songs are analysed. It fills in as Automix analyses songs on this computer and works offline.",
@@ -4013,7 +4019,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: the library doctor
     {
       key: "libraryDoctor",
-      section: "Library",
+      section: "Library and lyrics",
       page: "doctor",
       title: "Check the library in the background",
       description: "Lists what's worth fixing, with a fix for each. Nothing changes until you confirm.",
@@ -4023,7 +4029,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "doctorChecks",
-      section: "Library",
+      section: "Library and lyrics",
       page: "doctor",
       title: "What to check",
       description: "Turning one off takes its findings out of the list and the count.",
@@ -4033,7 +4039,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "doctorCoverPx",
-      section: "Library",
+      section: "Library and lyrics",
       page: "doctor",
       title: "Small cover size",
       description: "Covers smaller than this on their longest side count as small.",
@@ -4043,7 +4049,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: identify by sound
     {
       key: "identifyBySound",
-      section: "Library",
+      section: "Library and lyrics",
       page: "soundId",
       title: "Identify songs by sound",
       description: "Names songs by their sound, with AcoustID, when their tags don't. This device only.",
@@ -4053,7 +4059,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "acoustidKey",
-      section: "Library",
+      section: "Library and lyrics",
       page: "soundId",
       title: "Your own AcoustID key",
       description: "Optional. Your own free AcoustID key, kept in this computer's keychain.",
@@ -4062,7 +4068,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "soundIdScope",
-      section: "Library",
+      section: "Library and lyrics",
       page: "soundId",
       title: "Which songs",
       description: "Untagged songs only, or every song.",
@@ -4073,7 +4079,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Library: drag and drop
     {
       key: "dragAndDrop",
-      section: "Library",
+      section: "Library and lyrics",
       title: "Drag and drop to add to playlists and the queue",
       description: "Drag songs, albums and playlists onto a playlist or into the queue.",
       more: "Drag songs, albums and playlists onto a playlist or Liked Songs in Your Library, or into the queue. Reordering a playlist or the queue by dragging works either way.",
@@ -4082,7 +4088,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     // Lyrics transcribed on this computer
     {
       key: "transcribeLyrics",
-      section: "Lyrics",
+      section: "Library and lyrics",
+      group: "Lyrics",
       title: "Write down lyrics for songs without them",
       description: "Done on this computer as songs play; the audio never leaves it. This device only.",
       more: "When a song has no lyrics anywhere, Platter writes them down as it plays, and does the next songs in the queue ahead of time. A speech model downloads once, the first time it's needed. Results can have mistakes and can be fixed with Edit lyrics. This device only.",
@@ -4091,7 +4098,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "transcribePauseBusy",
-      section: "Lyrics",
+      section: "Library and lyrics",
       page: "transcription",
       title: "Pause while the computer is busy",
       description: "Background work waits while other programs are busy. This device only.",
@@ -4100,7 +4107,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "transcribeFasterAway",
-      section: "Lyrics",
+      section: "Library and lyrics",
       page: "transcription",
       title: "Work faster while I'm away",
       description: "Uses a little more of the processor while you're away. This device only.",
@@ -4109,7 +4116,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "transcribeUnreleased",
-      section: "Lyrics",
+      section: "Library and lyrics",
       page: "transcription",
       title: "Transcribe all unreleased music without lyrics",
       description: "Works through them in the background, resting between songs.",
@@ -4119,7 +4126,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "showAutoLyrics",
-      section: "Lyrics",
+      section: "Library and lyrics",
       page: "transcription",
       title: "Show auto-transcribed lyrics",
       description: "Off hides transcribed lyrics you haven't edited. They stay saved.",
@@ -4127,7 +4134,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "syncTranscriptions",
-      section: "Lyrics",
+      section: "Library and lyrics",
       page: "transcription",
       title: "Sync transcriptions to my devices",
       description: "Each song is transcribed once across your computers.",
@@ -4136,7 +4143,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "shareTranscriptions",
-      section: "Lyrics",
+      section: "Library and lyrics",
       page: "transcription",
       title: "Offer to share transcriptions publicly",
       description: "After you check one, offers to share it to LRCLIB. Asks every time.",
@@ -4457,10 +4464,10 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             )}
             {noneSetUp && (
               <div className="settings__add">
-                <p className="setting-row__desc">Nothing is set up here yet.</p>
+                <p className="setting-row__desc">Last.fm, Discord, Lidarr and others connect here.</p>
                 {!moreOpen(g) && (
                   <Button size="sm" onClick={() => toggleAdvanced(g)}>
-                    Add an integration
+                    Connect a service
                   </Button>
                 )}
               </div>
@@ -4560,7 +4567,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
         </p>
         {!pageOn(p.id) ? (
           <p className="setting-row__desc" role="note">
-            Turn on Transcribe songs without lyrics on this computer, under Lyrics, to use these.
+            Turn on Transcribe songs without lyrics on this computer, under Library and lyrics, to use these.
           </p>
         ) : (
           <>

@@ -460,7 +460,7 @@ async fn tautulli_and_lastfm_failures_are_shown_plainly_and_tried_again_later() 
     let ran = ph.run_due(false, false).await;
     assert_eq!(ran, vec![(ImportSource::Tautulli, Outcome::Failed), (ImportSource::Lastfm, Outcome::Failed)]);
     let st = ph.status().await.unwrap();
-    assert_eq!(st.sources[0].error.as_deref(), Some("Tautulli didn't accept the API key. Check it in Settings > Integrations."));
+    assert_eq!(st.sources[0].error.as_deref(), Some("Tautulli didn't accept the API key. Check it in Settings > Accounts and services."));
     assert_eq!(st.sources[1].error.as_deref(), Some("Couldn't reach Last.fm. Platter will try again later."));
 
     // Not tried again straight away, even after a sync...

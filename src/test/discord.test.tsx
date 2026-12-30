@@ -60,7 +60,7 @@ describe("Discord notes", () => {
 describe("Discord settings", () => {
   it("has its rows on the Discord page with the defaults; unreleased choices sit under Sharing and friends", async () => {
     render(<SettingsPage />);
-    const group = await screen.findByRole("region", { name: "Integrations" });
+    const group = await screen.findByRole("region", { name: "Accounts and services" });
     expect(within(group).getAllByRole("heading", { level: 3, name: "Discord" })[0]).toBeInTheDocument();
     expect(within(group).getByRole("switch", { name: "Show what you're playing on Discord" })).toBeChecked();
     expect(within(group).getByRole("switch", { name: "Clear status when paused" })).toBeChecked();
@@ -161,7 +161,7 @@ describe("Discord app states", () => {
   it("Discord not running: the status row says so and updates when Discord opens", async () => {
     mock.discord.setConnected(false);
     render(<SettingsPage />);
-    expect(await within(await screen.findByRole("region", { name: "Integrations" })).findByText(/Discord isn't open/)).toBeInTheDocument();
+    expect(await within(await screen.findByRole("region", { name: "Accounts and services" })).findByText(/Discord isn't open/)).toBeInTheDocument();
     await act(async () => mock.discord.setConnected(true));
     expect(screen.queryByText(/Discord isn't open/)).toBeNull();
   });

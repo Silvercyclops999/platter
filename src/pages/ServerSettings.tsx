@@ -5,11 +5,13 @@ import { Dialog } from "../components/Dialog";
 import { Skeleton } from "../components/Skeleton";
 import { Switch } from "../components/Switch";
 import { backend } from "../lib/backend";
-import type { AppError, SavedServer, ServerLibrary, ServerState, SubsonicCheck } from "../lib/types";
+import type { AppError, SavedServer, ServerLibrary, ServerState, SourceServer, SubsonicCheck } from "../lib/types";
 import { useApp } from "../stores/app";
+import { useSettings } from "../stores/settings";
 import { useToasts } from "../stores/toasts";
 import { useUi } from "../stores/ui";
 import { AddServerFlow, type AddressKind, CANT_TELL, InsecureConsent, SameServerConsent, isDowngrade } from "./AddServer";
+import { SourceItem, SourceLibs, SourcesError, type Sources, serverLine as sourceLine, useLibrarySources } from "./LibrarySourceSettings";
 import "./add-server.css";
 import "./library-sources.css";
 
@@ -280,11 +282,19 @@ function EditAddress({ server, onDone, onCancel }: { server: SavedServer; onDone
 
 function ServerRow({
   s,
+  only,
+  source,
+  toggleLibrary,
   onSignInAgain,
   onEditAddress,
   onRemove,
 }: {
   s: SavedServer;
+  /** The one server there is: nothing to be primary over. */
+  only: boolean;
+  /** What the Plex account says about it: how it's reached and its libraries. */
+  source?: SourceServer;
+  toggleLibrary: Sources["toggle"];
   onSignInAgain: () => void;
   onEditAddress: () => void;
   onRemove: () => void;
@@ -295,17 +305,19 @@ function ServerRow({
       <div className="library-source__head">
         <Server size={20} aria-hidden="true" />
         <span className="library-source__name truncate">{s.name}</span>
-        {s.primary && <span className="library-source__badge">Primary</span>}
+        {s.primary && !only && <span className="library-source__badge">Primary</span>}
+        {source && <span className={`library-source__state ${source.online ? "is-online" : ""}`}>{sourceLine(source)}</span>}
         {s.state && (
           <span className={`library-source__state server-row__state ${s.state === "online" ? "is-online" : ""} ${s.state === "signInAgain" ? "is-warning" : ""}`}>
             {STATE[s.state]}
           </span>
         )}
       </div>
-      <p className="server-row__note">{serverLine(s)}</p>
+      {!source && <p className="server-row__note">{serverLine(s)}</p>}
       {byAddress && !s.canTranscode && <p className="server-row__note">This account can't have songs converted, so they always play as they are.</p>}
       {byAddress && !s.canDownload && <p className="server-row__note">This account can't download songs. The server's owner can allow it.</p>}
       {byAddress && <Libraries server={s} />}
+      {source && <SourceLibs server={source} toggle={toggleLibrary} />}
       <div className="server-row__actions">
         {!s.primary && (
           <Button size="sm" onClick={() => backend.serverSetPrimary(s.tag).catch((e) => toastError(e, "Couldn't change the primary server."))}>
@@ -333,13 +345,20 @@ function ServerRow({
 }
 
 /**
- * Settings, Library: the music servers. Add one (Plex, Jellyfin or Subsonic), choose
- * the primary server, include each server's music libraries, sign in again
- * or remove one.
+ * Settings: every music server in one list, each with its libraries: the
+ * ones Platter is signed in to, then the Plex account's others (owned and
+ * shared). Add one (Plex, Jellyfin or Subsonic), choose the primary server,
+ * pick libraries, sign in again or remove one.
  */
 export function ServerList() {
   const servers = useApp((s) => s.servers);
   const plexSignedIn = useApp((s) => s.auth?.state === "signedIn");
+  const settings = useSettings((x) => x.settings);
+  const { sources, error, load, toggle } = useLibrarySources(settings, !!servers?.some((s) => s.kind === "plex"));
+  /** The account's entry for a saved Plex server. */
+  const sourceOf = (s: SavedServer) => (s.kind === "plex" ? (sources?.servers.find((x) => x.tag === s.tag) ?? sources?.servers.find((x) => x.current)) : undefined);
+  const mine = new Set(servers?.map((s) => sourceOf(s)?.machineId));
+  const others = sources?.servers.filter((x) => !mine.has(x.machineId)) ?? [];
   const [adding, setAdding] = useState<{ url?: string; kind?: AddressKind; tag?: string } | null>(null);
   const [editing, setEditing] = useState<SavedServer | null>(null);
   const [removing, setRemoving] = useState<SavedServer | null>(null);
@@ -365,13 +384,20 @@ export function ServerList() {
             <ServerRow
               key={s.tag}
               s={s}
+              only={servers.length === 1 && others.length === 0}
+              source={sourceOf(s)}
+              toggleLibrary={toggle}
               onSignInAgain={() => setAdding({ url: s.url ?? undefined, kind: s.kind === "subsonic" ? "subsonic" : "jellyfin", tag: s.tag })}
               onEditAddress={() => setEditing(s)}
               onRemove={() => setRemoving(s)}
             />
           ))}
+          {others.map((x) => (
+            <SourceItem key={x.machineId} server={x} toggle={toggle} />
+          ))}
         </ul>
       )}
+      {error && <SourcesError error={error} load={load} />}
       <div className="server-row__actions" style={{ paddingLeft: 0, marginTop: "var(--space-2)" }}>
         <Button size="sm" onClick={() => setAdding({})}>
           Add a server

@@ -208,7 +208,7 @@ export interface ServerInfo {
   connection?: ConnectionKind | null;
 }
 
-/** A music library on one of the account's servers (Settings, Library). */
+/** A music library on one of the account's servers (Settings, Library and lyrics). */
 export interface SourceLibrary {
   id: string;
   title: string;

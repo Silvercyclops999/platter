@@ -30,7 +30,7 @@ import type {
 import type { Fixtures } from "./fixtures";
 
 const SERVER_ROOT = "/data/music";
-export const NEEDS_FOLDER = "Set up the music folder in Settings, Library to edit tags.";
+export const NEEDS_FOLDER = "Set up the music folder in Settings, Library and lyrics to edit tags.";
 export const LOOKUP_DOWN = "MusicBrainz and Deezer couldn't be reached. Nothing was changed; try again later.";
 
 interface MockFile {
