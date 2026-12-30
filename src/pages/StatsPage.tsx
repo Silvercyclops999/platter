@@ -20,7 +20,7 @@ import { monthName, rangeLabel, toRange, type RangeChoice } from "../lib/stats";
 import type { StatsMoments, StatsOverview, StatsSpan } from "../lib/statsTypes";
 import { useLoad } from "../lib/useLoad";
 import { nav, useRouter, type StatsTab } from "../stores/router";
-import { useSettings } from "../stores/settings";
+import { updateSettings, useSettings } from "../stores/settings";
 import { CompareSection } from "./StatsCompare";
 import { WrappedSection } from "./StatsWrapped";
 import { DiaryPage } from "./DiaryPage";
@@ -203,7 +203,7 @@ export function StatsPage({ tab: openTab, month, friend }: { tab?: StatsTab; mon
     return (
       <div className="page-pad stats" data-testid="stats">
         <h1 className="stats__title">Stats</h1>
-        <StatsState title="Stats are off" text="Turn on the Stats page in Settings to see your listening here." action={<Button onClick={() => nav.go({ name: "settings" })}>Open Settings</Button>} />
+        <StatsState title="Stats are off" text="Turn them on to see your listening here. They're counted on this computer." action={<Button variant="primary" onClick={() => void updateSettings({ statsPage: true })}>Turn on</Button>} />
       </div>
     );
 
@@ -215,13 +215,13 @@ export function StatsPage({ tab: openTab, month, friend }: { tab?: StatsTab; mon
       ) : (
         <StatsState
           title="Compare is off"
-          text="Turn on Compare stats with friends in Settings to see your taste overlap with a friend who shares theirs. Only a summary is shared, never your history."
-          action={<Button onClick={() => nav.go({ name: "settings" })}>Open Settings</Button>}
+          text="Turn it on to see your taste overlap with a friend who shares theirs. Only a summary is shared, never your history."
+          action={<Button variant="primary" onClick={() => void updateSettings({ statsCompare: true })}>Turn on</Button>}
         />
       );
     if (tab === "recaps") {
       if (!monthly)
-        return <StatsState title="Recaps are off" text="Turn on monthly recaps in Settings to see them here." action={<Button onClick={() => nav.go({ name: "settings" })}>Open Settings</Button>} />;
+        return <StatsState title="Recaps are off" text="Turn them on to see each month in a few lines." action={<Button variant="primary" onClick={() => void updateSettings({ monthlyStats: true })}>Turn on</Button>} />;
       return span ? <MonthlySection months={monthsIn(span, range)} /> : <LoadingBody />;
     }
     if (tab === "wrapped") return <WrappedSection current={Number((span?.today ?? new Date().toISOString()).slice(0, 4))} />;

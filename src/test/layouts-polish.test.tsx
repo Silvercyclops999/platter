@@ -319,9 +319,10 @@ describe("Radio and mixes", () => {
   it("says what to do when mixes are off", async () => {
     await settings({ homeMixes: false });
     render(<MixesPage />);
-    expect(screen.getByText("Turn on mixes in Settings and they show here.")).toBeInTheDocument();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Open Settings" }));
-    expect(useRouter.getState().entries[useRouter.getState().index].route).toEqual({ name: "settings", row: "homeMixes" });
+    expect(screen.getByText("Turn them on and they're made here from what you play.")).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Turn on" }));
+    await waitFor(() => expect(useSettings.getState().settings?.homeMixes).toBe(true));
+    expect(await screen.findByRole("list", { name: "Made for you" })).toBeInTheDocument();
   });
 });
 
