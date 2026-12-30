@@ -1,0 +1,41 @@
+# The Apple TV app. Make the Xcode project with `xcodegen` in this folder
+# (it isn't checked in). Builds for the simulator need no signing.
+name: PlatterTV
+options:
+  bundleIdPrefix: com.silvercyclops999
+  deploymentTarget:
+    tvOS: "17.0"
+  createIntermediateGroups: true
+packages:
+  PlatterKit:
+    path: ../PlatterKit
+settings:
+  base:
+    MARKETING_VERSION: "0.2.46"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+targets:
+  PlatterTV:
+    type: application
+    platform: tvOS
+    sources:
+      - path: Sources
+      - path: Resources
+    dependencies:
+      - package: PlatterKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.silvercyclops999.platter
+        PRODUCT_NAME: Platter
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "3"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_PREVIEWS: NO
+schemes:
+  PlatterTV:
+    build:
+      targets:
+        PlatterTV: all
+    run:
+      config: Debug
