@@ -1194,7 +1194,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     },
     {
       key: "easeOnWeakSignal",
-      section: "Sound",
+      section: "Playback and sound",
       title: "Lower quality on a weak signal",
       description: "When songs keep stopping to load away from home, the next ones stream smaller for 10 minutes.",
       more: "When songs keep stopping to load away from home, the next ones stream at 128 kbps for 10 minutes so the music keeps going. At home nothing changes.",
