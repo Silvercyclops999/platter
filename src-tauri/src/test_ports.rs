@@ -1,52 +1,58 @@
-//! Addresses on this machine that refuse every connection, for tests.
+//! Loopback ports for tests that no other test can be handed.
 //!
-//! Binding port 0 and then dropping the listener frees the port, and the
+//! Binding port 0 and then letting the listener go frees the port, and the
 //! next test to bind port 0 can be handed the same one and start answering
-//! there. A port held here stays bound with nothing listening, so connects
-//! are refused and no other test can take it.
+//! there. The ports here come from below the range the system hands out
+//! for port 0 (on Linux, macOS and Windows), and each call gets a different
+//! one, so nothing else in the test run ends up on them.
 
-use std::net::SocketAddr;
-use std::sync::Mutex;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicU16, Ordering};
-use tokio::net::TcpSocket;
 
-/// A local port that is bound but not listening. It refuses connections
-/// for as long as this value lives, and `listen` starts answering on it.
-pub struct DeadPort {
-    socket: TcpSocket,
-    addr: SocketAddr,
+static NEXT_SPARE: AtomicU16 = AtomicU16::new(23_000);
+
+/// A free loopback port. Nothing listens on it until the test binds it.
+pub fn spare_port() -> u16 {
+    loop {
+        let port = NEXT_SPARE.fetch_add(1, Ordering::Relaxed);
+        assert!(port < 32_000, "ran out of spare ports");
+        if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            return port;
+        }
+    }
 }
+
+/// A listener on a spare port, for a server a test may stop and expect to
+/// stay silent afterwards.
+pub fn spare_listener() -> TcpListener {
+    loop {
+        if let Ok(l) = TcpListener::bind((Ipv4Addr::LOCALHOST, spare_port())) {
+            return l;
+        }
+    }
+}
+
+/// An address where nothing answers, until `listen` starts answering on it.
+pub struct DeadPort(SocketAddr);
 
 impl DeadPort {
     pub fn new() -> Self {
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = socket.local_addr().unwrap();
-        DeadPort { socket, addr }
-    }
-
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
+        DeadPort(dead_addr())
     }
 
     pub fn uri(&self) -> String {
-        format!("http://{}", self.addr)
+        format!("http://{}", self.0)
     }
 
     /// Start answering on the same port.
-    pub fn listen(self) -> std::net::TcpListener {
-        self.socket.listen(1024).unwrap().into_std().unwrap()
+    pub fn listen(self) -> TcpListener {
+        TcpListener::bind(self.0).unwrap()
     }
 }
 
-static HELD: Mutex<Vec<TcpSocket>> = Mutex::new(Vec::new());
-
-/// A refusing address that stays that way until the test run ends.
+/// An address that refuses every connection.
 pub fn dead_addr() -> SocketAddr {
-    let p = DeadPort::new();
-    let addr = p.addr;
-    HELD.lock().unwrap().push(p.socket);
-    addr
+    SocketAddr::from((Ipv4Addr::LOCALHOST, spare_port()))
 }
 
 /// `dead_addr` as an http URL.
@@ -54,42 +60,30 @@ pub fn dead_uri() -> String {
     format!("http://{}", dead_addr())
 }
 
-/// Ports below the range the system hands out for port 0, on Linux, macOS
-/// and Windows, so a test binding port 0 never lands on one of these.
-static NEXT_SPARE: AtomicU16 = AtomicU16::new(23_000);
-
-/// A free loopback port for code under test to bind itself. Each call gets
-/// a different one, so no two tests share it.
-pub fn spare_port() -> u16 {
-    loop {
-        let port = NEXT_SPARE.fetch_add(1, Ordering::Relaxed);
-        assert!(port < 32_000, "ran out of spare ports");
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_held_port_refuses_and_then_answers() {
+    async fn a_dead_port_refuses_and_then_answers() {
         let p = DeadPort::new();
-        let addr = p.addr();
+        let addr = p.0;
         assert!(tokio::net::TcpStream::connect(addr).await.is_err(), "nothing listens");
-        let l = tokio::net::TcpListener::from_std(p.listen()).unwrap();
+        let l = tokio::net::TcpListener::from_std({
+            let l = p.listen();
+            l.set_nonblocking(true).unwrap();
+            l
+        })
+        .unwrap();
         let (c, a) = tokio::join!(tokio::net::TcpStream::connect(addr), l.accept());
         assert!(c.is_ok() && a.is_ok(), "answers once listening");
-        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        assert_ne!(other.local_addr().unwrap(), dead_addr());
     }
 
     #[test]
-    fn spare_ports_are_never_handed_out_twice() {
-        let (a, b) = (spare_port(), spare_port());
+    fn spare_ports_are_below_the_ones_port_zero_hands_out_and_never_repeat() {
+        let any = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (a, b) = (spare_port(), spare_listener().local_addr().unwrap().port());
         assert_ne!(a, b);
-        assert!(std::net::TcpListener::bind(("127.0.0.1", a)).is_ok());
+        assert!(a < any && b < any, "{a} {b} {any}");
     }
 }
