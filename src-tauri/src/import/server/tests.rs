@@ -854,6 +854,34 @@ async fn nothing_goes_to_the_server_before_the_user_brings_it_over() {
 }
 
 #[tokio::test]
+async fn signing_in_brings_the_music_over_with_nothing_else_to_press() {
+    // Without a server that can, from here.
+    let h = home().await;
+    let d = h.device(false);
+    d.signs_in("one", START);
+    d.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
+    let first = d.at.signed_in().await.unwrap();
+    assert_eq!(first, Some(true));
+    d.at.read_here(true).await;
+    assert_eq!((h.plex.liked().len(), h.plex.lists.lock().len()), (1, 1));
+    // A like taken off in Platter stays off after signing in again.
+    h.plex.liked.lock().clear();
+    assert_eq!(d.at.signed_in().await.unwrap(), Some(false));
+    d.at.read_here(false).await;
+    d.bring.pass().await;
+    assert!(h.plex.liked().is_empty());
+
+    // With one, from there.
+    let h = home().await;
+    let d = h.device(true);
+    d.signs_in("one", START);
+    d.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
+    assert_eq!(d.at.signed_in().await.unwrap(), None);
+    h.round().await;
+    assert_eq!((h.plex.liked().len(), h.plex.lists.lock().len()), (1, 1));
+}
+
+#[tokio::test]
 async fn what_a_data_download_sent_isnt_sent_again() {
     let h = home().await;
     let d = h.device(true);

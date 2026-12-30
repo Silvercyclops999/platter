@@ -4949,7 +4949,11 @@ export class MockBackend implements Backend {
     return this.delay(() => null)
       .then(() => going)
       .then((st) => {
-        if (st.state === "connected") void this.account.read().then((r) => this.accountChanged(r));
+        if (st.state === "connected")
+          void this.account.read().then((r) => {
+            if (r.state === "connected" && !this.bring.has("streaming-account")) this.bring.adopt("streaming-account", this.bringReady());
+            this.accountChanged(r);
+          });
         return this.accountChanged(clone(st));
       });
   }

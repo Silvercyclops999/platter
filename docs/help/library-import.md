@@ -34,14 +34,17 @@ Plays from a private session and podcasts are left out. Only the song, when it p
 
 The second service in the list reads your music straight from your account, so you don't wait for an email. It brings in your liked songs, saved albums, followed artists, the playlists you made and the ones you collaborate on, with each song's ISRC, which makes matching exact. Your listening history and playlists other people made can't come this way; the download above has them.
 
-It needs a free developer app of your own. Its owner needs a paid account.
+The service asks everyone to make a free developer app of their own for this, and only lets paid accounts do it. You do it once, in about two minutes.
 
-1. On the service's developer site, open the Dashboard and create an app. Tick Web API.
-2. In the app's settings, add the redirect URI Platter shows (`http://127.0.0.1:8000/callback`). Copy it exactly.
-3. Under User Management, add the account you sign in with.
-4. Copy the app's Client ID into Platter and choose **Save**, then **Connect your account**. The sign-in opens in your browser.
+1. Open **Bring in music from another app** in the + menu of Your Library, pick the first service and choose **Connect**. The page for making the app opens in your browser. The same button is in Settings, under the service.
+2. Fill in the name, the description and the redirect URI. Platter shows each one with a **Copy** button, in the order the page asks. Leave the website empty, tick Web API and the terms, and save.
+3. Copy the Client ID the page shows you and paste it into Platter. The whole address of the app's page works too.
 
-Platter asks only to read, never to change anything. The Client ID and the sign-in are kept in this computer's keychain, so each computer is set up on its own, and **Sign out** removes the sign-in. With **Keep in step** on, Platter looks for changes every hour while it runs. Reading again updates what it finds and never removes a playlist you imported.
+The sign-in opens by itself. Once you've said yes there, your likes, playlists, saved albums and followed artists come over with nothing else to press. If the sign-in page says the client is invalid, you pasted the Client secret: remove it and paste the Client ID.
+
+If the card says your account can't use the app, open the app on the developer page and add yourself under User Management.
+
+Platter asks only to read, never to change anything. The Client ID and the sign-in are kept in this device's keychain, and **Sign out** removes the sign-in. With **Keep in step** on, Platter looks for changes every hour while it runs. Reading again updates what it finds and never removes a playlist you imported.
 
 If you run [Platter Bridge](https://github.com/Silvercyclops999/platter/blob/main/docs/BRIDGE.md) on your server, it takes this over by itself. Connect your account on any one device, and the server looks for changes every hour with every computer off. All your devices show the same page, and the sign-in is kept on the server instead of the computer. The Bridge has to be signed in to Plex as you. If your server is off for more than a day the card says so.
 

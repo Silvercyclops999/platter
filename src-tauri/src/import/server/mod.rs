@@ -270,7 +270,7 @@ pub fn kept(c: &Connection) -> AppResult<Option<Kept>> {
     }
     let mut out = Kept { follows: kv_json(c, super::account::follows::KNOWN_KEY)?, got_all: super::bring::gets_new(c, SOURCE)?, ..Default::default() };
     // Also while a handover is under way, when it doesn't count here.
-    out.brought = c.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [SOURCE], |r| r.get(0))?;
+    out.brought = super::bring::is_brought(c, SOURCE)?;
     // The account's own first ("pl:streaming-account:" sorts before
     // "pl:streaming:"), then the download's it doesn't have.
     let mut st = c.prepare("SELECT target, name, playlist_id, gone FROM import_bring_lists ORDER BY target")?;

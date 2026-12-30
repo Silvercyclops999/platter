@@ -519,17 +519,49 @@ impl AtServer {
     }
 
     /// Signs in here; a Bridge that can take it over gets it at once, else
-    /// this device reads the account.
+    /// this device reads the account. Its likes and playlists come over by
+    /// themselves either way.
     pub async fn sign_in(&self) -> AppResult<Value> {
         let st = self.0.d.account.sign_in().await;
         if st.state != State::Connected {
             return Ok(serde_json::to_value(st).unwrap_or(Value::Null));
         }
-        if !self.hand_over().await.unwrap_or(false) {
-            let a = self.0.d.account.clone();
-            tokio::spawn(async move { a.read().await });
+        let me = self.clone();
+        if let Some(first) = self.signed_in().await? {
+            tokio::spawn(async move { me.read_here(first).await });
         }
         Ok(self.account_now())
+    }
+
+    /// Just signed in. Some when this device has to read the account: whether
+    /// that's the first time its music comes over.
+    pub(super) async fn signed_in(&self) -> AppResult<Option<bool>> {
+        let now = self.now();
+        let first = self
+            .0
+            .d
+            .db
+            .write_async(move |c| {
+                let first = !crate::import::bring::is_brought(c, super::SOURCE)?;
+                if first {
+                    crate::import::bring::mark_brought(c, super::SOURCE, now)?;
+                }
+                Ok(first)
+            })
+            .await?;
+        Ok((!self.hand_over().await.unwrap_or(false)).then_some(first))
+    }
+
+    pub(super) async fn read_here(&self, first: bool) {
+        let d = &self.0.d;
+        let st = d.account.read().await;
+        // Not read this time: the next look that works sends it.
+        if first && st.state == State::Connected && st.last_read.is_some() && !self.away() {
+            if let Err(e) = d.bring.adopt(super::SOURCE).await {
+                tracing::info!("bring over: {}", e.message());
+            }
+            self.emit();
+        }
     }
 
     pub async fn read(&self) -> AppResult<Value> {

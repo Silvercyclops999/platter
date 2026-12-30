@@ -558,6 +558,7 @@ fn forgetting_a_source_removes_its_rows_and_plays() {
 #[test]
 fn only_store_search_links_open() {
     assert!(store::link_allowed("https://bandcamp.com/search?q=a"));
+    assert!(super::bring::REQUEST_PAGES.iter().all(|p| store::link_allowed(p)));
     assert!(!store::link_allowed("http://bandcamp.com/search?q=a"));
     assert!(!store::link_allowed("https://bandcamp.com.evil.example/"));
     assert!(!store::link_allowed("https://example.com/"));

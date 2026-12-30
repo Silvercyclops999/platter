@@ -48,8 +48,9 @@ use crate::identity::fold::{fold_album, fold_artist};
 use crate::lidarr::waves::QueuedGet;
 
 /// Where step 1 says to request a file: a streaming service's privacy page
-/// (account data) and Google Takeout. The page opens these and no others.
-pub const REQUEST_PAGES: [&str; 2] = ["https://www.spotify.com/account/privacy/", "https://takeout.google.com/"];
+/// (account data) and Google Takeout, and where the user makes the developer
+/// app that connects an account. The page opens these and no others.
+pub const REQUEST_PAGES: [&str; 3] = ["https://www.spotify.com/account/privacy/", "https://takeout.google.com/", "https://developer.spotify.com/dashboard/create"];
 
 /// What the page says for an album nothing could be found for.
 pub const NOT_FOUND: &str = "Lidarr couldn't find it";
@@ -131,6 +132,11 @@ pub fn mark_brought(c: &Connection, source: &str, now_ms: i64) -> AppResult<()> 
         params![source, now_ms],
     )?;
     hand_over(c, DOWNLOAD, ACCOUNT)
+}
+
+/// Whether the user brought a source over, also while the server keeps it.
+pub fn is_brought(c: &Connection, source: &str) -> AppResult<bool> {
+    Ok(c.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [source], |r| r.get(0))?)
 }
 
 /// A service's data download, and the same service through a connected account.

@@ -3107,7 +3107,7 @@ The `streaming-account` import source reads the user's playlists, liked songs, s
 | Command | Args | Returns |
 | --- | --- | --- |
 | `streaming_account_status` | – | `AccountStatus` |
-| `streaming_account_sign_in` | – | `AccountStatus` once the browser answers (5 minutes at most); a good sign-in starts a read in the background |
+| `streaming_account_sign_in` | – | `AccountStatus` once the browser answers (5 minutes at most); a good sign-in starts a read in the background, and the first one brings the account over (see `bring_adopt`) without asking for it |
 | `streaming_account_read` | – | `AccountStatus` after reading and importing everything |
 | `streaming_account_cancel` | – | `AccountStatus`; stops a sign-in or a read |
 | `streaming_account_sign_out` | – | `AccountStatus`; the refresh token leaves the keychain, imported playlists stay |
@@ -3178,7 +3178,7 @@ One page takes a streaming service's data download (the zip or its JSON), the Mu
 | `bring_status` | – | `BringStatus` |
 | `bring_read` | `{ path }` | `BringStatus` after reading the file and sending what's in the library |
 | `bring_read_dropped` | raw file bytes, header `x-file-name` (percent-encoded) | the same, for a file dropped on the page. At most the import size limit |
-| `bring_adopt` | `{ source }` | `BringStatus`. Brings over a source already imported, such as a connected streaming account |
+| `bring_adopt` | `{ source }` | `BringStatus`. Brings over a source already imported, such as a streaming account connected in an older Platter |
 | `bring_get` | `{ keys: string[] \| null, singles?: boolean }` | `BringStatus`. Puts the albums named on the queue. With null keys it's the missing ones in the `main` group, or the `single` group when `singles` is true. Fails with "Set up Lidarr first." when Lidarr isn't ready |
 | `bring_leaving` | `{ target, remove }` | `BringStatus`. Takes off the songs that left one of the account's lists, or keeps them for good |
 | `bring_lidarr_guesses` | – | `string[]`, Lidarr addresses worth trying, from the Plex server's private address and `localhost` |

@@ -62,6 +62,8 @@ describe("songs taken off in the account", () => {
 
 beforeEach(async () => {
   mock.bring.reset();
+  mock.account.reset();
+  mock.importMock.reset();
   mock.lidarr.reset("demo");
   resetImportListeners();
   useToasts.setState({ toasts: [] });
@@ -123,13 +125,31 @@ describe("step 1: where from", () => {
     expect(screen.getByRole("button", { name: "Open the request page" })).toBeTruthy();
     expect(screen.getByText(/usually ready in a few days/)).toBeTruthy();
     // The music can come over now, through a connected account.
-    await userEvent.click(
-      screen.getByRole("button", {
-        name: "Bring your music now, your history when the file arrives",
-      }),
-    );
-    expect(await screen.findByTestId("bring-playlists-now")).toHaveTextContent("liked songs, saved albums and playlists");
+    expect(await screen.findByTestId("bring-playlists-now")).toHaveTextContent("liked songs, saved albums, playlists and followed artists come over now");
+    expect(await screen.findByTestId("account-connect")).toBeTruthy();
     await waitFor(() => expect(useSettings.getState().settings?.importSources).toContain("streaming-account"));
+  });
+
+  it("the music comes over once the account is signed in, with no other button", async () => {
+    render(<BringPage />);
+    const group = await screen.findByRole("group", { name: "Where from" });
+    await userEvent.click(within(group).getByRole("button", { name: /Spotify/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    fireEvent.change(screen.getByRole("textbox", { name: /Client ID/ }), { target: { value: "0123456789abcdef0123456789abcdef" } });
+    expect(await screen.findByTestId("bring-sentence", {}, SLOW)).toHaveTextContent("812 of 900 liked songs");
+    expect(screen.queryByRole("button", { name: "Bring it over" })).toBeNull();
+  });
+
+  it("an account an older Platter read is one press away", async () => {
+    await settings({ importSources: ["streaming-account"] });
+    mock.account.clientId = "0123456789abcdef0123456789abcdef";
+    mock.account.signedIn = true;
+    await mock.streamingAccountRead();
+    render(<BringPage />);
+    const group = await screen.findByRole("group", { name: "Where from" });
+    await userEvent.click(within(group).getByRole("button", { name: /Spotify/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Bring it over" }));
+    expect(await screen.findByTestId("bring-sentence", {}, SLOW)).toBeTruthy();
   });
 
   it("refuses a file it doesn't know, in plain words", async () => {

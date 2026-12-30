@@ -436,7 +436,8 @@ impl Host {
             .write_async(move |c| {
                 let tx = c.transaction()?;
                 super::take_kept(&tx, &h.kept)?;
-                if h.kept.brought {
+                // Signing in again doesn't start it over.
+                if h.kept.brought && !crate::import::bring::is_brought(&tx, SOURCE)? {
                     mark_brought(&tx, SOURCE, now)?;
                 }
                 if newer {
