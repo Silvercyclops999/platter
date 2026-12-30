@@ -245,4 +245,12 @@ describe("the line where Get would be", () => {
     expect(lidarrNote({ ...base, homeQuiet: true }, "set up")).toBe(HOME_UNREACHABLE);
     expect(lidarrNote(base, "set up")).toBe("set up");
   });
+
+  it("with an empty library and nothing searched yet, the phone's page says what to do", async () => {
+    vi.spyOn(backend, "crates").mockRejectedValue({ kind: "internal", message: "boom" });
+    vi.spyOn(backend, "searchRecents").mockResolvedValue([]);
+    useRouter.getState().reset({ name: "search" });
+    render(<PhoneSearch />);
+    expect(await screen.findByText("Find any artist, album, song or playlist.")).toBeInTheDocument();
+  });
 });
