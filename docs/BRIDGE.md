@@ -31,10 +31,18 @@ With your music folder mounted at `/music` (read-only is enough), the
 Bridge works through the songs that have no lyrics: not from Plex, not
 from LRCLIB (when Lyrics from LRCLIB is on in Platter), not written by you
 and not transcribed on one of your computers. Most played songs go first.
-It uses the same speech model as Platter on a computer, at night only (1 to
-7 AM in your computer's time zone unless you pick other hours), with two
-processor threads at the lowest priority. It waits while other programs
-keep the server busy and rests a few seconds between songs.
+It works at night only (1 to 7 AM in your computer's time zone unless you
+pick other hours), at the lowest priority, with two processor threads, or
+four on a processor with twelve or more. It waits while other programs keep
+the server busy and rests a few seconds between songs.
+
+Before it writes a song down it takes the singing apart from the music and
+hears both, which is how a computer with a graphics card does it and finds
+the words almost as well. That takes a few minutes a song without a graphics
+card, so a song you play from a phone is done twice: once quickly, so there
+are words while it plays, and once properly right after. The better words
+take the place of the quick ones by themselves. Songs an older Bridge wrote
+down are done again this way too, once every song has words.
 
 Each song's lyrics go to every paired device through the sealed relay, and
 on from there to your other devices. They show as transcribed lyrics, like
@@ -45,15 +53,16 @@ batch. A song you play that the Bridge hasn't reached yet is still
 transcribed on the spot when transcription is on there. If the Bridge stops
 answering, or can't do the work, your computers carry on as before.
 
-The speech model (Small, about 190 MB) downloads into the appdata folder
-the first time, from the same place and with the same checksum check as on
-a computer. A file that can't be read, or is bigger than 300 MB, is skipped
+The speech model (Small, about 190 MB) and the one that takes the singing
+apart (about 84 MB) download into the appdata folder the first time, from
+the same places and with the same checksum check as on a computer. If the
+second one can't be downloaded or used, songs are heard as they are. A file that can't be read, or is bigger than 300 MB, is skipped
 and tried again a week later. The Bridge never writes to the music folder
 for this.
 
-A song is read whole and decoded by the Bridge itself; only the speech model
-runs in a separate helper process. With the Small model the Bridge can use
-around 1.5 GB of memory while it works, so if you like to cap containers,
+A song is read whole and decoded by the Bridge itself; only the two models
+run, in a separate helper process. The Bridge can use around 1.5 GB of memory
+while it works, so if you like to cap containers,
 add `--memory 2g` (or the same under Unraid's Extra Parameters).
 
 The Bridge needs to know which of Plex's folders `/music` is. Once it has
@@ -254,7 +263,7 @@ updates, it gives that up once and asks for its own sign-in instead.
 - The Bridge only makes outgoing connections: to the relay, Lidarr, Plex,
   plex.tv, MusicBrainz (to check albums Bring in my listening asks for, and
   to look for new albums from artists you follow),
-  Hugging Face once for the speech model, and LRCLIB only while Lyrics from
+  Hugging Face once for each of the two lyrics models, and LRCLIB only while Lyrics from
   LRCLIB is on in Platter. Your songs' audio never leaves the server.
   It opens no ports. Its health check and status page listen on 127.0.0.1
   inside the container, for Docker and `platter-bridge status` only.

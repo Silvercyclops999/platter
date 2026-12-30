@@ -117,18 +117,21 @@ pub fn serve(
                 };
                 send(&out, &reply)
             }
-            Work::Run { req: Request::Separate { weights, lowest, .. }, pcm, stop } => {
+            Work::Run { req: Request::Separate { weights, threads, lowest, .. }, pcm, stop } => {
                 lower(lowest);
                 let res = match &sep {
-                    Some(s) => s.vocals(&weights, &pcm, stop, progress),
+                    Some(s) => s.vocals(&weights, &pcm, threads, stop, progress),
                     None => Err(VoiceError::Failed("this build doesn't separate voices".into())),
                 };
-                match res {
+                drop(pcm);
+                let sent = match res {
                     Ok(v) => send(&out, &Reply::Vocals { samples: v.len() }).and_then(|_| proto::write_samples(&mut *out.lock(), &v)),
                     Err(VoiceError::Cancelled) => send(&out, &Reply::Cancelled),
                     Err(VoiceError::Failed(message)) => send(&out, &Reply::Failed { message }),
                     Err(VoiceError::Crashed) => send(&out, &Reply::Failed { message: "crashed".into() }),
-                }
+                };
+                give_back();
+                sent
             }
             Work::Run { .. } => continue,
         };
@@ -139,6 +142,16 @@ pub fn serve(
     }
     drop(reader);
     result
+}
+
+/// Separating a song leaves about a gigabyte free in this process, which the
+/// C library on Linux keeps: hand it to other programs.
+fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: takes no pointers and may be called at any time.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 /// The helper process's whole life. Returns the exit code.

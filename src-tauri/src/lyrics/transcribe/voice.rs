@@ -4,10 +4,9 @@
 //! model hears guitars and drums as syllables. HTDemucs v4 (Meta's Demucs,
 //! MIT, run by demucs-core in pure Rust on the graphics card through wgpu)
 //! pulls the singing out first, and the speech model hears only that. It
-//! runs in the speech helper, and only while a graphics card is in use: on
-//! the processor it would take longer than the song. Any trouble falls back
-//! to the full mix, logged, so the song is still written down, just less
-//! cleanly.
+//! runs in the speech helper, on a graphics card or, on a Platter Bridge,
+//! on the processor (`voice_processor`). Any trouble falls back to the full
+//! mix, logged, so the song is still written down, just less cleanly.
 
 use std::path::Path;
 
@@ -52,8 +51,9 @@ pub enum VoiceError {
 pub trait Separator: Send + Sync {
     /// The singing in `song` (interleaved stereo at [`RATE`]) as 16 kHz
     /// mono, the speech model's input. Blocking; call from a blocking
-    /// thread. `stop` ends it between stretches of the song.
-    fn vocals(&self, weights: &Path, song: &[f32], stop: Stop, progress: Progress) -> Result<Vec<f32>, VoiceError>;
+    /// thread. `stop` ends it between stretches of the song. `threads`: on
+    /// the processor with this many (None: on the graphics card).
+    fn vocals(&self, weights: &Path, song: &[f32], threads: Option<usize>, stop: Stop, progress: Progress) -> Result<Vec<f32>, VoiceError>;
     /// Free the loaded model.
     fn unload(&self) {}
 }
@@ -71,11 +71,11 @@ pub enum Heard {
 
 /// The speech model's input for a song: its singing when it can be
 /// separated, else the whole mix. A cancel hands the song back, so it
-/// needn't be read and decoded again.
-pub fn voice_or_mix(sep: Option<(&dyn Separator, &Path)>, song: Decoded, stop: &Stop, progress: Progress) -> Result<(Vec<f32>, Heard), Decoded> {
+/// needn't be read and decoded again. `threads`: see [`Separator::vocals`].
+pub fn voice_or_mix(sep: Option<(&dyn Separator, &Path)>, song: Decoded, threads: Option<usize>, stop: &Stop, progress: Progress) -> Result<(Vec<f32>, Heard), Decoded> {
     let mut heard = Heard::Mix;
     if let (Some((sep, weights)), Some(stereo)) = (sep, song.stereo.as_deref()) {
-        match sep.vocals(weights, stereo, stop.clone(), progress) {
+        match sep.vocals(weights, stereo, threads, stop.clone(), progress) {
             Ok(v) => return Ok((v, Heard::Voice)),
             Err(VoiceError::Cancelled) => return Err(song),
             Err(e) => {
@@ -135,7 +135,8 @@ pub mod demucs {
 
     type B = burn::backend::wgpu::Wgpu;
 
-    /// HTDemucs on the graphics card, loaded for each song and freed after.
+    /// HTDemucs, loaded for each song and freed after. What's kept here is
+    /// for the graphics card.
     #[derive(Default)]
     pub struct Demucs {
         loaded: Mutex<Option<(PathBuf, demucs_core::Demucs<B>)>>,
@@ -202,10 +203,11 @@ pub mod demucs {
         }
     }
 
-    /// Mono at [`RATE`] to 16 kHz mono.
+    /// Mono at [`RATE`] to 16 kHz mono. The highs (s, t, f) stay: without
+    /// them the speech model misses more words.
     pub fn to_speech(mono: &[f32]) -> Vec<f32> {
         use crate::audio::convert::Converter;
-        let Ok(mut conv) = Converter::new(RATE, 1, super::super::audio::RATE, 1) else { return Vec::new() };
+        let Ok(mut conv) = Converter::sharp(RATE, 1, super::super::audio::RATE, 1) else { return Vec::new() };
         let mut out = Vec::with_capacity(mono.len() * super::super::audio::RATE as usize / RATE as usize + 1);
         for block in mono.chunks(4096) {
             conv.push(block, &mut out);
@@ -215,11 +217,14 @@ pub mod demucs {
     }
 
     impl Separator for Demucs {
-        fn vocals(&self, weights: &Path, song: &[f32], stop: Stop, progress: Progress) -> Result<Vec<f32>, VoiceError> {
+        fn vocals(&self, weights: &Path, song: &[f32], threads: Option<usize>, stop: Stop, progress: Progress) -> Result<Vec<f32>, VoiceError> {
             // The graphics library panics rather than failing on some
             // drivers: that's a failed separation, not a lost helper. What
             // the panic said is kept: it isn't always the graphics card.
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run(weights, song, stop, progress)));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match threads {
+                Some(n) => super::super::voice_processor::vocals(weights, song, n, &stop, &progress),
+                None => self.run(weights, song, stop, progress),
+            }));
             // Off the card again, so the speech model has it all.
             *self.loaded.lock() = None;
             r.unwrap_or_else(|p| Err(VoiceError::Failed(format!("separating the voice stopped: {}", panic_text(&*p)))))
@@ -244,7 +249,7 @@ mod tests {
     }
 
     impl Separator for Fake {
-        fn vocals(&self, _: &Path, _: &[f32], _: Stop, _: Progress) -> Result<Vec<f32>, VoiceError> {
+        fn vocals(&self, _: &Path, _: &[f32], _: Option<usize>, _: Stop, _: Progress) -> Result<Vec<f32>, VoiceError> {
             self.runs.fetch_add(1, Ordering::SeqCst);
             self.result.clone()
         }
@@ -262,7 +267,7 @@ mod tests {
     #[test]
     fn the_voice_is_heard_when_it_separates() {
         let f = Fake { result: Ok(vec![0.25; 16_000]), runs: AtomicUsize::new(0) };
-        let (pcm, heard) = voice_or_mix(Some((&f, Path::new("v.safetensors"))), song(1), &Stop::new(), none()).unwrap();
+        let (pcm, heard) = voice_or_mix(Some((&f, Path::new("v.safetensors"))), song(1), None, &Stop::new(), none()).unwrap();
         assert_eq!(heard, Heard::Voice);
         assert_eq!(pcm, vec![0.25; 16_000]);
     }
@@ -271,7 +276,7 @@ mod tests {
     fn a_failed_separation_falls_back_to_the_mix() {
         for e in [VoiceError::Failed("out of memory".into()), VoiceError::Crashed] {
             let f = Fake { result: Err(e), runs: AtomicUsize::new(0) };
-            let (pcm, heard) = voice_or_mix(Some((&f, Path::new("v"))), song(2), &Stop::new(), none()).unwrap();
+            let (pcm, heard) = voice_or_mix(Some((&f, Path::new("v"))), song(2), None, &Stop::new(), none()).unwrap();
             assert_eq!(heard, Heard::MixAfterTrouble);
             assert_eq!(pcm, vec![0.1; 32_000]);
         }
@@ -298,11 +303,11 @@ mod tests {
 
     #[test]
     fn without_a_separator_or_the_stereo_the_mix_is_heard() {
-        let (_, heard) = voice_or_mix(None, song(1), &Stop::new(), none()).unwrap();
+        let (_, heard) = voice_or_mix(None, song(1), None, &Stop::new(), none()).unwrap();
         assert_eq!(heard, Heard::Mix);
         let f = Fake { result: Ok(vec![0.0]), runs: AtomicUsize::new(0) };
         let long = Decoded { speech: vec![0.0; 16_000], stereo: None, stereo_asked: true };
-        let (_, heard) = voice_or_mix(Some((&f, Path::new("v"))), long, &Stop::new(), none()).unwrap();
+        let (_, heard) = voice_or_mix(Some((&f, Path::new("v"))), long, None, &Stop::new(), none()).unwrap();
         assert_eq!(heard, Heard::Mix);
         assert_eq!(f.runs.load(Ordering::SeqCst), 0);
     }
@@ -310,7 +315,7 @@ mod tests {
     #[test]
     fn a_cancel_hands_the_song_back() {
         let f = Fake { result: Err(VoiceError::Cancelled), runs: AtomicUsize::new(0) };
-        let back = voice_or_mix(Some((&f, Path::new("v"))), song(1), &Stop::new(), none()).unwrap_err();
+        let back = voice_or_mix(Some((&f, Path::new("v"))), song(1), None, &Stop::new(), none()).unwrap_err();
         assert_eq!((back.speech.len(), back.stereo.map(|s| s.len())), (16_000, Some(2 * RATE as usize)), "the song comes back");
     }
 
