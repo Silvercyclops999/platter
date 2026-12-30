@@ -81,6 +81,9 @@ pub struct TrackRow {
     /// May go in a mix (not hidden by the explicit filter, fan edit setting,
     /// exclusions, the unreleased setting or Hide, and not filler).
     pub eligible: bool,
+    /// Whether it could have, were it not for a better copy of the song:
+    /// this one can stand in when that one can't play.
+    pub spare: bool,
     /// An intro, skit or snippet the user doesn't play on its own.
     pub filler: bool,
     /// The song this is a copy or version of (an index of its own): the
@@ -505,6 +508,7 @@ impl Lib {
                 skips: 0,
                 last_played_ms: t.last_viewed_at.map(|s| s * 1000),
                 eligible,
+                spare: false,
                 filler,
                 song,
                 hit,
@@ -618,7 +622,8 @@ impl Lib {
         }
         for (i, t) in self.tracks.iter_mut().enumerate() {
             let s = t.song as usize;
-            t.eligible &= faces[s] == Some(i as u32);
+            t.spare = t.eligible && faces[s] != Some(i as u32);
+            t.eligible &= !t.spare;
             t.last_played_ms = heard[s];
         }
         self.faces = faces;

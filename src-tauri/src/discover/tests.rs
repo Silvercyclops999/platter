@@ -616,8 +616,11 @@ async fn songs_to_try_keep_the_last_list_when_nobody_answers() {
     assert_eq!(titles(&d.songs_to_try().await.unwrap()), titles(&t), "ListenBrainz down");
     r.offline.store(true, Ordering::SeqCst);
     assert_eq!(titles(&d.songs_to_try().await.unwrap()), titles(&t), "offline");
-    // Back again: the new day's list, not yesterday's for the whole day.
+    // One artist answers before ListenBrainz goes quiet: not a day's list.
     r.offline.store(false, Ordering::SeqCst);
+    songs.map.lock().insert(HARBOR.into(), all[HARBOR].clone());
+    assert_eq!(titles(&d.songs_to_try().await.unwrap()), titles(&t), "one song doesn't replace the list");
+    // Back again: the new day's list, not yesterday's for the whole day.
     *songs.map.lock() = all;
     assert_ne!(titles(&d.songs_to_try().await.unwrap()), titles(&t));
 }

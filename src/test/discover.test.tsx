@@ -276,6 +276,10 @@ describe("Fans also like and New to you", () => {
     expect(within(list).getAllByRole("listitem").length).toBeGreaterThan(8);
     await userEvent.click(within(list).getByRole("button", { name: "Paper Boats" }));
     expect(tap).toHaveBeenCalledWith(expect.objectContaining({ title: "Paper Boats", artist: mock.fx.artists[0].title }));
+    // The first request ever is confirmed on a page: the artist's, since these don't know their album's.
+    tap.mockResolvedValue({ tap: null, needs: { kind: "firstTime", reason: "Confirm" }, trackId: null } as never);
+    await userEvent.click(within(list).getAllByRole("button", { name: "Low Tide Radio" })[0]);
+    await waitFor(() => expect(route()).toEqual({ name: "catalogueArtist", mbid: COLD }));
     // Not interested in an artist takes their songs off too.
     await userEvent.click(screen.getByRole("button", { name: "Not interested in Cold Coast" }));
     await waitFor(() => expect(within(list).queryByText(/^Cold Coast/)).toBeNull());

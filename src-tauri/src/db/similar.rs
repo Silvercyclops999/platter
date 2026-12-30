@@ -79,8 +79,8 @@ pub async fn refresh_if_stale(db: &DbHandle, source: &dyn LibrarySource, id: &st
 
 /// Fetches the lists of these artists that are missing or stale, one at a
 /// time with `gap` after each fetch, so mixes and radio know who is near the
-/// artists you play before you open their pages. Stops at the first failure:
-/// the server is away, and the next round tries again.
+/// artists you play before you open their pages. Stops when
+/// the server is away; the next round tries again.
 pub async fn warm(db: &DbHandle, source: &dyn LibrarySource, ids: &[String], gap: std::time::Duration) {
     for id in ids {
         let key = id.clone();
@@ -89,8 +89,11 @@ pub async fn warm(db: &DbHandle, source: &dyn LibrarySource, ids: &[String], gap
             continue;
         }
         if let Err(e) = refresh_if_stale(db, source, id, now).await {
-            tracing::debug!("similar artists stopped: {}", e.kind());
-            return;
+            tracing::debug!("similar artists: {}", e.kind());
+            // One artist the server doesn't know isn't the server being away.
+            if matches!(e.kind(), "network" | "auth" | "server") {
+                return;
+            }
         }
         tokio::time::sleep(gap).await;
     }
