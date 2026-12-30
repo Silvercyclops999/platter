@@ -372,6 +372,45 @@ export function currentPositionMs(now = performance.now()): number {
 /** Playback is known to be at `ms` now (a line was clicked to seek there). */
 export function setPlayhead(ms: number) {
   head = { positionMs: ms, at: performance.now() };
+  headMoved.forEach((f) => f());
+}
+
+const headMoved = new Set<() => void>();
+
+/** When the next line or word starts after `ms`; Infinity after the last. */
+export function nextChangeMs(lines: LyricLine[], ms: number): number {
+  const i = currentLineIndex(lines, ms);
+  const words = i >= 0 ? lines[i].words : undefined;
+  return Math.min(lines[i + 1]?.startMs ?? Infinity, words?.[currentWordIndex(words, ms) + 1]?.startMs ?? Infinity);
+}
+
+/**
+ * Calls `measure` whenever another line or word may be playing: at the moment
+ * the next one starts, and when the position or play state changes. Between
+ * those nothing runs, so a phone showing lyrics (or only their card) isn't
+ * kept busy every frame. `exact` false waits for the position updates alone.
+ */
+export function followPlayhead(lines: LyricLine[], measure: () => void, exact = true): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const run = () => {
+    clearTimeout(timer);
+    measure();
+    if (!exact || usePlayer.getState().state?.status !== "playing") return;
+    const ms = currentPositionMs();
+    const wait = nextChangeMs(lines, ms) - ms;
+    // Positions come four times a second and put this right, so a far-off line needs no timer.
+    if (wait < 1000) timer = setTimeout(run, Math.max(1, Math.ceil(wait)));
+  };
+  const unsub = usePlayer.subscribe((s, p) => {
+    if (s.positionMs !== p.positionMs || s.state?.status !== p.state?.status) run();
+  });
+  headMoved.add(run);
+  run();
+  return () => {
+    unsub();
+    headMoved.delete(run);
+    clearTimeout(timer);
+  };
 }
 
 /** Called on every seek (a jump in position, playing or paused). */

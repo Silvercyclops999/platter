@@ -369,7 +369,7 @@ describe("slider hover", () => {
     track.getBoundingClientRect = () => ({ left: 0, width: 100, top: 0, height: 4, right: 100, bottom: 4, x: 0, y: 0, toJSON() {} });
     fireEvent.pointerMove(s, { clientX: 75 });
     expect(s.querySelector(".slider__hover")).toBeNull();
-    expect((s.querySelector(".slider__thumb") as HTMLElement).style.left).toBe("10%");
+    expect((s.querySelector(".slider__at") as HTMLElement).style.transform).toBe("translateX(10%)");
   });
 });
 
