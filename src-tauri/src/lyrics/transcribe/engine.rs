@@ -234,6 +234,17 @@ pub fn segments_from_tokens(segments: &[Vec<RawToken>]) -> Vec<Segment> {
     out
 }
 
+/// A piece's segments with every word inside it. A first word is often
+/// timed a moment before the cut, and the model can time words past the end.
+pub fn within(mut segments: Vec<Segment>, (from, to): (u32, u32)) -> Vec<Segment> {
+    let last = to.saturating_sub(1).max(from);
+    for w in segments.iter_mut().flat_map(|s| s.words.iter_mut()) {
+        w.start_ms = w.start_ms.clamp(from, last);
+        w.end_ms = w.end_ms.clamp(w.start_ms, to.max(w.start_ms));
+    }
+    segments
+}
+
 /// Whether a token is a music sign ("♪", "♫" and their kin) or the start of
 /// one: they share their first two bytes.
 pub fn is_music_sign(token: &[u8]) -> bool {
@@ -333,7 +344,7 @@ impl Recognizer for Missing {
 #[cfg(feature = "transcribe")]
 pub mod whisper {
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, OnceLock};
 
     use parking_lot::Mutex;
@@ -347,7 +358,7 @@ pub mod whisper {
     use super::super::pieces;
     use super::{
         DETECT, FALLBACK_CANDIDATES, FALLBACK_STEP, Hints, Progress, RawToken, RecognizeError, Recognizer, Step, Stop,
-        detected_language, is_music_sign, segments_from_tokens, unavailable_here,
+        detected_language, is_music_sign, segments_from_tokens, unavailable_here, within,
     };
 
     /// The language is heard from this much of the song at a quarter, half
@@ -459,7 +470,8 @@ pub mod whisper {
     }
 
     /// The words' tokens of the piece just heard, which starts `from` ms into the song.
-    fn tokens_of(state: &whisper_rs::WhisperState, eot: i32, from: u32, out: &mut Vec<Vec<RawToken>>) {
+    fn tokens_of(state: &whisper_rs::WhisperState, eot: i32, from: u32) -> Vec<Vec<RawToken>> {
+        let mut out = Vec::new();
         for seg in state.as_iter() {
             let mut tokens = Vec::new();
             for i in 0..seg.n_tokens() {
@@ -481,6 +493,7 @@ pub mod whisper {
             }
             out.push(tokens);
         }
+        out
     }
 
     impl Recognizer for Whisper {
@@ -563,14 +576,17 @@ pub mod whisper {
             let pieces: &[(u32, u32)] = if hints.pieces.is_empty() { &whole } else { &hints.pieces };
             let mut all = Vec::new();
             let mut res = Ok(());
+            // Set once: whisper-rs never frees the callback.
+            let (at, n) = (Arc::new(AtomicUsize::new(0)), pieces.len());
+            let i = at.clone();
+            p.set_progress_callback_safe(move |pct: i32| progress(Step::Percent(((i.load(Ordering::Relaxed) * 100 + pct.clamp(0, 100) as usize) / n) as u8)));
             for (i, piece) in pieces.iter().enumerate() {
-                let (mut p, progress, n) = (p.clone(), progress.clone(), pieces.len());
-                p.set_progress_callback_safe(move |pct: i32| progress(Step::Percent(((i * 100 + pct.clamp(0, 100) as usize) / n) as u8)));
-                res = state.full(p, if hints.pieces.is_empty() { pcm } else { pieces::slice(pcm, *piece) });
+                at.store(i, Ordering::Relaxed);
+                res = state.full(p.clone(), if hints.pieces.is_empty() { pcm } else { pieces::slice(pcm, *piece) });
                 if res.is_err() || cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                tokens_of(&state, eot, piece.0, &mut all);
+                all.extend(within(segments_from_tokens(&tokens_of(&state, eot, piece.0)), *piece));
             }
             tracing::info!(
                 audio_s = pcm.len() / 16_000,
@@ -584,7 +600,7 @@ pub mod whisper {
             }
             res.map_err(|e| RecognizeError::Failed(e.to_string()))?;
 
-            Ok(segments_from_tokens(&all))
+            Ok(all)
         }
 
         fn unload(&self) {
@@ -599,6 +615,13 @@ mod tests {
 
     fn tok(bytes: &[u8], at: u32) -> RawToken {
         RawToken { bytes: bytes.to_vec(), start_ms: at, end_ms: at + 100, dtw_ms: None, p: 1.0 }
+    }
+
+    #[test]
+    fn words_stay_inside_the_piece_they_were_heard_in() {
+        let w = |start_ms, end_ms| Word { start_ms, end_ms, text: " a".into() };
+        let got = within(vec![Segment { words: vec![w(19_800, 20_100), w(25_000, 25_400), w(41_000, 42_000)], sure: None }], (20_000, 40_000));
+        assert_eq!(got[0].words, [w(20_000, 20_100), w(25_000, 25_400), w(39_999, 40_000)]);
     }
 
     #[test]
