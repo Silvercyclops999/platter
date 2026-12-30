@@ -276,6 +276,10 @@ pub trait RadarLidarr: Send + Sync {
     fn asked_before(&self, _rgid: &str) -> bool {
         false
     }
+    /// Some device or Bridge has claimed `event` (it asked, or is about to).
+    fn claimed(&self, _event: &str) -> bool {
+        false
+    }
     /// Why it isn't ready, in a few plain words.
     fn not_ready_why(&self) -> String {
         "Lidarr isn't ready yet, so nothing new comes in.".into()
@@ -306,6 +310,9 @@ impl RadarLidarr for crate::lidarr::Lidarr {
     }
     fn asked_before(&self, rgid: &str) -> bool {
         crate::lidarr::Lidarr::asked_before(self, rgid)
+    }
+    fn claimed(&self, event: &str) -> bool {
+        self.shared().holder(event).is_some()
     }
     fn claim(&self, event: &str) -> AppResult<ClaimState> {
         crate::lidarr::Lidarr::claim(self, event)
@@ -811,10 +818,6 @@ impl Radar {
         let mut made = Vec::new();
         let mut waiting = 0;
         for (fresh, f) in todo {
-            if left == 0 {
-                waiting += 1;
-                continue;
-            }
             // Already on the list (asked for by hand, or by a Bridge): nothing to ask.
             if self.inner.lidarr.requests().iter().any(|r| r.release_group_id.eq_ignore_ascii_case(&f.release_group_id)) {
                 st.auto_tried.push(f.release_group_id.clone());
@@ -826,6 +829,10 @@ impl Radar {
             if !fresh && self.in_library(&f) {
                 st.auto_tried.push(f.release_group_id.clone());
                 self.save(st)?;
+                continue;
+            }
+            if left == 0 {
+                waiting += 1;
                 continue;
             }
             // One device asks: the others leave it to the claim's holder,
@@ -919,7 +926,11 @@ impl Radar {
             .iter()
             .filter(|f| getting.takes(f) && of.of(f).is_some_and(|a| reaches_back(f, a, now)))
             .map(|f| f.release_group_id.clone())
-            .filter(|id| !listed.contains(&id.to_ascii_lowercase()) && !self.inner.lidarr.asked_before(id))
+            // Anything asked for was claimed first (a request cancelled or
+            // cleared since is off the list, but its claim stays).
+            .filter(|id| {
+                !listed.contains(&id.to_ascii_lowercase()) && !self.inner.lidarr.asked_before(id) && !self.inner.lidarr.claimed(&format!("follow:{id}"))
+            })
             .collect();
         st.auto_tried.retain(|id| !back.contains(id));
         st.reached_back = true;
