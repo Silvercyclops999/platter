@@ -2,15 +2,15 @@
  * Radio and mixes on the phone: the computer's page set for the phone.
  * Every mix made for you by kind, as ruled rows with its picture and length. Radio starts from any song, album or artist's sheet.
  */
+import { formatLongDuration } from "../../lib/format";
 import { useApp } from "../../stores/app";
 import { useSettings } from "../../stores/settings";
 import { openMix } from "../../pages/MixCard";
 import { MixSleeve } from "../../pages/MixesPage";
-import { duration } from "../../lib/statsStory";
 import { useMixShelves } from "../../pages/mixShelves";
 import type { MixSummary } from "../../lib/types";
 import { PageFailed } from "./common";
-import { Empty, GhostRows, GoPill, PageFrame, Row } from "./kit";
+import { Empty, GhostRows, PageFrame, Row, TurnOn } from "./kit";
 
 function Group({ title, mixes }: { title: string; mixes: MixSummary[] }) {
   if (!mixes.length) return null;
@@ -32,7 +32,7 @@ function Group({ title, mixes }: { title: string; mixes: MixSummary[] }) {
             }
             title={m.kind === "daylist" ? "daylist" : m.title}
             sub={m.kind === "daylist" ? "Your day in a playlist" : m.description}
-            end={m.durationMs > 0 ? <span className="mix-row__length">{duration(m.durationMs)}</span> : undefined}
+            end={m.durationMs > 0 ? <span className="mix-row__length">{formatLongDuration(m.durationMs)}</span> : undefined}
             onOpen={() => openMix(m)}
           />
         ))}
@@ -49,7 +49,7 @@ export function PhoneMixes() {
   return (
     <PageFrame name="mixes" title="Radio and mixes" lede="Start radio from any song, album or artist with its menu. Mixes refresh as you listen." className="ph-mixes">
       {!on ? (
-        <Empty title="Mixes are off" text="Turn on mixes in Settings and they show here." action={<GoPill route={{ name: "settings", row: "homeMixes" }}>Open Settings</GoPill>} />
+        <Empty title="Mixes are off" text="Turn them on and they're made here from what you play." action={<TurnOn set={{ homeMixes: true }} />} />
       ) : error && !data ? (
         <PageFailed what="your mixes" retry={retry} />
       ) : !data ? (

@@ -5,17 +5,16 @@
  * Radio starts from any song, album or artist menu, so the page says so.
  * New mixes show as soon as they are made; offline, only downloaded ones.
  */
+import { formatLongDuration } from "../lib/format";
 import { Pause, Play } from "lucide-react";
 import { Art } from "../components/Art";
 import { IconButton } from "../components/Button";
 import { LoadError } from "../components/LoadError";
 import { Skeleton } from "../components/Skeleton";
-import { duration } from "../lib/statsStory";
 import type { MixSummary } from "../lib/types";
 import { useApp } from "../stores/app";
 import { player } from "../stores/player";
-import { nav } from "../stores/router";
-import { useSettings } from "../stores/settings";
+import { updateSettings, useSettings } from "../stores/settings";
 import { useContextState } from "./cards";
 import { MixArt, openMix } from "./MixCard";
 import { useMixShelves } from "./mixShelves";
@@ -68,7 +67,7 @@ function MixRow({ mix }: { mix: MixSummary }) {
       {mix.trackCount > 0 && (
         <span className="mix-row__length">
           {mix.trackCount.toLocaleString()} {mix.trackCount === 1 ? "song" : "songs"}
-          {mix.durationMs > 0 && <small>{duration(mix.durationMs)}</small>}
+          {mix.durationMs > 0 && <small>{formatLongDuration(mix.durationMs)}</small>}
         </span>
       )}
       <IconButton
@@ -112,9 +111,9 @@ export function MixesPage() {
       {!on ? (
         <div className="empty-state" role="status">
           <h2 className="empty-state__title">Mixes are off</h2>
-          <p className="empty-state__text">Turn on mixes in Settings and they show here.</p>
-          <button type="button" className="facet" onClick={() => nav.go({ name: "settings", row: "homeMixes" })}>
-            Open Settings
+          <p className="empty-state__text">Turn them on and they're made here from what you play.</p>
+          <button type="button" className="facet" onClick={() => void updateSettings({ homeMixes: true })}>
+            Turn on
           </button>
         </div>
       ) : error && !data ? (

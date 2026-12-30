@@ -9,7 +9,7 @@ import { useOnThisDay, yearSummary, yearsAgo } from "../../pages/HistoryShelves"
 import { player } from "../../stores/player";
 import { useSettings } from "../../stores/settings";
 import { toast } from "../../stores/toasts";
-import { Empty, GhostRows, GoPill, PageFrame, Row } from "./kit";
+import { Empty, GhostRows, PageFrame, Row, TurnOn } from "./kit";
 import { SongRow } from "./common";
 
 function monthDay(date: string): string {
@@ -30,7 +30,7 @@ export function PhoneOnThisDay() {
   return (
     <PageFrame name="onThisDay" title="On this day" lede={`What you played on ${monthDay(date)} in earlier years.`}>
       {!on ? (
-        <Empty title="On this day is off" text="Turn it on in Settings." action={<GoPill route={{ name: "settings", row: "homeOnThisDay" }}>Open Settings</GoPill>} />
+        <Empty title="On this day is off" text="Turn it on to see what you played on this date in other years." action={<TurnOn set={{ homeOnThisDay: true }} />} />
       ) : !data ? (
         <GhostRows />
       ) : data.years.length === 0 ? (

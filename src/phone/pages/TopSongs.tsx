@@ -21,7 +21,7 @@ import { useSettings } from "../../stores/settings";
 import { toast } from "../../stores/toasts";
 import { wrapped } from "../../stores/wrapped";
 import { PageFailed, SongRow } from "./common";
-import { Empty, GhostRows, GoPill, PageFrame, Pills, PlayRow } from "./kit";
+import { Empty, GhostRows, PageFrame, Pills, PlayRow, TurnOn } from "./kit";
 import "../../pages/top-songs.css";
 
 export function PhoneTopSongs({ year }: { year: number | null }) {
@@ -57,7 +57,7 @@ export function PhoneTopSongs({ year }: { year: number | null }) {
   if (!on)
     return (
       <PageFrame name="topSongs" title="Top Songs">
-        <Empty title="Top Songs are off" text="Turn on Wrapped and Top Songs in Settings, under Stats." action={<GoPill route={{ name: "settings", row: "wrappedTopSongs" }}>Open Settings</GoPill>} />
+        <Empty title="Top Songs are off" text="Turn them on to see each year's hundred most played songs, and your Wrapped." action={<TurnOn set={{ wrappedTopSongs: true }} />} />
       </PageFrame>
     );
   return (
@@ -78,7 +78,7 @@ export function PhoneTopSongs({ year }: { year: number | null }) {
       ) : (
         <>
           <p className="ph-x__meta tabular">
-            {year == null ? "The songs you've played most, ever." : "The songs you loved most this year."} {plural(list.rows.length, "song")}, {formatLongDuration(list.durationMs)}
+            {plural(list.rows.length, "song")}, {formatLongDuration(list.durationMs)}
           </p>
           <PlayRow
             name={title}

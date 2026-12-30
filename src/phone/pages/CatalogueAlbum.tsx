@@ -15,7 +15,7 @@ import { PHONE_SET_UP, useGetSpots, useLidarrNote } from "../../pages/lidarrShar
 import { useIsGuest } from "../../stores/asks";
 import { nav, useRouter } from "../../stores/router";
 import { PageFailed, PageLoading } from "./common";
-import { Hero, PageFrame } from "./kit";
+import { PageFrame } from "./kit";
 
 export function PhoneCatalogueAlbum({ id }: { id: string }) {
   const [version, setVersion] = useState(0);
@@ -45,13 +45,23 @@ export function PhoneCatalogueAlbum({ id }: { id: string }) {
     if (ok) reload();
   };
   return (
-    <PageFrame name="catalogueAlbum" title={album.title} kicker={`${catalogueKind(album)} · Not in your library`} className="ph-cat">
-      <Hero art={<Art path={album.thumb} fluid requestSize={480} alt="" sleeve={{ title: album.title, artist: album.artist }} />}>
-        <button type="button" className="ph-album__artist" onClick={goArtist}>
-          {album.artist}
-        </button>
-        <p className="ph-x__meta tabular">{[album.year, data.tracks.length ? plural(data.tracks.length, "song") : null, total ? formatLongDuration(total) : null].filter(Boolean).join(" · ")}</p>
-      </Hero>
+    <PageFrame
+      name="catalogueAlbum"
+      title={album.title}
+      kicker={`${catalogueKind(album)} · Not in your library`}
+      className="ph-cat"
+      hero={{
+        art: <Art path={album.thumb} fluid requestSize={480} alt="" sleeve={{ title: album.title, artist: album.artist }} />,
+        lines: (
+          <>
+            <button type="button" className="ph-album__artist" onClick={goArtist}>
+              {album.artist}
+            </button>
+            <p className="ph-x__meta tabular">{[album.year, data.tracks.length ? plural(data.tracks.length, "song") : null, total ? formatLongDuration(total) : null].filter(Boolean).join(" · ")}</p>
+          </>
+        ),
+      }}
+    >
       <div className="ph-x__pill-row ph-get ph-cat__actions">
         <CatalogueAction album={album} lidarrReady={lidarrReady} artistLibraryId={data.artistLibraryId} onChanged={reload} size="md" />
         <button type="button" className={`ph-pill ${album.inMissing ? "is-on" : ""}`} aria-pressed={album.inMissing} disabled={busy} onClick={() => void missing()}>

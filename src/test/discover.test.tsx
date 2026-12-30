@@ -255,7 +255,11 @@ describe("Fans also like and New to you", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(container).toBeEmptyDOMElement();
     render(<NewToYouPage />);
-    expect(screen.getByText("New to you is off. Turn it on in Settings.")).toBeInTheDocument();
+    expect(screen.getByText("New to you is off")).toBeInTheDocument();
+    // Its button turns it on right there, with no trip through Settings.
+    await userEvent.click(screen.getByRole("button", { name: "Turn on" }));
+    await waitFor(() => expect(useSettings.getState().settings?.homeNewToYou).toBe(true));
+    await waitFor(() => expect(screen.queryByText("New to you is off")).toBeNull());
   });
 });
 

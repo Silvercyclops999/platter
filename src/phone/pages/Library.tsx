@@ -258,7 +258,7 @@ function LibraryList({ model, view, toggleView }: { model: ReturnType<typeof use
         <div className="ph-empty">
           <p className="ph-empty__title">{model.downloaded.on ? "Nothing downloaded yet" : "Nothing here yet"}</p>
           <p className="ph-empty__text">
-            {model.downloaded.on ? "Download a record or playlist from its page to play it without a connection." : "Records, artists and playlists you save show up here."}
+            {model.downloaded.on ? "Download an album or playlist from its page to play it without a connection." : "Albums, artists and playlists you save show up here."}
           </p>
         </div>
       )}
