@@ -92,6 +92,10 @@ export class MockBring {
     return this.status(lidarrReady);
   }
 
+  has(source: ImportSourceId): boolean {
+    return this.st.summary.sources.includes(source);
+  }
+
   adopt(source: ImportSourceId, lidarrReady: boolean): BringStatus {
     this.bring(source);
     return this.status(lidarrReady);

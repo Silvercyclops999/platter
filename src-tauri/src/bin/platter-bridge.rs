@@ -87,6 +87,11 @@ async fn start(env: run::Env) -> i32 {
         Ok(r) => bridge.set_radar(r),
         Err(e) => tracing::warn!("The daily look for followed artists can't run here: {e}"),
     }
+    match bridge.imports_for() {
+        Ok(Some(h)) => bridge.set_imports(h),
+        Ok(None) => {}
+        Err(e) => tracing::warn!("A connected streaming account can't be kept in step here: {e}"),
+    }
     match lyrics {
         Ok(l) => {
             l.spawn();

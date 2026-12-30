@@ -5,14 +5,14 @@
  * can report, faked through the mock.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { backend } from "../lib/backend";
 import type { MockBackend } from "../lib/mock";
 import { DEFAULT_SETTINGS } from "../lib/types";
-import { IMPORT_SOURCES, importSourceName } from "../lib/importStrings";
+import { CONNECT_PAGE, IMPORT_SOURCES, importSourceName } from "../lib/importStrings";
 import { ImportPage } from "../pages/ImportPage";
 import { LibraryImportSettings, importMatches } from "../pages/LibraryImportSettings";
-import { accountLine, unmatchedLine } from "../pages/AccountConnect";
+import { accountLine, readClientId, unmatchedLine } from "../pages/AccountConnect";
 import { resetImportListeners, skippedLine } from "../pages/importShared";
 import { loadSettings, useSettings } from "../stores/settings";
 import { useToasts } from "../stores/toasts";
@@ -33,6 +33,7 @@ const stateLine = async () => (await card()).querySelector("[data-state]") as HT
 beforeEach(async () => {
   mock.importMock.reset();
   mock.account.reset();
+  mock.bring.reset();
   resetImportListeners();
   await mock.settingsSet({ ...DEFAULT_SETTINGS });
   useSettings.setState({ settings: null });
@@ -47,8 +48,7 @@ describe("the source", () => {
     expect(ids.indexOf("streaming-account")).toBe(ids.indexOf("streaming") + 1);
     const src = IMPORT_SOURCES.find((s) => s.id === "streaming-account")!;
     expect(src.help).toMatch(/Client ID/);
-    expect(src.help).toMatch(/redirect URI/);
-    expect(src.help).toMatch(/User Management/);
+    expect(src.help).toMatch(/needs Premium/);
     expect(src.help).toMatch(/liked songs, saved albums, followed artists/);
     expect(src.note).toMatch(/listening history/);
     expect(importSourceName("streaming-account")).toBe(src.name);
@@ -62,50 +62,109 @@ describe("the source", () => {
 });
 
 describe("Settings", () => {
-  it("shows the Client ID, the redirect URI and Keep in step once turned on", async () => {
+  const settingsRow = async () => {
     render(<LibraryImportSettings />);
-    const row = await waitFor(() => document.querySelector<HTMLElement>('[data-setting="import-streaming-account"]')!);
+    return waitFor(() => document.querySelector<HTMLElement>('[data-setting="import-streaming-account"]')!);
+  };
+
+  it("connects in one step: open the page, copy each value, paste the Client ID", async () => {
+    const row = await settingsRow();
     expect(within(row).queryByTestId("account-setup")).toBeNull();
     fireEvent.click(within(row).getByRole("switch"));
-    const setup = await screen.findByTestId("account-setup");
-    expect(within(setup).getByText("http://127.0.0.1:8000/callback")).toBeTruthy();
-    expect(within(setup).queryByRole("button", { name: "Choose file" })).toBeNull();
-    const recheck = within(setup).getByRole("switch", { name: "Keep in step" });
+    const setup = await screen.findByTestId("account-connect");
+    // What it needs, and the other way, before anything is started.
+    expect(setup.textContent).toMatch(/needs Spotify Premium/);
+    expect(within(setup).getByRole("button", { name: "Ask for the zip instead" })).toBeTruthy();
+    expect(within(setup).queryByRole("textbox")).toBeNull();
+
+    fireEvent.click(within(setup).getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(mock.importLinksOpened).toContain(CONNECT_PAGE));
+    const values = [...setup.querySelectorAll("dl > div")].map((d) => [d.querySelector("dt")!.textContent, d.querySelector("dd")!.textContent]);
+    expect(values).toEqual([
+      ["App name", "Platter"],
+      ["App description", "Keeps my music player in step with my account"],
+      ["Redirect URI", "http://127.0.0.1:8000/callback"],
+    ]);
+    const written = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: written }, configurable: true });
+    fireEvent.click(within(setup).getByRole("button", { name: "Copy Redirect URI" }));
+    await waitFor(() => expect(toasts()).toContain("Redirect URI copied"));
+
+    // Pasted: kept, signed in and read, with nothing else to press.
+    fireEvent.change(within(setup).getByRole("textbox", { name: /Client ID/ }), { target: { value: `  ${CLIENT} ` } });
+    await waitFor(() => expect(mock.account.signedIn).toBe(true));
+    expect(await screen.findByText(/Connected as Sam/)).toBeTruthy();
+    await waitFor(() => expect(mock.bring.has("streaming-account")).toBe(true));
+    expect(mock.account.clientId).toBe(CLIENT);
+    expect(JSON.stringify(useSettings.getState().settings)).not.toContain(CLIENT);
+    expect(screen.queryByTestId("account-connect")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("account-setup"));
+    const recheck = screen.getByRole("switch", { name: "Keep in step" });
     expect(recheck.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(recheck);
     await waitFor(() => expect(useSettings.getState().settings?.streamingRecheck).toBe(false));
-
-    // No Client ID: no connect button yet.
-    expect(within(setup).queryByRole("button", { name: "Connect your account" })).toBeNull();
-    const field = await within(setup).findByRole("textbox", { name: "Client ID" });
-    fireEvent.change(field, { target: { value: `  ${CLIENT} ` } });
-    fireEvent.click(within(setup).getByRole("button", { name: "Save" }));
-    expect(await within(setup).findByRole("button", { name: "Connect your account" })).toBeTruthy();
-    // Kept by the core (the keychain), never in settings or shown again.
-    expect(mock.account.clientId).toBe(CLIENT);
-    expect(JSON.stringify(useSettings.getState().settings)).not.toContain(CLIENT);
-    expect(within(setup).queryByRole("textbox", { name: "Client ID" })).toBeNull();
-    expect(within(setup).getByText("Saved on this computer")).toBeTruthy();
   });
 
-  it("refuses a Client ID that isn't one, and Remove takes it away", async () => {
-    await setUp({ importSources: ["streaming-account"] });
-    render(<LibraryImportSettings />);
-    const field = (await screen.findByRole("textbox", { name: "Client ID" })) as HTMLInputElement;
-    fireEvent.change(field, { target: { value: "not an id!" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(toasts().some((t) => t.includes("Client ID"))).toBe(true));
-    expect(mock.account.clientId).toBe("");
-    expect(field.value).toBe("not an id!");
+  it("reads the Client ID out of whatever was copied, or says what that is", () => {
+    const why = (t: string) => {
+      const r = readClientId(t);
+      return "why" in r ? r.why : r.id;
+    };
+    expect(why(` ${CLIENT}\n`)).toBe(CLIENT);
+    expect(why(`Client ID ${CLIENT}`)).toBe(CLIENT);
+    expect(why(`https://developer.example.com/dashboard/${CLIENT}/settings`)).toBe(CLIENT);
+    expect(why("https://developer.example.com/dashboard")).toMatch(/page address/);
+    expect(why("developer.example.com/dashboard")).toMatch(/page address/);
+    expect(why(`Client secret ${CLIENT}`)).toMatch(/Client secret\. Platter never needs it/);
+    expect(why(CLIENT.slice(0, 30))).toMatch(/This has 30/);
+    expect(why(`${CLIENT}0`)).toMatch(/isn't a Client ID/);
+    expect(why(`${CLIENT} ${CLIENT.replace("0", "f")}`)).toMatch(/isn't a Client ID/);
+    expect(why("Platter")).toMatch(/This has 7/);
+  });
 
-    mock.account.clientId = CLIENT;
-    mock.account.signedIn = true;
-    cleanup();
-    render(<LibraryImportSettings />);
-    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
-    expect(await screen.findByRole("textbox", { name: "Client ID" })).toBeTruthy();
+  it("says it under the field, and saves nothing", async () => {
+    await setUp({ importSources: ["streaming-account"] });
+    const setup = await settingsRow();
+    fireEvent.click(await within(setup).findByRole("button", { name: "Connect" }));
+    const field = within(setup).getByRole("textbox", { name: /Client ID/ });
+    fireEvent.change(field, { target: { value: "https://developer.example.com/dashboard" } });
+    expect(within(setup).getByRole("alert").textContent).toMatch(/That's a page address/);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    fireEvent.change(field, { target: { value: "" } });
+    expect(within(setup).queryByRole("alert")).toBeNull();
+    // Typing it by hand isn't interrupted; leaving it half done is said.
+    fireEvent.change(field, { target: { value: "0123" } });
+    expect(within(setup).queryByRole("alert")).toBeNull();
+    fireEvent.blur(field);
+    expect(within(setup).getByRole("alert").textContent).toMatch(/This has 4/);
     expect(mock.account.clientId).toBe("");
-    expect(mock.account.signedIn).toBe(false);
+  });
+
+  it("a Client ID that couldn't be kept says so and can be pasted again", async () => {
+    await setUp({ importSources: ["streaming-account"] });
+    const save = vi.spyOn(mock, "streamingAccountClientIdSet").mockRejectedValueOnce({ kind: "keychain", message: "The keychain is locked." });
+    const setup = await settingsRow();
+    fireEvent.click(await within(setup).findByRole("button", { name: "Connect" }));
+    fireEvent.change(within(setup).getByRole("textbox", { name: /Client ID/ }), { target: { value: CLIENT } });
+    await waitFor(() => expect(toasts().some((t) => t.includes("Couldn't save the Client ID"))).toBe(true));
+    const field = within(setup).getByRole("textbox", { name: /Client ID/ }) as HTMLInputElement;
+    await waitFor(() => expect(field.disabled).toBe(false));
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.change(field, { target: { value: CLIENT } });
+    await waitFor(() => expect(mock.account.signedIn).toBe(true));
+    save.mockRestore();
+  });
+
+  it("the wrong ID can be taken away again from the sign-in", async () => {
+    await setUp({ importSources: ["streaming-account"] });
+    mock.account.clientId = CLIENT;
+    mock.account.hold = true;
+    const setup = await settingsRow();
+    fireEvent.click(await within(setup).findByRole("button", { name: "Connect your account" }));
+    expect(await within(setup).findByText(/that was the Client secret/)).toBeTruthy();
+    fireEvent.click(within(setup).getByRole("button", { name: "Remove the Client ID" }));
+    expect(await within(setup).findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect([mock.account.clientId, mock.account.signedIn]).toEqual(["", false]);
   });
 
   it("signs out from Settings", async () => {
@@ -134,7 +193,7 @@ describe("the import page card", () => {
     const c = await card();
     expect(within(c).getByText(/Your listening history and other people's playlists can't come this way/)).toBeTruthy();
     await waitFor(async () => expect((await stateLine()).dataset.state).toBe("notSetUp"));
-    fireEvent.click(within(c).getByRole("button", { name: "Set up in Settings" }));
+    fireEvent.click(within(c).getByRole("button", { name: "Connect" }));
     expect(useRouter.getState().entries[useRouter.getState().entries.length - 1]?.route).toEqual({ name: "settings", page: "libraryImport" });
   });
 
@@ -241,6 +300,47 @@ describe("the import page card", () => {
     expect((await within(c).findByRole("alert")).textContent).toMatch(/offline/);
     fireEvent.click(within(c).getByRole("button", { name: "Try again" }));
     await waitFor(async () => expect((await stateLine()).dataset.state).toBe("connected"));
+  });
+});
+
+describe("kept in step by the server", () => {
+  beforeEach(async () => {
+    await setUp({ importSources: ["streaming-account"] });
+    mock.account.clientId = CLIENT;
+    mock.account.signedIn = true;
+  });
+
+  it("says so, on the card and in Settings", async () => {
+    mock.account.server = { name: "TheServer", keeps: true, silentSince: null };
+    render(<ImportPage />);
+    await waitFor(async () => expect((await stateLine()).textContent).toMatch(/Your server keeps it in step, so this can be closed\./));
+    expect(within(await card()).queryByText(/hasn't been heard from/)).toBeNull();
+    cleanup();
+    render(<LibraryImportSettings />);
+    expect(await screen.findByText(/Your server does it, also with Platter closed\./)).toBeTruthy();
+  });
+
+  it("doesn't say so with Keep in step off", async () => {
+    mock.account.server = { name: "TheServer", keeps: false, silentSince: null };
+    render(<ImportPage />);
+    await waitFor(async () => expect((await stateLine()).dataset.state).toBe("connected"));
+    expect((await stateLine()).textContent).not.toMatch(/keeps it in step/);
+  });
+
+  it("a server quiet for a day is named with the day", async () => {
+    mock.account.server = { name: "TheServer", keeps: true, silentSince: new Date(2026, 11, 28, 12).getTime() };
+    render(<ImportPage />);
+    expect(await within(await card()).findByText(/Your server hasn't been heard from since Dec 28, 2026\. New music in your account waits until it's back on\./)).toBeTruthy();
+    expect((await stateLine()).textContent).not.toMatch(/keeps it in step/);
+  });
+
+  it("a server that turned it down says why, and what happens instead", async () => {
+    mock.account.serverSaid = "Platter Bridge uses a different Plex server than this device.";
+    render(<ImportPage />);
+    expect(await within(await card()).findByText("Kept in step only while Platter is open here. Platter Bridge uses a different Plex server than this device.")).toBeTruthy();
+    cleanup();
+    render(<LibraryImportSettings />);
+    expect(await screen.findByText(/Platter has to be open for it\./)).toBeTruthy();
   });
 });
 

@@ -91,6 +91,13 @@ pub struct BridgeConfig {
     /// isn't linked to it a second time by account. Empty from older builds.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub device: String,
+    /// How the connected streaming account is kept in step, for the Bridge
+    /// that does it (`crate::import::server`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<crate::import::server::Prefs>,
+    /// When that was last changed on this device (unix ms, 0 when it wasn't).
+    #[serde(default)]
+    pub import_at: i64,
 }
 
 /// When the Bridge transcribes (in the computer's time zone).
@@ -245,6 +252,10 @@ pub struct BridgeStatus {
     /// and computers don't need one set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staging_folder: Option<String>,
+    /// The connected streaming account it keeps in step. None from a Bridge
+    /// that has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<crate::import::server::Line>,
 }
 
 /// One message.
@@ -262,6 +273,9 @@ pub enum Msg {
         /// It can run the daily look for followed artists (`crate::radar::bridge`).
         #[serde(default)]
         radar: bool,
+        /// It can keep a connected streaming account in step (`crate::import::server`).
+        #[serde(default)]
+        imports: bool,
         /// It does a whole Lidarr job in one message ([`Msg::Ask`]).
         #[serde(default)]
         asks: bool,
@@ -301,6 +315,11 @@ pub enum Msg {
     RadarPlan(Box<RadarPlan>),
     /// From the Bridge: what its daily look asked for lately.
     RadarMade { records: Vec<RequestRecord> },
+    /// From a device: something about the connected streaming account the
+    /// Bridge keeps in step (`crate::import::server`).
+    Import { id: u64, ask: Box<crate::import::server::Request> },
+    /// The answer, as JSON. A refusal comes back as [`Msg::Failed`].
+    ImportAnswer { id: u64, body: String },
     /// From a computer: the songs it has lyrics for already (its own or
     /// transcribed), so the Bridge doesn't transcribe them. Ids only.
     LyricsHave { ids: Vec<String> },
@@ -411,6 +430,8 @@ impl Msg {
             Msg::WavesProgress(_) => "wavesProgress",
             Msg::RadarPlan(_) => "radarPlan",
             Msg::RadarMade { .. } => "radarMade",
+            Msg::Import { .. } => "import",
+            Msg::ImportAnswer { .. } => "importAnswer",
             Msg::LyricsHave { .. } => "lyricsHave",
             Msg::LyricsWant { .. } => "lyricsWant",
             Msg::SyncHello(_) => "syncHello",

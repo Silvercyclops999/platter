@@ -48,8 +48,9 @@ use crate::identity::fold::{fold_album, fold_artist};
 use crate::lidarr::waves::QueuedGet;
 
 /// Where step 1 says to request a file: a streaming service's privacy page
-/// (account data) and Google Takeout. The page opens these and no others.
-pub const REQUEST_PAGES: [&str; 2] = ["https://www.spotify.com/account/privacy/", "https://takeout.google.com/"];
+/// (account data) and Google Takeout, and where the user makes the developer
+/// app that connects an account. The page opens these and no others.
+pub const REQUEST_PAGES: [&str; 3] = ["https://www.spotify.com/account/privacy/", "https://takeout.google.com/", "https://developer.spotify.com/dashboard/create"];
 
 /// What the page says for an album nothing could be found for.
 pub const NOT_FOUND: &str = "Lidarr couldn't find it";
@@ -133,8 +134,30 @@ pub fn mark_brought(c: &Connection, source: &str, now_ms: i64) -> AppResult<()> 
     hand_over(c, DOWNLOAD, ACCOUNT)
 }
 
+/// Whether the user brought a source over, also while the server keeps it.
+pub fn is_brought(c: &Connection, source: &str) -> AppResult<bool> {
+    Ok(c.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [source], |r| r.get(0))?)
+}
+
+/// Whether a playlist of the account's is on the server by name already, and
+/// not one this device made there.
+pub fn lists_there(c: &Connection) -> AppResult<bool> {
+    let mut st = c.prepare("SELECT playlist_id FROM import_bring_lists WHERE playlist_id IS NOT NULL")?;
+    let made: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let made: HashSet<String> = made.iter().map(|id| crate::db::playlists::resolve_id(c, id)).collect::<AppResult<_>>()?;
+    let mut st = c.prepare("SELECT id, title FROM playlists")?;
+    let mut has = c.prepare("SELECT EXISTS (SELECT 1 FROM import_playlists WHERE source = ?1 AND name_key = ?2)")?;
+    for p in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, title) = p?;
+        if !made.contains(&id) && has.query_row(params![ACCOUNT, store::name_key(&title)], |r| r.get(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A service's data download, and the same service through a connected account.
-const DOWNLOAD: &str = "streaming";
+pub const DOWNLOAD: &str = "streaming";
 const ACCOUNT: &str = super::account::SOURCE;
 
 /// The playlists `from` made that `to` has too go on as `to`'s, with the
@@ -181,10 +204,61 @@ fn hand_over(c: &Connection, from: &str, to: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Sources brought over, oldest first.
+/// Sources brought over that count here, oldest first.
 pub fn brought(c: &Connection) -> AppResult<Vec<String>> {
-    let mut st = c.prepare_cached("SELECT source FROM import_bring_sources ORDER BY brought_at, source")?;
+    let mut st = c.prepare_cached(&format!("SELECT source FROM import_bring_sources WHERE source IN {BROUGHT} ORDER BY brought_at, source"))?;
     Ok(st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
+}
+
+/// The server keeps the connected account in step now: nothing here counts
+/// for it any more. What was sent goes back to a data download that has the
+/// same lists. Returns the albums on the queue here only for the account.
+fn leave_to_server(c: &mut Connection) -> AppResult<Vec<BringAlbum>> {
+    let tx = c.transaction()?;
+    let has = |s: &str| tx.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [s], |r| r.get::<_, bool>(0));
+    if has(DOWNLOAD)? && has(ACCOUNT)? {
+        // The likes are the server's from here, so the download's still
+        // don't count.
+        let likes = crate::db::store::kv_get(&tx, ACCOUNT_LIKES)?;
+        forget(&tx, ACCOUNT)?;
+        if let Some(v) = likes {
+            crate::db::store::kv_set(&tx, ACCOUNT_LIKES, &v)?;
+        }
+    } else {
+        tx.execute("DELETE FROM import_bring_sources WHERE source = ?1", [ACCOUNT])?;
+    }
+    let only = albums(&tx, &LeftOut::default())?.into_iter().filter(|a| a.unwanted() && matches!(a.state, AlbumState::Picking | AlbumState::Asked)).collect();
+    tx.commit()?;
+    Ok(only)
+}
+
+/// What the server brought over from the account, as its page says: a data
+/// download here doesn't do the same again.
+pub fn server_has(c: &Connection, likes: bool, lists: &[String]) -> AppResult<()> {
+    use crate::db::store::kv_set;
+    let keys: Vec<String> = lists.iter().map(|l| store::name_key(l)).collect();
+    kv_set(c, AWAY_LISTS, &serde_json::to_string(&keys).map_err(|e| AppError::Internal(e.to_string()))?)?;
+    if likes { kv_set(c, ACCOUNT_LIKES, "1") } else { Ok(()) }
+}
+
+/// A data download was brought over here, and it isn't known yet what the
+/// server has of the same.
+pub fn server_unknown(c: &Connection) -> AppResult<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1) AND NOT EXISTS (SELECT 1 FROM kv WHERE key = ?2)",
+        params![DOWNLOAD, AWAY_LISTS],
+        |r| r.get(0),
+    )?)
+}
+
+/// The server doesn't have the account any more. It counts here again once
+/// it's brought over again.
+pub fn server_gone(c: &Connection) -> AppResult<()> {
+    c.execute("DELETE FROM kv WHERE key IN (?1, ?2)", [super::server::AWAY_KEY, AWAY_LISTS])?;
+    if !c.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [ACCOUNT], |r| r.get::<_, bool>(0))? {
+        c.execute("DELETE FROM kv WHERE key = ?1", [ACCOUNT_LIKES])?;
+    }
+    Ok(())
 }
 
 /// Forget what bringing a source over kept (`store::forget` calls it).
@@ -205,7 +279,7 @@ pub fn forget(c: &Connection, source: &str) -> AppResult<()> {
 
 // ------------------------------------------------------------------ step 2
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
     pub total: u64,
@@ -213,8 +287,8 @@ pub struct Counts {
 }
 
 /// What the files brought, against the library.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Summary {
     pub sources: Vec<String>,
     pub liked: Counts,
@@ -294,27 +368,64 @@ pub fn sentence(s: &Summary) -> String {
     out
 }
 
-const BROUGHT: &str = "(SELECT source FROM import_bring_sources)";
+/// The sources brought over that count here: not the connected account
+/// while the server keeps it in step ([`super::server::AWAY_KEY`]). Its rows
+/// still stand in for the download's, as below.
+macro_rules! brought_sql {
+    () => {
+        "(SELECT source FROM import_bring_sources WHERE source <> 'streaming-account' OR NOT EXISTS (SELECT 1 FROM kv WHERE key = 'bring.away'))"
+    };
+}
+const BROUGHT: &str = brought_sql!();
+/// Whether the connected account is brought over, here or by the server.
+macro_rules! account_sql {
+    () => {
+        "(EXISTS (SELECT 1 FROM import_bring_sources WHERE source = 'streaming-account') OR EXISTS (SELECT 1 FROM kv WHERE key = 'bring.away'))"
+    };
+}
+/// The playlists the server brought over (JSON list of folded names), so a
+/// data download here leaves those to it.
+const AWAY_LISTS: &str = "bring.awayLists";
 
 /// The brought sources' likes. A data download is a picture of the account
 /// from the day it was made: once the connected account's own likes are
 /// read, the download's are out of date and don't count.
-const LIKES: &str = "(SELECT x.source, x.song_id, x.position FROM import_likes x
-                      WHERE x.source IN (SELECT source FROM import_bring_sources) AND NOT (x.source = 'streaming'
-                        AND EXISTS (SELECT 1 FROM import_bring_sources WHERE source = 'streaming-account')
+const LIKES: &str = concat!(
+    "(SELECT x.source, x.song_id, x.position FROM import_likes x
+                      WHERE x.source IN ",
+    brought_sql!(),
+    " AND NOT (x.source = 'streaming'
+                        AND ",
+    account_sql!(),
+    "
                         AND (EXISTS (SELECT 1 FROM import_likes WHERE source = 'streaming-account')
-                          OR EXISTS (SELECT 1 FROM kv WHERE key = 'bring.accountLikes'))))";
+                          OR EXISTS (SELECT 1 FROM kv WHERE key = 'bring.accountLikes'))))"
+);
 /// Their playlists: the download's count when the account doesn't have one
 /// of that name (another person's playlist, or one deleted since).
-const LISTS: &str = "(SELECT x.id, x.source, x.name, x.name_key FROM import_playlists x
-                      WHERE x.source IN (SELECT source FROM import_bring_sources) AND NOT (x.source = 'streaming'
-                        AND EXISTS (SELECT 1 FROM import_bring_sources WHERE source = 'streaming-account')
-                        AND EXISTS (SELECT 1 FROM import_playlists y WHERE y.source = 'streaming-account' AND y.name_key = x.name_key)))";
+const LISTS: &str = concat!(
+    "(SELECT x.id, x.source, x.name, x.name_key FROM import_playlists x
+                      WHERE x.source IN ",
+    brought_sql!(),
+    " AND NOT (x.source = 'streaming'
+                        AND ",
+    account_sql!(),
+    "
+                        AND (EXISTS (SELECT 1 FROM import_playlists y WHERE y.source = 'streaming-account' AND y.name_key = x.name_key)
+                          OR EXISTS (SELECT 1 FROM json_each((SELECT value FROM kv WHERE key = 'bring.awayLists')) j WHERE j.value = x.name_key))))"
+);
 /// Their saved albums, as for likes.
-const SAVED: &str = "(SELECT x.source, x.artist, x.album, x.artist_fold, x.album_fold, x.found FROM import_albums x
-                      WHERE x.source IN (SELECT source FROM import_bring_sources) AND NOT (x.source = 'streaming'
-                        AND EXISTS (SELECT 1 FROM import_bring_sources WHERE source = 'streaming-account')
-                        AND EXISTS (SELECT 1 FROM import_albums WHERE source = 'streaming-account')))";
+const SAVED: &str = concat!(
+    "(SELECT x.source, x.artist, x.album, x.artist_fold, x.album_fold, x.found FROM import_albums x
+                      WHERE x.source IN ",
+    brought_sql!(),
+    " AND NOT (x.source = 'streaming'
+                        AND ",
+    account_sql!(),
+    "
+                        AND (EXISTS (SELECT 1 FROM import_albums WHERE source = 'streaming-account')
+                          OR EXISTS (SELECT 1 FROM kv WHERE key = 'bring.away'))))"
+);
 
 /// The songs a brought source's likes or playlists want.
 fn wanted() -> String {
@@ -327,9 +438,13 @@ fn wanted() -> String {
 /// The sources whose likes count (see [`LIKES`]).
 pub fn liking(c: &Connection) -> AppResult<Vec<String>> {
     let live: bool =
-        c.query_row("SELECT EXISTS (SELECT 1 FROM import_likes WHERE source = ?1) OR EXISTS (SELECT 1 FROM kv WHERE key = ?2)", params![ACCOUNT, ACCOUNT_LIKES], |r| r.get(0))?;
+        c.query_row(
+            concat!("SELECT ", account_sql!(), " AND (EXISTS (SELECT 1 FROM import_likes WHERE source = ?1) OR EXISTS (SELECT 1 FROM kv WHERE key = ?2))"),
+            params![ACCOUNT, ACCOUNT_LIKES],
+            |r| r.get(0),
+        )?;
     let mut all = brought(c)?;
-    if live && all.iter().any(|s| s == ACCOUNT) {
+    if live {
         all.retain(|s| s != DOWNLOAD);
     }
     Ok(all)
@@ -474,6 +589,8 @@ pub struct ListPlan {
     /// None: make it.
     pub playlist_id: Option<String>,
     pub add: Vec<String>,
+    /// Songs it has already, when it's one found on the server.
+    pub has: Vec<String>,
 }
 
 /// What goes to the server now.
@@ -486,7 +603,7 @@ pub struct Plan {
 
 impl Plan {
     pub fn is_empty(&self) -> bool {
-        self.likes.iter().all(|(_, v)| v.is_empty()) && self.lists.iter().all(|l| l.add.is_empty())
+        self.likes.iter().all(|(_, v)| v.is_empty()) && self.lists.iter().all(|l| l.add.is_empty() && l.has.is_empty())
     }
 }
 
@@ -586,11 +703,11 @@ pub fn plan(c: &Connection, like_arrivals: bool, fill_arrivals: bool, explicit_o
             let made: Option<(Option<String>, bool)> = c
                 .query_row("SELECT playlist_id, gone FROM import_bring_lists WHERE target = ?1", [&target], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
-            let (playlist_id, gone) = made.unwrap_or((None, false));
+            let (mut playlist_id, gone) = made.unwrap_or((None, false));
             if gone {
                 continue;
             }
-            let add = fresh(
+            let mut add = fresh(
                 c,
                 &format!(
                     "SELECT s.track_id FROM import_playlist_items i JOIN import_songs s ON s.id = i.song_id JOIN tracks t ON t.id = s.track_id
@@ -600,8 +717,16 @@ pub fn plan(c: &Connection, like_arrivals: bool, fill_arrivals: bool, explicit_o
                 &target,
                 explicit_ok,
             )?;
-            if !add.is_empty() {
-                out.lists.push(ListPlan { target, name, playlist_id, add });
+            let mut has = Vec::new();
+            if playlist_id.is_none() && !add.is_empty() {
+                let want: HashSet<String> = add.iter().cloned().collect();
+                if let Some((id, there)) = same_list(c, &name, &want)? {
+                    add.retain(|t| !there.contains(t));
+                    (playlist_id, has) = (Some(id), there);
+                }
+            }
+            if !add.is_empty() || !has.is_empty() {
+                out.lists.push(ListPlan { target, name, playlist_id, add, has });
             }
         }
     }
@@ -653,6 +778,32 @@ pub fn fit_title(name: &str) -> String {
     };
     let base: String = base.chars().take(max - tail.chars().count()).collect();
     format!("{}{tail}", base.trim_end())
+}
+
+/// A playlist on the server already that's this list, made by another device
+/// or by hand: the same name, not another list's, and at least half its songs
+/// on this one. Filling it beats making a second one. With it, the songs of
+/// `want` it has.
+fn same_list(c: &Connection, name: &str, want: &HashSet<String>) -> AppResult<Option<(String, Vec<String>)>> {
+    let key = store::name_key(&fit_title(name));
+    let taken: HashSet<String> = {
+        let mut st = c.prepare_cached("SELECT playlist_id FROM import_bring_lists WHERE playlist_id IS NOT NULL")?;
+        let ids: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        ids.iter().map(|p| crate::db::playlists::resolve_id(c, p)).collect::<AppResult<_>>()?
+    };
+    let mut st = c.prepare_cached("SELECT id, title FROM playlists WHERE smart = 0 ORDER BY pk")?;
+    let all: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for (id, title) in all {
+        if store::name_key(&title) != key || taken.contains(&crate::db::playlists::resolve_id(c, &id)?) {
+            continue;
+        }
+        let songs: HashSet<String> = crate::db::playlists::items(c, &id)?.into_iter().map(|i| i.track_id).collect();
+        let has: Vec<String> = songs.iter().filter(|s| want.contains(*s)).cloned().collect();
+        if !has.is_empty() && has.len() * 2 >= songs.len() {
+            return Ok(Some((id, has)));
+        }
+    }
+    Ok(None)
 }
 
 /// Note whether a send left anything for the next look (see [`UNSENT`]).
@@ -739,7 +890,7 @@ pub fn rematch(c: &mut Connection, ranks: HashMap<String, Rank>, now_ms: i64) ->
 
 // ------------------------------------------------------------------ step 3
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AlbumState {
     /// Not asked for yet.
@@ -777,7 +928,7 @@ impl AlbumState {
 }
 
 /// Which Get an album goes with.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Group {
     /// Saved whole, or wanted for two or more songs: these go first.
@@ -1089,6 +1240,47 @@ fn got_all(c: &Connection) -> AppResult<Vec<String>> {
     Ok(crate::db::store::kv_get(c, GOT_ALL)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
 }
 
+/// Whether Get was pressed for everything a source brought.
+pub fn gets_new(c: &Connection, source: &str) -> AppResult<bool> {
+    Ok(got_all(c)?.iter().any(|s| s == source))
+}
+
+/// From here on these sources' new albums are got by themselves.
+pub fn note_got_all(c: &Connection, sources: &[String]) -> AppResult<()> {
+    let mut got = got_all(c)?;
+    got.extend_from_slice(sources);
+    got.sort();
+    got.dedup();
+    let json = serde_json::to_string(&got).map_err(|e| AppError::Internal(e.to_string()))?;
+    crate::db::store::kv_set(c, GOT_ALL, &json)
+}
+
+/// The albums the user asked for, left for later or took off the queue
+/// (key, artist, album, state), for another device to go on with. What
+/// Lidarr or MusicBrainz said is looked up again there.
+pub fn album_choices(c: &Connection) -> AppResult<Vec<(String, String, String, String)>> {
+    let mut st = c.prepare("SELECT key, artist, album, state FROM import_bring_albums WHERE state NOT IN ('protected', 'blocked') ORDER BY asked_at, rowid")?;
+    Ok(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?)
+}
+
+/// Joins [`album_choices`] from another device to what's here. An album
+/// here already keeps its own row.
+pub fn take_album_choices(c: &Connection, albums: &[(String, String, String, String)], now_ms: i64) -> AppResult<()> {
+    let mut ins = c.prepare("INSERT OR IGNORE INTO import_bring_albums (key, artist, album, asked_at, state) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+    for (i, (key, artist, album, state)) in albums.iter().enumerate() {
+        let state = match state.as_str() {
+            HELD => HELD,
+            TAKEN_OFF => TAKEN_OFF,
+            PICKING_BY_HAND | ASKED_BY_HAND => PICKING_BY_HAND,
+            "picking" | "asked" => "picking",
+            // Not found: looked for again when the user asks.
+            _ => continue,
+        };
+        ins.execute(params![key, artist, album, now_ms + i as i64, state])?;
+    }
+    Ok(())
+}
+
 /// The album keys these sources' missing songs and saved albums want.
 fn album_keys_of(c: &Connection, sources: &[String]) -> AppResult<HashSet<String>> {
     let mut out = HashSet::new();
@@ -1112,7 +1304,8 @@ fn album_keys_of(c: &Connection, sources: &[String]) -> AppResult<HashSet<String
 }
 
 /// Which albums to get.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Ask {
     /// The ones that go first. The one-song albums there are now wait for
     /// [`Ask::Singles`].
@@ -1337,6 +1530,24 @@ impl Bring {
         self.status().await
     }
 
+    /// Nothing is sent while this is held.
+    pub async fn quiet(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lock.lock().await
+    }
+
+    /// The server keeps the connected account in step now: its albums leave
+    /// the queue here, since the server asks for them.
+    pub async fn leave_to_server(&self) -> AppResult<()> {
+        let only = self.db().write_async(leave_to_server).await?;
+        for a in only {
+            if let Some(rg) = &a.release_group_id {
+                self.inner.getter.unqueue(rg)?;
+            }
+            self.db().write_async(move |c| Ok(c.execute("DELETE FROM import_bring_albums WHERE key = ?1", [&a.key])?)).await?;
+        }
+        Ok(())
+    }
+
     /// Send what was found, leaving what didn't go for the next look.
     async fn send_now(&self) {
         if let Err(e) = self.send().await {
@@ -1401,7 +1612,15 @@ impl Bring {
             }
         }
         for l in plan.lists {
-            let ListPlan { target, name, playlist_id, add } = l;
+            let ListPlan { target, name, playlist_id, add, has } = l;
+            if let (Some(id), false) = (&playlist_id, has.is_empty()) {
+                tracing::info!(playlist = %name, "bring over: the server has this playlist already, filling it");
+                let (t, n, id) = (target.clone(), name.clone(), id.clone());
+                self.db().write_async(move |c| record(c, &t, Some((&n, &id)), &has, &[])).await?;
+                if add.is_empty() {
+                    continue;
+                }
+            }
             match playlist_id {
                 None => match self.inner.server.create(&fit_title(&name), add.clone()).await {
                     Ok(id) => {
@@ -1545,12 +1764,7 @@ impl Bring {
                 // albums come by themselves from here on.
                 let rest = !matches!(ask, Ask::These(_)) && !albums(c, &left)?.iter().any(|a| a.state == AlbumState::Missing && a.group == Group::Main);
                 if rest {
-                    let mut got = got_all(c)?;
-                    got.extend(brought(c)?);
-                    got.sort();
-                    got.dedup();
-                    let json = serde_json::to_string(&got).map_err(|e| AppError::Internal(e.to_string()))?;
-                    crate::db::store::kv_set(c, GOT_ALL, &json)?;
+                    note_got_all(c, &brought(c)?)?;
                 }
                 Ok(())
             })

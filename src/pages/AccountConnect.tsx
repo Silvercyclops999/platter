@@ -12,13 +12,15 @@ import { Switch } from "../components/Switch";
 import { backend } from "../lib/backend";
 import { useDomId } from "../lib/domId";
 import type { AccountStatus } from "../lib/importTypes";
-import { ACCOUNT_TEXT } from "../lib/importStrings";
+import { ACCOUNT_TEXT, CONNECT_PAGE } from "../lib/importStrings";
 import { nav } from "../stores/router";
 import { copyLink } from "../stores/share";
 import { updateSettings, useSettings } from "../stores/settings";
 import { toast } from "../stores/toasts";
 import { failText } from "../lib/errorText";
 import { importChanged } from "./importShared";
+import "./artist-info-settings.css";
+import "./library-import.css";
 
 export const ACCOUNT_SOURCE = "streaming-account";
 
@@ -102,7 +104,7 @@ export function useAccount(): AccountControls {
     setClientId: async (id) => {
       try {
         take(await backend.streamingAccountClientIdSet(id));
-        toast.info(id ? "Client ID saved" : "Client ID removed");
+        if (!id) toast.info("Client ID removed");
         return true;
       } catch (e) {
         toast.error(failText("Couldn't save the Client ID", e));
@@ -116,7 +118,7 @@ export function useAccount(): AccountControls {
 export function accountLine(s: AccountStatus): string {
   switch (s.state) {
     case "notSetUp":
-      return "Add your developer app's Client ID in Settings to connect.";
+      return "Not connected yet.";
     case "signedOut":
       return "Not connected.";
     case "signingIn":
@@ -129,9 +131,12 @@ export function accountLine(s: AccountStatus): string {
       const who = s.name ? `Connected as ${s.name}.` : "Connected.";
       const when = s.lastRead
         ? ` Last read ${day(s.lastRead)}, ${clock(s.lastRead)}.`
-        : " Your music hasn't been read yet.";
+        : s.server
+          ? " Your server is reading your music. It shows up here when it's done."
+          : " Your music hasn't been read yet.";
+      const kept = s.server?.keeps && !s.server.silentSince ? " Your server keeps it in step, so this can be closed." : "";
       const more = s.moreAccess ? " Sign in again to bring your liked songs, saved albums and followed artists too." : "";
-      return `${who}${when}${more}${s.message ? ` ${s.message}` : ""}`;
+      return `${who}${when}${kept}${more}${s.message ? ` ${s.message}` : ""}`;
     }
     case "refused":
       return s.message ?? "The service refused the sign-in. Try again.";
@@ -144,6 +149,13 @@ export function accountLine(s: AccountStatus): string {
     case "offline":
       return s.message ?? "You're offline.";
   }
+}
+
+/** Something about the server that keeps it in step, or could. */
+export function serverLine(s: AccountStatus): string | null {
+  if (s.server?.silentSince) return `Your server hasn't been heard from since ${day(s.server.silentSince)}. New music in your account waits until it's back on. If it's gone for good, unpair it in Settings > Bridge.`;
+  if (s.serverSaid) return `Kept in step only while Platter is open here. ${s.serverSaid}`;
+  return null;
 }
 
 /** The followed artists Platter couldn't be sure of. */
@@ -176,7 +188,7 @@ export function AccountButtons({
           size="sm"
           onClick={() => nav.go({ name: "settings", page: "libraryImport" })}
         >
-          Set up in Settings
+          Connect
         </Button>
       );
     case "signedOut":
@@ -268,6 +280,11 @@ export function AccountCard() {
         ) : (
           <Skeleton width="60%" height={16} />
         )}
+        {s && serverLine(s) && (
+          <p className="import-account__state import-account__state--alert" role="status">
+            {serverLine(s)}
+          </p>
+        )}
         {s && unmatchedLine(s) && <p className="import-account__cant">{unmatchedLine(s)}</p>}
       </div>
       <div className="import-account__actions">
@@ -277,97 +294,139 @@ export function AccountCard() {
   );
 }
 
+/** What was pasted: the Client ID in it, or what it is instead. */
+export function readClientId(text: string): { id: string } | { why: string; part?: boolean } {
+  const t = text.trim();
+  if (/secret/i.test(t)) return { why: "That's the Client secret. Platter never needs it. Copy the Client ID above it." };
+  // On its own, after its label, or in the address of the app's page.
+  const found = [...new Set(t.match(/(?<![0-9a-z])[0-9a-f]{32}(?![0-9a-z])/gi) ?? [])];
+  if (found.length === 1) return { id: found[0] };
+  if (/^https?:\/\//i.test(t) || /^[\w-]+(\.[\w-]+)+\//.test(t))
+    return { why: "That's a page address. The Client ID is on your app's page: 32 letters and digits." };
+  if (/^[0-9a-z]+$/i.test(t) && t.length < 32) return { part: true, why: `A Client ID is 32 letters and digits. This has ${t.length}, so some of it is missing.` };
+  return { why: "That isn't a Client ID. It's 32 letters and digits, on your app's page." };
+}
+
+const open = (url: string) => void backend.importOpenLink(url).catch((e) => toast.error(failText("Couldn't open the page", e)));
+
 /**
- * The Client ID: a field until one is kept, then "Remove". It goes to the
- * keychain on this device and never comes back to the UI.
+ * Connecting, before there's a Client ID. One button opens the page where
+ * the developer app is made; under it are the values to paste, in the
+ * form's order, and one field for the Client ID that comes back. A good
+ * one is kept as soon as it's pasted and the sign-in opens.
  */
-function ClientIdControl({ a, labelledBy, describedBy }: { a: AccountControls; labelledBy: string; describedBy: string }) {
+function ConnectSteps({ a, zip, onKept }: { a: AccountControls; zip: boolean; onKept: () => void }) {
+  const id = useDomId();
+  const [started, setStarted] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  if (!a.status) return <Skeleton width={260} height={32} />;
-  if (a.status.state !== "notSetUp") {
-    return (
-      <span className="import-account__saved">
-        <span className="import-account__saved-note">Saved on this computer</span>
-        <Button size="sm" onClick={() => void a.setClientId(null)}>
-          Remove
-        </Button>
-      </span>
-    );
-  }
+  /** Typed by hand it's too short until the end: said once they leave the field. */
+  const [left, setLeft] = useState(false);
+  const uri = a.status?.redirectUri ?? "http://127.0.0.1:8000/callback";
+  const got = text.trim() ? readClientId(text) : null;
+  const why = got && "why" in got && (!got.part || left) ? got.why : null;
+  const start = () => {
+    setStarted(true);
+    open(CONNECT_PAGE);
+  };
+  const change = (v: string) => {
+    setText(v);
+    const r = readClientId(v);
+    if (busy || !("id" in r)) return;
+    setBusy(true);
+    void a.setClientId(r.id).then((ok) => {
+      setBusy(false);
+      if (!ok) return;
+      onKept();
+      void a.signIn();
+    });
+  };
   return (
-    <form
-      className="info-key"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!text.trim()) return;
-        setBusy(true);
-        void a.setClientId(text.trim()).then((ok) => {
-          setBusy(false);
-          if (ok) setText("");
-        });
-      }}
-    >
-      <input
-        type="text"
-        className="info-key__field import-account__client"
-        value={text}
-        maxLength={64}
-        placeholder="Client ID"
-        spellCheck={false}
-        autoComplete="off"
-        aria-labelledby={labelledBy}
-        aria-describedby={describedBy}
-        onChange={(e) => setText(e.target.value)}
-      />
-      <Button size="sm" type="submit" disabled={busy || !text.trim()}>
-        Save
-      </Button>
-    </form>
+    <div className="connect" data-testid="account-connect">
+      <p className="connect__needs">{ACCOUNT_TEXT.needs}{zip && ` ${ACCOUNT_TEXT.noPlan}`}</p>
+      <div className="connect__start">
+        <Button variant={started ? "secondary" : "primary"} onClick={start}>
+          {started ? "Open the page again" : "Connect"}
+        </Button>
+        {zip && (
+          <Button variant="ghost" onClick={() => open(ACCOUNT_TEXT.zip.url)}>
+            {ACCOUNT_TEXT.zip.label}
+          </Button>
+        )}
+      </div>
+      {started && (
+        <ol className="connect__steps">
+          <li>
+            <p className="connect__step">Fill in the page that opened with these.</p>
+            <dl className="connect__values">
+              {[...ACCOUNT_TEXT.form, { label: "Redirect URI", value: uri }].map((f) => (
+                <div key={f.label} className="connect__value">
+                  <dt>{f.label}</dt>
+                  <dd>{f.value}</dd>
+                  <Button size="sm" variant="ghost" aria-label={`Copy ${f.label}`} onClick={() => void copyLink(f.value, `${f.label} copied`)}>
+                    Copy
+                  </Button>
+                </div>
+              ))}
+            </dl>
+            <p className="connect__hint">Leave the website empty, tick Web API and the terms, then choose Save.</p>
+          </li>
+          <li>
+            <label className="connect__step" htmlFor={`${id}-cid`}>
+              Paste the Client ID it shows you
+            </label>
+            <input
+              id={`${id}-cid`}
+              type="text"
+              className="setting-text connect__field"
+              value={text}
+              placeholder="Client ID"
+              spellCheck={false}
+              autoComplete="off"
+              autoCapitalize="none"
+              disabled={busy}
+              aria-invalid={!!why}
+              aria-describedby={`${id}-cid-d`}
+              onPaste={() => setLeft(true)}
+              onFocus={() => setLeft(false)}
+              onBlur={() => setLeft(true)}
+              onChange={(e) => change(e.target.value)}
+            />
+            <p id={`${id}-cid-d`} className={why ? "connect__why" : "connect__hint"} role={why ? "alert" : undefined}>
+              {why ?? "The sign-in opens by itself. Then your music comes over."}
+            </p>
+          </li>
+        </ol>
+      )}
+    </div>
   );
 }
 
-/** Settings > Library import, under the account source once it's on. */
-export function AccountSetup() {
+/**
+ * The connection: how to make it, then where it stands and its settings.
+ * `zip`: offer the data file as the other way, where nothing else does.
+ */
+export function AccountSetup({ zip = true }: { zip?: boolean }) {
   const id = useDomId();
   const a = useAccount();
   const recheck = useSettings((s) => s.settings?.streamingRecheck);
-  const uri = a.status?.redirectUri ?? "http://127.0.0.1:8000/callback";
-  return (
-    <div className="import-account-setup" data-testid="account-setup">
-      <div className="setting-row">
-        <div className="setting-row__text">
-          <div id={`${id}-cid`} className="setting-row__title">
-            Client ID
-          </div>
-          <p id={`${id}-cid-d`} className="setting-row__desc">
-            From your app's page on the developer dashboard. Kept in this
-            computer's keychain.
-          </p>
-        </div>
-        <div className="setting-row__control">
-          <ClientIdControl a={a} labelledBy={`${id}-cid`} describedBy={`${id}-cid-d`} />
-        </div>
+  const s = a.status;
+  const root = useRef<HTMLDivElement>(null);
+  if (!s || s.state === "notSetUp")
+    return (
+      <div ref={root} tabIndex={-1} className="import-account-setup" data-testid="account-setup">
+        {/* The field goes away once it's kept: the keyboard stays here. */}
+        {s ? <ConnectSteps a={a} zip={zip} onKept={() => root.current?.focus()} /> : <Skeleton width="60%" height={32} />}
       </div>
-      <div className="setting-row">
-        <div className="setting-row__text">
-          <div id={`${id}-uri`} className="setting-row__title">
-            Redirect URI
-          </div>
-          <p id={`${id}-uri-d`} className="setting-row__desc">
-            Add this exactly in your app's settings.
-          </p>
-        </div>
-        <div className="setting-row__control import-account__uri">
-          <code aria-labelledby={`${id}-uri`}>{uri}</code>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => void copyLink(uri, "Redirect URI copied")}
-          >
-            Copy
-          </Button>
-        </div>
+    );
+  return (
+    <div ref={root} tabIndex={-1} className="import-account-setup" data-testid="account-setup">
+      <div className="import-source__actions">
+        <AccountButtons a={a} inSettings />
+        <span className="import-source__busy" role="status" data-state={s.state}>
+          {accountLine(s)} {serverLine(s)}
+          {s.state === "signingIn" && " If the page there says the client is invalid, that was the Client secret: choose Remove below and paste the Client ID."}
+        </span>
       </div>
       <div className="setting-row" data-setting="streamingRecheck">
         <div className="setting-row__text">
@@ -375,8 +434,8 @@ export function AccountSetup() {
             Keep in step
           </div>
           <p id={`${id}-re-d`} className="setting-row__desc">
-            While Platter runs, look for new likes, albums and playlist songs
-            every hour. Synced.
+            Look for new likes, albums and playlist songs every hour.{" "}
+            {s.server ? "Your server does it, also with Platter closed." : "Platter has to be open for it."} Synced.
           </p>
         </div>
         <div className="setting-row__control">
@@ -392,17 +451,16 @@ export function AccountSetup() {
           )}
         </div>
       </div>
-      <div className="import-source__actions">
-        <AccountButtons a={a} inSettings />
-        {a.status && a.status.state !== "notSetUp" && (
-          <span
-            className="import-source__busy"
-            role="status"
-            data-state={a.status.state}
-          >
-            {accountLine(a.status)}
-          </span>
-        )}
+      <div className="setting-row">
+        <div className="setting-row__text">
+          <div className="setting-row__title">Client ID</div>
+          <p className="setting-row__desc">Your developer app's. Kept in this device's keychain.</p>
+        </div>
+        <div className="setting-row__control">
+          <Button size="sm" aria-label="Remove the Client ID" onClick={() => void a.setClientId(null)}>
+            Remove
+          </Button>
+        </div>
       </div>
     </div>
   );

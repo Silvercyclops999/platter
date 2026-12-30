@@ -65,6 +65,28 @@ pub struct BridgeRoute {
 }
 
 impl BridgeRoute {
+    /// Asks about the connected streaming account, saying whether the ask
+    /// left this device.
+    pub async fn import(&self, ask: crate::import::server::Request) -> Result<HttpResponse, crate::import::server::device::Miss> {
+        use crate::import::server::device::Miss;
+        let id = self.pending.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = oneshot::channel();
+        self.pending.waiting.lock().insert(id, tx);
+        let forget = || self.pending.waiting.lock().remove(&id);
+        if let Err(e) = self.wire.send(&self.link, &Msg::Import { id, ask: Box::new(ask) }).await {
+            forget();
+            return Err(Miss::NotSent(e.message()));
+        }
+        match tokio::time::timeout(ANSWER_WAIT, rx).await {
+            Ok(Ok(Ok(r))) => Ok(r),
+            Ok(Ok(Err(why))) => Err(Miss::Refused(why)),
+            _ => {
+                forget();
+                Err(Miss::NoAnswer)
+            }
+        }
+    }
+
     async fn send(&self, wait: Duration, make: impl FnOnce(u64) -> Msg) -> AppResult<HttpResponse> {
         let id = self.pending.next.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = oneshot::channel();

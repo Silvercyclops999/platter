@@ -44,6 +44,10 @@ export interface AccountStatus {
   followed: number;
   /** The ones it couldn't be sure of, by name. */
   unmatched: string[];
+  /** The server keeps the account in step, and since when it's been quiet (unix ms) if for more than a day. */
+  server?: { name: string; keeps: boolean; silentSince: number | null };
+  /** Why the server doesn't, though it could. */
+  serverSaid?: string;
 }
 
 export interface ImportCounts {

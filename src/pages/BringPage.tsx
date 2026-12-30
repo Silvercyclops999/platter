@@ -62,7 +62,14 @@ function useBring() {
     load();
     // Albums arriving change the numbers.
     const un = backend.listen("library://changed", () => load());
-    return () => void un.then((f) => f());
+    // So does the connected account, once it's read.
+    const acc = backend.listen("streaming-account://status", (s) => {
+      if (s.state !== "reading" && s.state !== "signingIn") load();
+    });
+    return () => {
+      void un.then((f) => f());
+      void acc.then((f) => f());
+    };
   }, [load]);
   // While MusicBrainz picks albums, look again every few seconds.
   const picking = !!st?.albums.some((a) => a.state === "picking");
@@ -76,12 +83,14 @@ function useBring() {
 
 // ------------------------------------------------------------------ where from
 
-/** "Bring your music now, the history when your file arrives": the connected account. */
-function PlaylistsNow({ onBrought }: { onBrought: (s: BringStatus) => void }) {
+/** The connected account. Its music comes over once it's signed in. */
+function FromAccount({ onBrought, brought }: { onBrought: (s: BringStatus) => void; brought: boolean }) {
   const a = useAccount();
   const [busy, setBusy] = useState(false);
   useEffect(() => keepSource(ACCOUNT_SOURCE), []);
-  const read = !!a.status?.lastRead;
+  // Read by an older Platter, or brought over from another device before:
+  // what was taken off since would come back, so it's the user's to press.
+  const waiting = !brought && !!a.status?.lastRead && a.status.state === "connected";
   const adopt = () => {
     setBusy(true);
     backend.bringAdopt(ACCOUNT_SOURCE).then(
@@ -99,20 +108,21 @@ function PlaylistsNow({ onBrought }: { onBrought: (s: BringStatus) => void }) {
   return (
     <div className="bring-now" data-testid="bring-playlists-now">
       <p className="bring-text">
-        Connect your account and your liked songs, saved albums and playlists come over now.
+        Connect your account and your liked songs, saved albums, playlists and followed artists come over now, and stay in step.
       </p>
-      <AccountSetup />
-      <Button variant="primary" disabled={!read || busy} onClick={adopt}>
-        {busy ? "Bringing them over…" : "Bring these over"}
-      </Button>
+      <AccountSetup zip={false} />
+      {waiting && (
+        <Button variant="primary" disabled={busy} onClick={adopt}>
+          {busy ? "Bringing it over…" : "Bring it over"}
+        </Button>
+      )}
     </div>
   );
 }
 
 /** The apps as chips; the picked one says how to get its file. */
-function WhereFrom({ onBrought, title }: { onBrought: (s: BringStatus) => void; title: string }) {
-  const [picked, setPicked] = useState<BringChoice["id"] | null>(null);
-  const [now, setNow] = useState(false);
+function WhereFrom({ onBrought, title, sources, start = null }: { onBrought: (s: BringStatus) => void; title: string; sources: string[]; start?: BringChoice["id"] | null }) {
+  const [picked, setPicked] = useState<BringChoice["id"] | null>(start);
   const choice = BRING_CHOICES.find((c) => c.id === picked) ?? null;
   return (
     <section className="detail-section bring-section" aria-labelledby="bring-where">
@@ -134,6 +144,7 @@ function WhereFrom({ onBrought, title }: { onBrought: (s: BringStatus) => void; 
       </ChipRow>
       {choice && (
         <div className="bring-how">
+          {picked === "streaming" && <FromAccount onBrought={onBrought} brought={sources.includes(ACCOUNT_SOURCE)} />}
           <p className="bring-text">{choice.how}</p>
           {(choice.link || choice.note) && (
             <p className="bring-text bring-text--muted">
@@ -149,14 +160,6 @@ function WhereFrom({ onBrought, title }: { onBrought: (s: BringStatus) => void; 
               {choice.note ? ` ${choice.note}` : ""}
             </p>
           )}
-          {picked === "streaming" &&
-            (now ? (
-              <PlaylistsNow onBrought={onBrought} />
-            ) : (
-              <Button variant="secondary" size="sm" onClick={() => setNow(true)}>
-                Bring your music now, your history when the file arrives
-              </Button>
-            ))}
         </div>
       )}
     </section>
@@ -413,7 +416,17 @@ export function BringPage() {
       },
     );
   };
-  const some = !!st && st.summary.sources.length > 0;
+  const sum = st?.summary;
+  /** Signed in, with the account not read yet: nothing to show so far. */
+  const unread = !!sum && sum.sources.join() === ACCOUNT_SOURCE && !sum.songs.total && !sum.saved.total && !sum.plays;
+  // The first read may have been cut off without a word: look again a few
+  // times, no more, as each look may be a message to the server.
+  useEffect(() => {
+    if (!unread) return;
+    const looks = [2, 10, 30].map((min) => setTimeout(load, min * 60_000));
+    return () => looks.forEach(clearTimeout);
+  }, [unread, load]);
+  const some = !!sum && sum.sources.length > 0 && !unread;
   const sent = st?.sent;
   const done: string[] = [];
   if (sent?.liked) done.push(`Liked ${plural(sent.liked, "song")}`);
@@ -524,13 +537,13 @@ export function BringPage() {
           </p>
         )}
         {st?.leaving.map((l) => <Leaving key={l.target} l={l} onSettled={setSt} />)}
-        {st && !some && <WhereFrom onBrought={brought} title="Where's your music now?" />}
+        {st && !some && <WhereFrom onBrought={brought} title="Where's your music now?" sources={st.summary.sources} start={unread ? "streaming" : null} />}
         {some && <BringOverview st={st} />}
         {some && st.albums.length > 0 && (
           <BringAlbums st={st} asking={asking} onGet={(k) => get([k])} onGetSingles={() => (st.lidarr.ready ? get(null, true) : setSetup("singles"))} />
         )}
         {some && st.lists.length > 0 && <Playlists st={st} />}
-        {some && <WhereFrom onBrought={brought} title="Bring in another file" />}
+        {some && <WhereFrom onBrought={brought} title="Bring in more" sources={st.summary.sources} />}
       </div>
       {(dragging || reading) && (
         <div className="bring-overlay" role="status">

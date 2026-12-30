@@ -1091,7 +1091,7 @@ async fn lidarr_from_anywhere_off_stops_the_bridges_lidarr_work_and_the_route() 
     desk.wire.links.add(&link, "Shed Bridge", "0.2.34", (NOW / 1000) as i64).unwrap();
     desk.handle(&link, lyrics_status(None)).await;
     assert!(!desk.route().unwrap().whole_asks(), "a Bridge that never said so gets it step by step");
-    let hello = Msg::Hello { name: "Shed Bridge".into(), version: "0.2.50".into(), music: Default::default(), waves: false, radar: false, asks: true, device: String::new() };
+    let hello = Msg::Hello { name: "Shed Bridge".into(), version: "0.2.50".into(), music: Default::default(), waves: false, radar: false, imports: false, asks: true, device: String::new() };
     desk.handle(&link, hello).await;
     assert!(desk.route().unwrap().whole_asks());
     let mut s = crate::settings::load(&d.db);
@@ -1326,6 +1326,60 @@ async fn the_bridge_gets_the_followed_artists_sealed_and_its_requests_show_on_th
         for secret in ["Northlight", "Paper Moon", NORTHLIGHT_MBID] {
             assert!(!m.body.contains(secret), "{secret} travelled in the clear");
         }
+    }
+    let _ = stop_tx.send(true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connected_accounts_sign_in_goes_to_the_bridge_sealed() {
+    use crate::import::server::device::{Courier, Miss};
+    use crate::import::server::{Request, tests as account};
+    let ntfy = FakeNtfy::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let relays: Arc<dyn RelayFactory> = Arc::new(Ntfy::new().unwrap());
+    let b = side(tmp.path(), "bridge");
+    let env = Env { name: "Shed Bridge".into(), relay: Some(ntfy.url.clone()), ..Default::default() };
+    let bridge = bridge_from(&b, env, relays.clone());
+    let host = account::bare_host(&b.db, b.keys.clone(), &b.lidarr);
+    bridge.set_imports(host.clone());
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    tokio::spawn(bridge.clone().run(stop));
+    until("the Bridge's own code", || bridge.shown_code().is_some()).await;
+    let code = bridge.shown_code().unwrap();
+    let p = side(tmp.path(), "phone");
+    let mut ps = crate::settings::load(&p.db);
+    ps.listen_relay = ntfy.url.clone();
+    crate::settings::save(&p.db, &ps).unwrap();
+    let phone = desktop_for(&p, "Adam's phone", relays.clone());
+    tokio::spawn(phone.clone().run());
+    tokio::time::timeout(Duration::from_secs(30), phone.join_bridge(&code)).await.unwrap().unwrap();
+    until("a Bridge that can keep an account", || phone.sides().first().is_some_and(|s| s.online && s.line.is_none())).await;
+    let link = phone.sides()[0].link.clone();
+
+    // Someone else's is turned down with the reason.
+    let theirs = Request::Take { handover: Box::new(account::a_handover("h1", "kim", "refresh-secret-1")) };
+    let e = phone.ask(&link, theirs).await.unwrap_err();
+    assert_eq!(e, Miss::Refused(crate::import::server::host::OTHER_USER.into()));
+    assert!(!host.holding());
+
+    let mine = Request::Take { handover: Box::new(account::a_handover("h2", "sam", "refresh-secret-2")) };
+    assert_eq!(phone.ask(&link, mine).await.unwrap()["taken"], "h2");
+    // The status says so by itself.
+    until("the account in the Bridge's status", || phone.sides()[0].line.as_ref().is_some_and(|l| l.taken == "h2")).await;
+    let view = phone.ask(&link, Request::View).await.unwrap();
+    assert!(view["bring"]["summary"].is_object() && view["account"]["state"].is_string(), "{view}");
+    phone.ask(&link, Request::SignOut).await.unwrap();
+    until("signed out in the status", || phone.sides()[0].line.is_none()).await;
+    // Unpaired by its last device, the Bridge doesn't go on by itself.
+    let again = Request::Take { handover: Box::new(account::a_handover("h3", "sam", "refresh-secret-3")) };
+    phone.ask(&link, again).await.unwrap();
+    assert!(host.holding());
+    phone.unpair(&link).await.unwrap();
+    until("signed out after unpairing", || !host.holding()).await;
+    // A link that's gone: it never left.
+    assert!(matches!(phone.ask("nope", Request::View).await, Err(Miss::NotSent(_))));
+    for m in ntfy.published() {
+        assert!(!m.body.contains("refresh-secret") && !m.body.contains("handover"), "the sign-in travelled in the clear");
     }
     let _ = stop_tx.send(true);
 }

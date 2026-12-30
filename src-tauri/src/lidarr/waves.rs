@@ -594,6 +594,11 @@ impl Waves {
         self.status()
     }
 
+    /// Albums wait on the Get albums queue.
+    pub fn has_queued(&self) -> bool {
+        !self.state().queued.is_empty()
+    }
+
     /// Take one album Bring music over queued off the queue again. False when
     /// it isn't waiting (Lidarr was asked), or an artist's page queued it.
     pub fn take_back_get(&self, rgid: &str) -> AppResult<bool> {

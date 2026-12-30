@@ -63,6 +63,8 @@ const LIBRARY_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// The daily look's first pass after start, and how often it asks whether one is due.
 const RADAR_START: Duration = Duration::from_secs(5 * 60);
 const RADAR_EVERY: Duration = Duration::from_secs(30 * 60);
+/// Plex reads new files for a while before the library is read again.
+const ARRIVED_WAIT: Duration = Duration::from_secs(3 * 60);
 /// Wait after a shared change before sending it (changes come in bursts).
 const SETTLE: Duration = Duration::from_secs(3);
 /// A device's lyrics ask naming a song the Bridge doesn't know reads the
@@ -339,6 +341,8 @@ pub struct Bridge {
     account_now: tokio::sync::Notify,
     /// The daily look for followed artists (None: not set up, as in most tests).
     radar: parking_lot::RwLock<Option<crate::radar::Radar>>,
+    /// The connected streaming account (None: not set up, as in most tests).
+    imports: parking_lot::RwLock<Option<crate::import::server::host::Host>>,
     /// The requests last sent back, per link (this run only).
     radar_sent: Mutex<HashMap<String, String>>,
 }
@@ -395,6 +399,7 @@ impl Bridge {
             asked_read: Mutex::default(),
             account_now: tokio::sync::Notify::new(),
             radar: Default::default(),
+            imports: Default::default(),
             radar_sent: Mutex::default(),
         })
     }
@@ -423,6 +428,55 @@ impl Bridge {
             Arc::new(LogNotifier),
             Arc::new(crate::db::queries::now_s),
         )))
+    }
+
+    /// The connected streaming account, once its parts are built (the binary does it).
+    pub fn set_imports(&self, h: crate::import::server::host::Host) {
+        *self.imports.write() = Some(h);
+    }
+
+    pub fn imports(&self) -> Option<crate::import::server::host::Host> {
+        self.imports.read().clone()
+    }
+
+    /// Keeps a connected streaming account in step here: likes and
+    /// playlists with the Bridge's own Plex sign-in, albums through its
+    /// Lidarr queue.
+    pub fn imports_for(self: &Arc<Self>) -> AppResult<Option<crate::import::server::host::Host>> {
+        use crate::import::server::host::{Host, HostDeps, PlexWho};
+        let Some(plex) = self.p.plex.clone() else { return Ok(None) };
+        let me = Arc::downgrade(self);
+        Ok(Some(Host::new(HostDeps {
+            db: self.p.db.clone(),
+            keys: self.p.keys.clone(),
+            web: self.p.web.clone(),
+            lidarr: self.p.lidarr.clone(),
+            waves: self.waves.clone(),
+            likes: Arc::new(crate::likes::PlexRatings(plex.clone())),
+            playlists: Arc::new(crate::playlists::PlexPlaylists(plex.clone())),
+            who: Arc::new(PlexWho { plex, token: Arc::new(move || me.upgrade()?.writes_as()) }),
+            mb: Arc::new(crate::artistinfo::http::ReqwestHttp::new()?),
+            limiter: Arc::new(crate::artistinfo::limit::Limiter::per_second(0.5)),
+            clock: Arc::new(|| crate::db::queries::now_s() * 1000),
+            ends: Default::default(),
+            lidarr_on: {
+                let me = Arc::downgrade(self);
+                Arc::new(move || me.upgrade().is_some_and(|b| b.lidarr_on()))
+            },
+        })))
+    }
+
+    /// The sign-in the Bridge's Plex connection uses, in the order
+    /// [`Self::connect_plex`] picks it. None for a server's own token,
+    /// which is nobody's account.
+    fn writes_as(&self) -> Option<Token> {
+        if let Some(t) = &self.p.env.plex_token {
+            return Token::new(t.as_str()).ok();
+        }
+        if self.p.keys.get(PLEX_SERVER_TOKEN).ok().flatten().is_some() {
+            return None;
+        }
+        self.own_sign_in()
     }
 
     /// One pass of the daily look (a look when one is due, else asks that
@@ -531,6 +585,7 @@ impl Bridge {
     pub fn status(&self) -> BridgeStatus {
         let mut s = self.status.lock().clone();
         s.lyrics = self.lyrics().map(|l| l.line());
+        s.import = self.imports().and_then(|h| h.line());
         s.staging_folder = Some(crate::settings::load(&self.p.db).lidarr_staging_folder).filter(|f| !f.trim().is_empty());
         s
     }
@@ -550,6 +605,7 @@ impl Bridge {
             music: self.p.music,
             waves: true,
             radar: self.radar.read().is_some(),
+            imports: self.imports.read().is_some(),
             asks: true,
             device: self.plex_id(),
         }
@@ -817,6 +873,15 @@ impl Bridge {
                     l.forget_link(&link.id).await;
                 }
                 let _ = self.wire.links.remove(&link.id);
+                // Nobody is left to see it or sign it out, and a computer may
+                // sign in for itself now.
+                if self.wire.links.all().is_empty()
+                    && let Some(h) = self.imports()
+                    && h.holding()
+                    && let Err(e) = h.let_go().await
+                {
+                    tracing::warn!("Couldn't sign out of the connected account: {e}");
+                }
             }
             Msg::LyricsHave { ids } => {
                 if let Some(l) = self.lyrics() {
@@ -864,6 +929,22 @@ impl Bridge {
                 }
                 self.send_radar_made(link, false).await;
             }
+            Msg::Import { id, ask } => {
+                // Reading and asking Lidarr take a while: the loop goes on.
+                let (wire, link, imports) = (self.wire.clone(), link.clone(), self.imports());
+                tokio::spawn(async move {
+                    let r = match imports {
+                        Some(h) => h.answer(*ask).await,
+                        None => Err(AppError::Invalid(crate::import::server::host::NOT_HERE.into())),
+                    };
+                    let msg = match r {
+                        Ok(v) => Msg::ImportAnswer { id, body: v.to_string() },
+                        Err(e) => Msg::Failed { id, message: e.message() },
+                    };
+                    let _ = wire.send(&link, &msg).await;
+                });
+            }
+            Msg::ImportAnswer { .. } => {}
             Msg::Hello { .. } | Msg::Status(_) | Msg::Answer { .. } | Msg::Failed { .. } | Msg::WavesProgress(_) | Msg::RadarMade { .. } => {}
             // Device link messages and kinds from a newer build.
             Msg::SyncHello(_) | Msg::SyncDiff { .. } | Msg::SyncWant { .. } | Msg::SyncEntries { .. } | Msg::SyncCopyWant { .. } | Msg::SyncCopy { .. } | Msg::SyncBye | Msg::Unknown => {}
@@ -924,6 +1005,11 @@ impl Bridge {
                 backup: String::new(),
             };
             let _ = crate::musicshare::save(&self.p.db, &map);
+        }
+        if let (Some(p), Some(h)) = (&cfg.import, self.imports())
+            && h.holding()
+        {
+            h.set_prefs(p, cfg.import_at)?;
         }
         let first = !self.configured.swap(true, Ordering::SeqCst);
         // Nothing secret in what's kept here (the key and token are in the keys file).
@@ -1226,7 +1312,9 @@ impl Bridge {
     /// One pass of Bring in my listening, when a desktop handed it over,
     /// then its progress to the desktops.
     pub async fn waves_once(&self) -> Option<crate::lidarr::waves::PassOutcome> {
-        if !self.waves.plan_running() || !self.lidarr_on() {
+        let plan = self.waves.plan_running();
+        // The connected account's albums wait on the same queue.
+        if !(plan || self.waves.has_queued()) || !self.lidarr_on() {
             return None;
         }
         let st = self.p.lidarr.status();
@@ -1236,7 +1324,7 @@ impl Bridge {
                 tracing::info!("Lidarr's setup check: {e}");
             }
         }
-        self.doing("Bringing in your listening");
+        self.doing(if plan { "Bringing in your listening" } else { "Getting albums" });
         let out = match self.waves.pass().await {
             Ok(o) => {
                 if !o.requested.is_empty() || !o.practiced.is_empty() || !o.needs_you.is_empty() {
@@ -1254,7 +1342,9 @@ impl Bridge {
                 None
             }
         };
-        self.send_waves_progress().await;
+        if plan {
+            self.send_waves_progress().await;
+        }
         self.flush_entries().await;
         self.doing("Waiting for the next catch-up");
         out
@@ -1278,6 +1368,9 @@ impl Bridge {
             Ok(_) => {
                 self.status.lock().plex = true;
                 self.check_music_mount();
+                if let Some(h) = self.imports() {
+                    h.library_read();
+                }
             }
             Err(e) => {
                 self.status.lock().plex = false;
@@ -1321,6 +1414,11 @@ impl Bridge {
         // After the library has been read at start.
         let mut radar = tokio::time::interval_at(tokio::time::Instant::now() + RADAR_START, RADAR_EVERY);
         let mut dirty: Option<tokio::time::Instant> = None;
+        let mut arrived: Option<tokio::time::Instant> = None;
+        let imports = self.imports();
+        if let Some(h) = imports.clone() {
+            tokio::spawn(h.run(stop.clone()));
+        }
         beat.tick().await;
         self.migrate_plex().await;
         self.connect_plex().await;
@@ -1402,8 +1500,18 @@ impl Bridge {
                     if worth {
                         self.send_status().await;
                     }
+                    // Albums that arrived fill the connected account's playlists.
+                    if line.as_ref().is_some_and(|l| l.scanned > 0) && self.imports().is_some_and(|h| h.holding()) {
+                        arrived = Some(tokio::time::Instant::now() + ARRIVED_WAIT);
+                    }
                 }
                 _ = beat.tick() => self.send_status().await,
+                _ = async { if let Some(h) = &imports { h.news().await } else { std::future::pending::<()>().await } } => self.send_status().await,
+                _ = async { if let Some(h) = &imports { h.wants_library().await } else { std::future::pending::<()>().await } } => self.sync_library().await,
+                _ = async { if let Some(t) = arrived { tokio::time::sleep_until(t).await } else { std::future::pending::<()>().await } } => {
+                    arrived = None;
+                    self.sync_library().await;
+                }
                 _ = waves.tick() => {
                     self.waves_once().await;
                 }

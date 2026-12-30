@@ -359,12 +359,12 @@ impl Web for FakeLidarr {
     }
 }
 
-pub(super) struct Rig {
+pub(crate) struct Rig {
     pub(super) _dir: tempfile::TempDir,
-    pub(super) db: DbHandle,
+    pub(crate) db: DbHandle,
     pub(super) web: Arc<FakeLidarr>,
     pub(super) mb: Arc<FakeMb>,
-    pub(super) lidarr: Lidarr,
+    pub(crate) lidarr: Lidarr,
     /// The clock every Lidarr of this rig reads (starts at 1,800,000,000).
     pub(super) now: Arc<Mutex<i64>>,
     keys: Arc<MemoryStore>,
@@ -434,7 +434,7 @@ fn lidarr_on(db: &DbHandle, web: &Arc<FakeLidarr>, mb: &Arc<FakeMb>, keys: &Arc<
     })
 }
 
-pub(super) fn rig() -> Rig {
+pub(crate) fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let db = DbHandle::open(dir.path().join("r.db")).unwrap();
     let s = crate::settings::Settings { lidarr_url: "http://10.20.30.40:8686".into(), ..Default::default() };

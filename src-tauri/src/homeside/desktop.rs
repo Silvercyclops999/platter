@@ -103,6 +103,9 @@ fn radar_sent_key(id: &str) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct Seen {
     pub last_seen: Option<i64>,
+    /// When its last status came (unix s).
+    #[serde(default)]
+    pub status_at: Option<i64>,
     #[serde(default)]
     pub status: Option<BridgeStatus>,
     #[serde(default)]
@@ -113,6 +116,9 @@ pub struct Seen {
     /// It can run the daily look for followed artists.
     #[serde(default)]
     pub radar: bool,
+    /// It can keep a connected streaming account in step.
+    #[serde(default)]
+    pub imports: bool,
     /// It does a whole Lidarr job in one message.
     #[serde(default)]
     pub asks: bool,
@@ -179,6 +185,8 @@ pub struct Desktop {
     /// Welcomes waiting for their link's listener to open.
     welcomes: Mutex<HashMap<String, (String, String, String)>>,
     links_changed: Notify,
+    /// A Bridge said something about the connected account.
+    imports_news: Notify,
     notify: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The settings last sent, per link (this run only), so a change goes out.
     sent_config: Mutex<HashMap<String, String>>,
@@ -214,6 +222,7 @@ impl Desktop {
             pairing: Mutex::default(),
             welcomes: Mutex::default(),
             links_changed: Notify::new(),
+            imports_news: Notify::new(),
             notify: RwLock::default(),
             sent_config: Mutex::default(),
             waves: RwLock::default(),
@@ -807,6 +816,11 @@ impl Desktop {
             Some(p) => p.server_only_access().await.filter(|(m, _, _)| Some(m) == plex_server.as_ref()),
             None => None,
         };
+        let prefs = owner
+            .then(|| {
+                let now = self.now_s() * 1000;
+                self.d.db.write(|c| crate::import::server::prefs_now(c, &s, now)).unwrap_or_else(|_| (crate::import::server::Prefs::of(&s), 0))
+            });
         BridgeConfig {
             desktop: (self.d.name)(),
             version: super::VERSION.to_string(),
@@ -831,6 +845,8 @@ impl Desktop {
             lrclib: s.lyrics_lrclib,
             lidarr: Some(s.bridge_lidarr),
             device: self.d.plex.as_ref().map(|p| p.identity().client_id.clone()).unwrap_or_default(),
+            import_at: prefs.as_ref().map_or(0, |p| p.1),
+            import: prefs.map(|p| p.0),
         }
     }
 
@@ -874,7 +890,7 @@ impl Desktop {
         let now = self.now_s();
         self.set_seen(&link.id, |s| s.last_seen = Some(now));
         match msg {
-            Msg::Hello { name, version, music, waves, radar, asks, device } => {
+            Msg::Hello { name, version, music, waves, radar, imports, asks, device } => {
                 let mut learned = false;
                 let _ = self.wire.links.update(&link.id, |p| {
                     p.name = name.chars().take(60).collect();
@@ -892,8 +908,12 @@ impl Desktop {
                     s.music = music;
                     s.waves = waves;
                     s.radar = radar;
+                    s.imports = imports;
                     s.asks = asks;
                 });
+                if imports {
+                    self.imports_news.notify_one();
+                }
                 self.send_config_to(link, true).await;
                 self.flush_entries().await;
                 self.send_have_to(link, true).await;
@@ -932,9 +952,13 @@ impl Desktop {
                 self.changed();
             }
             Msg::Status(st) => {
+                if self.seen(&link.id).status.and_then(|s| s.import) != st.import {
+                    self.imports_news.notify_one();
+                }
                 self.set_seen(&link.id, |s| {
                     s.music = st.music;
                     s.status = Some(*st);
+                    s.status_at = Some(now);
                     let busy = s.status.as_ref().and_then(|st| st.lyrics.as_ref()).is_some_and(|l| l.state == super::wire::LyricsState::Busy);
                     s.lyrics_busy_since = if busy { s.lyrics_busy_since.or(Some(now)) } else { None };
 
@@ -958,13 +982,14 @@ impl Desktop {
                 }
             }
             Msg::Answer { id, status, body } => self.pending.resolve(id, Ok(route::response(status, &body))),
+            Msg::ImportAnswer { id, body } => self.pending.resolve(id, Ok(crate::artistinfo::http::HttpResponse { status: 200, body: body.into(), ..Default::default() })),
             Msg::Failed { id, message } => self.pending.resolve(id, Err(message)),
             Msg::Unpair => {
                 tracing::info!("A Bridge unpaired itself.");
                 self.wire.links.unpaired(&link.id);
                 let _ = self.forget(&link.id);
             }
-            Msg::Config(_) | Msg::Get { .. } | Msg::Write { .. } | Msg::Ask { .. } | Msg::WavesPlan(_) | Msg::RadarPlan(_) | Msg::LyricsHave { .. } | Msg::LyricsWant { .. } => {}
+            Msg::Config(_) | Msg::Get { .. } | Msg::Write { .. } | Msg::Ask { .. } | Msg::WavesPlan(_) | Msg::RadarPlan(_) | Msg::Import { .. } | Msg::LyricsHave { .. } | Msg::LyricsWant { .. } => {}
             // Device link messages and kinds from a newer build.
             Msg::SyncHello(_) | Msg::SyncDiff { .. } | Msg::SyncWant { .. } | Msg::SyncEntries { .. } | Msg::SyncCopyWant { .. } | Msg::SyncCopy { .. } | Msg::SyncBye | Msg::Unknown => {}
         }
@@ -1068,5 +1093,60 @@ impl Desktop {
                 }
             }
         }
+    }
+}
+
+/// The connected account's page and sign-in, by way of a Bridge.
+#[async_trait::async_trait]
+impl crate::import::server::device::Courier for Desktop {
+    fn known(&self) -> bool {
+        // Just after the start, or offline, whose server it is isn't known.
+        self.d.lidarr.is_owner() || self.d.plex.as_ref().is_none_or(|p| p.owns_current_server_now().is_some())
+    }
+
+    fn hidden(&self, link: &str) -> bool {
+        !self.d.lidarr.is_owner() && self.wire.links.link(link).is_some()
+    }
+
+    fn sides(&self) -> Vec<crate::import::server::device::Side> {
+        // Only the owner's likes and playlists are the Bridge's to write.
+        if !self.d.lidarr.is_owner() {
+            return Vec::new();
+        }
+        let now = self.now_s();
+        self.wire
+            .links
+            .all()
+            .into_iter()
+            .filter_map(|p| {
+                let s = self.seen(&p.id);
+                let last = s.last_seen?;
+                s.imports.then(|| crate::import::server::device::Side {
+                    link: p.id,
+                    name: p.name,
+                    last_heard: last * 1000,
+                    said_at: s.status_at.unwrap_or(0) * 1000,
+                    online: now - last < ONLINE_S,
+                    line: s.status.and_then(|st| st.import),
+                })
+            })
+            .collect()
+    }
+
+    async fn ask(&self, link: &str, ask: crate::import::server::Request) -> Result<serde_json::Value, crate::import::server::device::Miss> {
+        use crate::import::server::device::Miss;
+        let Some(link) = self.wire.links.link(link) else { return Err(Miss::NotSent("Your server isn't linked any more.".into())) };
+        let route = BridgeRoute { wire: self.wire.clone(), link, pending: self.pending.clone(), asks: false };
+        let r = route.import(ask).await?;
+        serde_json::from_slice(&r.body).map_err(|_| Miss::Refused("Your server's answer couldn't be read.".into()))
+    }
+
+    fn note(&self, link: &str, line: Option<crate::import::server::Line>) {
+        self.set_seen(link, |s| s.status.get_or_insert_default().import = line);
+        self.changed();
+    }
+
+    async fn news(&self) {
+        self.imports_news.notified().await;
     }
 }

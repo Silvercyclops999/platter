@@ -30,7 +30,7 @@ export const IMPORT_SOURCES: ImportSourceText[] = [
     id: "streaming-account",
     name: "Spotify, from your account",
     help:
-      "Connect your account to bring in your liked songs, saved albums, followed artists and the playlists you made or collaborate on, right away, with each song's ISRC for exact matching. It needs a free developer app of your own (its owner needs Premium): on developer.spotify.com open the Dashboard, create an app with the Web API ticked, add the redirect URI below, add your account under User Management, then paste the app's Client ID here.",
+      "Connect your account to bring in your liked songs, saved albums, followed artists and the playlists you made or collaborate on, right away, with each song's ISRC for exact matching. Spotify asks you to make a free developer app of your own first, which needs Premium. Press Connect: the page to make it opens, and Platter gives you each thing to paste and takes the Client ID back.",
     short: "Connect your account to bring in your liked songs, albums and playlists right away.",
     note: "Your listening history and playlists other people made come from the account data zip above.",
   },
@@ -71,9 +71,9 @@ export const BRING_CHOICES: BringChoice[] = [
   {
     id: "streaming",
     name: "Spotify",
-    how: 'Request your "Account data" (and "Extended streaming history" if you like) from the privacy page, then drop the zip they email you here.',
+    how: 'Your listening history comes in a file, and so does the rest if you don\'t have Premium. Request "Account data" and "Extended streaming history" from the privacy page, then drop the zip they email you here.',
     link: { label: "Open the request page", url: "https://www.spotify.com/account/privacy/" },
-    note: "The file is usually ready in a few days. Your playlists can come over now while you wait.",
+    note: "The file is usually ready in a few days.",
   },
   {
     id: "apple",
@@ -98,8 +98,11 @@ export const BRING_CHOICES: BringChoice[] = [
   },
 ];
 
+/** Where the user makes the developer app that connects their account. */
+export const CONNECT_PAGE = "https://developer.spotify.com/dashboard/create";
+
 /** Pages bringing music over may open in the browser. */
-export const BRING_LINKS = BRING_CHOICES.flatMap((c) => (c.link ? [c.link.url] : []));
+export const BRING_LINKS = [...BRING_CHOICES.flatMap((c) => (c.link ? [c.link.url] : [])), CONNECT_PAGE];
 
 /** Store search links on the Missing list, by the key the core gives them. */
 export const STORE_LINKS = [
@@ -130,6 +133,14 @@ export const ACCOUNT_TEXT = {
   service: "Spotify",
   brings: "Your liked songs, saved albums, playlists and followed artists, right away, with exact song codes for matching.",
   cant: "Your listening history and other people's playlists can't come this way. Those come from the account data zip.",
+  needs: "It needs Spotify Premium and takes about two minutes, once.",
+  noPlan: "No Premium? The account data zip brings the same music in a few days.",
+  zip: { label: "Ask for the zip instead", url: "https://www.spotify.com/account/privacy/" },
+  /** What the create-app form asks for, in its order. */
+  form: [
+    { label: "App name", value: "Platter" },
+    { label: "App description", value: "Keeps my music player in step with my account" },
+  ],
 } as const;
 
 export function importSourceName(id: string): string {

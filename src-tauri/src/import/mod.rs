@@ -27,6 +27,7 @@ pub mod files;
 pub mod leaving;
 pub mod matching;
 pub mod played;
+pub mod server;
 pub mod sources;
 pub mod store;
 

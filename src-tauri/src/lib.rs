@@ -1033,6 +1033,7 @@ pub fn run() {
             let discover_lidarr = lidarr_service.clone();
             let asks_lidarr = lidarr_service.clone();
             let follows_lidarr = lidarr_service.clone();
+            let account_shared = lidarr_service.shared().clone();
             app.manage(lidarr_service);
             let smart_service = smart::Smart::new(smart::SmartDeps {
                 db: db.clone(),
@@ -1309,6 +1310,21 @@ pub fn run() {
             social::commands::spawn_watch(social.clone(), db.clone());
             if let Some(account) = app.try_state::<import::account::AccountImport>() {
                 account.set_follower(Arc::new(import::account::follows::AppFollower { info: artist_info.clone(), social: social.clone(), lidarr: follows_lidarr }));
+                // A Bridge that can keeps the account in step instead.
+                let follows = social.clone();
+                let at_server = import::server::device::AtServer::new(import::server::device::DeviceDeps {
+                    db: db.clone(),
+                    account: account.inner().clone(),
+                    bring: app.state::<import::bring::Bring>().inner().clone(),
+                    courier: app.state::<Arc<homeside::desktop::Desktop>>().inner().clone(),
+                    me: Arc::new(import::server::device::PlexMe(plex.clone())),
+                    shared: account_shared,
+                    follow: Arc::new(move |a| follows.follow_sure(a)),
+                    events: Arc::new(plex::state::TauriSink(app.handle().clone())),
+                    clock: Arc::new(|| db::queries::now_s() * 1000),
+                });
+                tauri::async_runtime::spawn(at_server.clone().run());
+                app.manage(at_server);
             }
             app.manage(social);
 

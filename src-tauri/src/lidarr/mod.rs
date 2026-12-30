@@ -60,7 +60,7 @@ mod modes_tests;
 #[cfg(test)]
 mod request_keep_tests;
 #[cfg(test)]
-mod request_tests;
+pub(crate) mod request_tests;
 #[cfg(test)]
 mod waves_tests;
 #[cfg(test)]
