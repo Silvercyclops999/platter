@@ -2851,7 +2851,7 @@ Away from home the request goes to the home side whole. A Bridge or a computer t
 What goes wrong on the way is handled by the request (`lidarr/recover.rs`, `lidarr/request.rs`):
 
 - A copy that comes down broken: Lidarr looks for another, and Platter searches again if it doesn't. After 3 broken copies the request is `failed` with why.
-- A download Lidarr can't import, or has waited 2 minutes for someone to import by hand: cleared as described under failed imports, only when it's this request's own. A download waiting for a hand import counts as its own only when Lidarr got it within 5 minutes of Platter asking, so one picked by hand in Lidarr later is left alone.
+- A download Lidarr can't import: cleared as described under failed imports, only when it's this request's own. One Lidarr wants someone to import by hand is never cleared; after 2 minutes the request says so and is still followed.
 - A download that disappears from the queue without being imported, or is taken out by hand: `failed` with why after 15 minutes. One that Lidarr can't add for 10 minutes says why and is still followed.
 - A finished file that isn't about the song's length, or can't be read, is never played as the song. The tap waits for the library's copy.
 - The download client turning a copy down: the next two best are offered, then it's tried again in 5 minutes.

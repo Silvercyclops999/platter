@@ -243,7 +243,7 @@ pub async fn vet(w: &RelayedWrite, get: &dyn LidarrGet, staging: &str) -> AppRes
             let page: Value = fetch(get, "/queue", &[("page", "1"), ("pageSize", "500")]).await?;
             let item = page["records"].as_array().into_iter().flatten().find(|q| q["id"].as_i64() == Some(id));
             match item {
-                Some(q) if q["trackedDownloadState"].as_str().is_some_and(|s| ["importFailed", "importBlocked"].iter().any(|x| s.eq_ignore_ascii_case(x))) => Ok(w.clone()),
+                Some(q) if q["trackedDownloadState"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("importFailed")) => Ok(w.clone()),
                 Some(_) => Err(refuse("Platter only ever clears a download Lidarr couldn't import.")),
                 None => Err(refuse("Lidarr's queue doesn't have that download any more.")),
             }
@@ -451,7 +451,7 @@ mod tests {
     async fn only_a_download_lidarr_couldnt_import_is_cleared() {
         let q = |id: i64| format!("/queue/{id}?removeFromClient=true&blocklist=true&skipRedownload=true");
         assert!(vetted("DELETE", &q(77), Value::Null).await.is_ok());
-        assert!(vetted("DELETE", &q(80), Value::Null).await.is_ok(), "waiting for someone to import it by hand");
+        assert!(vetted("DELETE", &q(80), Value::Null).await.is_err(), "waiting for someone to import it by hand: theirs to decide");
         assert!(vetted("DELETE", &q(78), Value::Null).await.is_err(), "still downloading");
         assert!(vetted("DELETE", &q(79), Value::Null).await.is_err(), "not in the queue");
         assert!(RelayedWrite::check("DELETE", "/queue/77", "").is_err(), "only with the options Platter uses");

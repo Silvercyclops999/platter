@@ -25,7 +25,7 @@ fn look_every(r: &RequestRecord, now: i64, far: bool) -> i64 {
     if !far {
         return if waiting { RETRY_EVERY.as_secs() as i64 } else { 0 };
     }
-    let quiet = now - r.updated_at.max(r.asked_at.unwrap_or(0));
+    let quiet = now - r.updated_at;
     // Lidarr grabs within minutes of a search; a download takes longer.
     let lively = if r.state == RequestState::Searching { 10 * MINUTE } else { HOUR };
     match quiet {

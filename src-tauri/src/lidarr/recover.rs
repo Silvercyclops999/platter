@@ -24,7 +24,7 @@ pub const STUCK_AFTER_S: i64 = 10 * 60;
 /// The same when Lidarr gives no reason.
 pub const SLOW_IMPORT_S: i64 = 30 * 60;
 /// Lidarr waiting for someone to import a download by hand stays that way
-/// this long before Platter clears it.
+/// this long before Platter says so. It's never cleared.
 pub const BLOCKED_AFTER_S: i64 = 2 * 60;
 /// A grabbed download that isn't in Lidarr's queue is given up on after this.
 pub const GONE_AFTER_S: i64 = 15 * 60;
@@ -108,6 +108,9 @@ pub fn gave_up_note(why: Option<&str>) -> String {
 
 /// A finished download Lidarr hasn't added for a while.
 pub fn stuck_note(q: &QueueItem) -> String {
+    if q.import_blocked() {
+        return format!("It's downloaded, but Lidarr wants someone to add it by hand{}. Lidarr's Activity page has it.", because(q.why().as_deref()));
+    }
     match q.why().as_deref().map(plain).filter(|w| !w.is_empty()) {
         Some(w) => format!("It's downloaded, but Lidarr can't add it yet ({w}). Lidarr keeps trying, and its Activity page has it."),
         None => "It's downloaded, but Lidarr hasn't added it yet. Lidarr's Activity page has it.".into(),
@@ -137,7 +140,6 @@ pub fn note_broken(r: &mut RequestRecord, id: String, now: i64) -> bool {
     }
     // Lidarr looks for another itself first; the usual search again (with
     // every check) goes out when that brought nothing.
-    r.asked_at = Some(now);
     r.searched_at = Some(now);
     r.searches = 1;
     r.next_search_at = Some(now + LIDARR_FIRST_S);

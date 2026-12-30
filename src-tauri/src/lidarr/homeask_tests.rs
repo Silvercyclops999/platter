@@ -303,18 +303,3 @@ async fn an_album_that_isnt_out_yet_costs_a_few_messages_a_day() {
     let n = a.sent().len();
     assert!((3..=5).contains(&n), "{n} looks in a day");
 }
-
-#[tokio::test]
-async fn an_older_home_side_isnt_asked_to_clear_a_download_waiting_for_a_hand_import() {
-    let a = away(false, true).await;
-    let rec = a.tap().await.unwrap();
-    let id = rec.lidarr_album_id.unwrap();
-    a.r.web.st.lock().queue = vec![json!({"id": 77, "albumId": id, "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": "importBlocked",
-        "downloadId": "D1", "added": "2027-01-15T08:00:05Z", "statusMessages": [{"title": "x", "messages": ["Has missing tracks"]}]})];
-    a.r.lidarr.refresh_statuses().await.unwrap();
-    *a.r.now.lock() += super::recover::STUCK_AFTER_S;
-    let list = a.r.lidarr.refresh_statuses().await.unwrap();
-    assert!(!a.r.web.writes().iter().any(|(m, _, _)| *m == Method::Delete));
-    assert_eq!(list[0].state, RequestState::Importing, "waited on, not failed");
-    assert!(list[0].message.as_deref().unwrap().contains("Has missing tracks"), "{:?}", list[0].message);
-}
