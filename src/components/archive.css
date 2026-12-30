@@ -86,7 +86,6 @@
 .era-page .era-group__title { font-family: var(--font-headings, var(--font-family)); font-weight: 600; }
 .era-page .era-group__meta { font-family: var(--font-readout, var(--font-family)); font-size: var(--font-size-xs); color: var(--color-text-muted); }
 .era-page .era-group__art { border-radius: 2px; }
-.ph-era .ph-era__story { margin: 8px 0 24px; padding: 0; }
 .ph-era .ph-era__group { border-top: 1px solid var(--ledger-line); border-radius: 0; padding-top: 12px; }
 .ph-era .ph-era__group .ph-row__title { font-family: var(--font-headings, var(--font-family)); font-weight: 600; }
 .ph-era .ph-era__group .ph-row__sub { font-family: var(--font-readout, var(--font-family)); font-size: 12px; }

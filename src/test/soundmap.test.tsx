@@ -533,6 +533,15 @@ describe("the Show sound map setting", () => {
     expect(screen.queryByRole("button", { name: /^Sound map/ })).not.toBeInTheDocument();
   });
 
+  it("its page turns it back on with one tap", async () => {
+    await mock.settingsSet({ showSoundMap: false });
+    await loadSettings();
+    render(<SoundMapPage />);
+    await userEvent.click(screen.getByRole("button", { name: "Turn on" }));
+    await waitFor(() => expect(useSettings.getState().settings?.showSoundMap).toBe(true));
+    await waitFor(() => expect(screen.queryByText("The sound map is turned off.")).toBeNull());
+  });
+
   it("the entry waits for analysis when Automix is off", async () => {
     await mock.settingsSet({ automix: false });
     await loadSettings();

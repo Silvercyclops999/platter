@@ -26,7 +26,7 @@
 .ph-x__hero .ph-x__kicker + .ph-album__title { margin-top: 4px; }
 .ph-x__hero .ph-x__lede { max-width: 34ch; margin: 6px 0 0; text-wrap: pretty; }
 .ph-x__hero :is(.ph-album__title, .ph-x__lede) + .ph-x__meta { margin-top: 6px; }
-.ph-x__hero .era-story { margin: 0; }
+.ph-x__hero .era-story { margin: 0; max-width: 32ch; text-wrap: balance; }
 .ph-x__section { margin-top: 28px; }
 .ph-x__section > .ph-section-title { margin-top: 0; }
 .ph-x__note { margin: 8px 0 0; font-size: 13px; line-height: 1.45; color: var(--color-text-muted); }
@@ -61,10 +61,8 @@
 /* The diary's controls on a phone: views and Export, then which entries, then the year and the search. */
 .ph-wrap .diary-bar { gap: 0 8px; margin-bottom: 24px; padding-bottom: 12px; }
 .ph-wrap .diary-bar__views { flex: 1; padding-right: 0; border-right: 0; }
-.ph-wrap .diary-bar > .btn { order: 1; }
-.ph-wrap .diary-bar__filters { order: 2; flex: 1 0 100%; }
-.ph-wrap .diary-bar :is(.diary-bar__year, .diary-bar__step) { order: 3; }
-.ph-wrap .diary-bar__search { order: 4; flex: 1 1 160px; }
+.ph-wrap .diary-bar__filters { flex: 1 0 100%; }
+.ph-wrap .diary-bar__search { flex: 1 1 160px; }
 .ph-wrap .diary-bar__year select { font-family: inherit; font-size: 14px; }
 .ph-wrap .diary-bar .search-field { height: 44px; border-radius: 10px; }
 /* The pencil sits under the date, not on a line of its own. */

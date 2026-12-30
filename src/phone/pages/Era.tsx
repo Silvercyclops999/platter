@@ -49,7 +49,7 @@ export function PhoneEra({ artistId, name }: { artistId: string; name: string })
             <button type="button" className="ph-album__artist" onClick={() => nav.go({ name: "artist", id: artistId, era: name })}>
               {data.artist.title}
             </button>
-            <EraStory data={data} className="ph-x__meta tabular" />
+            <EraStory data={data} songs className="ph-x__meta tabular" />
           </>
         ),
       }}

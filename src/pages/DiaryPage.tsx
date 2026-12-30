@@ -302,6 +302,28 @@ export function DiaryPage({ edit, embedded = false }: { edit?: string; embedded?
           ? `${plural(list.total, "entry", "entries")}. ${where}`
           : `${plural(list.total, "entry", "entries")} since ${MONTHS[since.getMonth()]} ${since.getFullYear()}. ${where}`;
 
+  // Beside the view tabs on a phone, at the end of the bar on a computer.
+  const exportButton = (
+    <Button
+      size="sm"
+      variant="secondary"
+      icon={<Download size={16} />}
+      disabled={!list || list.total === 0}
+      aria-haspopup="menu"
+      onClick={(e) =>
+        openContextMenu(
+          "Export",
+          [
+            { label: "Export as text", onSelect: () => void exportAs("text") },
+            { label: "Export as CSV", onSelect: () => void exportAs("csv") },
+          ],
+          e.currentTarget,
+        )
+      }
+    >
+      Export
+    </Button>
+  );
   return (
     <div className={frame}>
       <header className="diary-head">
@@ -323,6 +345,7 @@ export function DiaryPage({ edit, embedded = false }: { edit?: string; embedded?
             { id: "year", label: "Year" },
           ]}
         />
+        {phone && exportButton}
         <FilterChips<Filter> label="Show" className="diary-bar__filters" items={FILTERS} value={filter} onChange={setFilter} />
         {view === "entries" ? (
           years.length > 0 && (
@@ -354,25 +377,7 @@ export function DiaryPage({ edit, embedded = false }: { edit?: string; embedded?
           </div>
         )}
         <SearchField className="diary-bar__search" value={text} onChange={setText} label="Search your notes" placeholder="Search your notes" />
-        <Button
-          size="sm"
-          variant="secondary"
-          icon={<Download size={16} />}
-          disabled={!list || list.total === 0}
-          aria-haspopup="menu"
-          onClick={(e) =>
-            openContextMenu(
-              "Export",
-              [
-                { label: "Export as text", onSelect: () => void exportAs("text") },
-                { label: "Export as CSV", onSelect: () => void exportAs("csv") },
-              ],
-              e.currentTarget,
-            )
-          }
-        >
-          Export
-        </Button>
+        {!phone && exportButton}
       </div>
 
       {!list ? (
