@@ -348,8 +348,9 @@ export function ServerList() {
   const plexSignedIn = useApp((s) => s.auth?.state === "signedIn");
   const settings = useSettings((x) => x.settings);
   const { sources, error, load, toggle } = useLibrarySources(settings, !!servers?.some((s) => s.kind === "plex"));
-  /** The account's entry for a saved Plex server. */
-  const sourceOf = (s: SavedServer) => (s.kind === "plex" ? (sources?.servers.find((x) => x.tag === s.tag) ?? sources?.servers.find((x) => x.current)) : undefined);
+  const plexCount = servers?.filter((s) => s.kind === "plex").length ?? 0;
+  /** The account's entry for a saved Plex server: by its tag, or the connected one when there's only one it could be. */
+  const sourceOf = (s: SavedServer) => (s.kind === "plex" ? (sources?.servers.find((x) => x.tag === s.tag) ?? (plexCount === 1 ? sources?.servers.find((x) => x.current) : undefined)) : undefined);
   const mine = new Set(servers?.map((s) => sourceOf(s)?.machineId));
   const others = sources?.servers.filter((x) => !mine.has(x.machineId)) ?? [];
   const [adding, setAdding] = useState<{ url?: string; kind?: AddressKind; tag?: string } | null>(null);
@@ -389,6 +390,11 @@ export function ServerList() {
             <SourceItem key={x.machineId} server={x} toggle={toggle} />
           ))}
         </ul>
+      )}
+      {plexCount > 0 && !sources && !error && (
+        <div className="server-rows" aria-busy="true">
+          <Skeleton width="100%" height={56} />
+        </div>
       )}
       {error && <SourcesError error={error} load={load} />}
       <div className="server-row__actions" style={{ paddingLeft: 0, marginTop: "var(--space-2)" }}>

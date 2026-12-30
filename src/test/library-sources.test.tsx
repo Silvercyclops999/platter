@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { backend } from "../lib/backend";
 import { idVariants, plainId, serverTagOf } from "../lib/ids";
 import type { MockBackend } from "../lib/mock";
@@ -57,6 +57,23 @@ describe("Settings, servers and libraries", () => {
     await user.click(zed);
     await waitFor(async () => expect((await mock.settingsGet()).libraries).toEqual([]));
     expect(zed).not.toBeChecked();
+  });
+});
+
+describe("Settings, a Plex server the account can't see any more", () => {
+  it("keeps its own row and never shows another server's libraries as its own", async () => {
+    const saved = await mock.serversSaved();
+    const plex = saved.find((x) => x.kind === "plex")!;
+    vi.spyOn(backend, "serversSaved").mockResolvedValue([...saved, { ...plex, tag: "0badcafe", name: "Old Tower", primary: false }]);
+    try {
+      const { list } = await librariesRow();
+      expect(within(list).getAllByRole("switch", { name: "Include Music on Basement Server" })).toHaveLength(1);
+      const old = within(list).getAllByRole("listitem").find((li) => li.getAttribute("data-server") === "0badcafe")!;
+      expect(old).toHaveTextContent("Old Tower");
+      expect(within(old).queryByRole("switch")).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
 

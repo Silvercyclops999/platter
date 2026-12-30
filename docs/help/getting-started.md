@@ -32,7 +32,7 @@ If something ever looks out of date, use Settings, Library and lyrics, Resync li
 
 Your server's main music library is always in. To add more music:
 
-1. Open Settings and go to Library.
+1. Open Settings and go to Accounts and services.
 2. Under Servers and libraries, turn on the music libraries you want, from your other Plex servers or from servers shared with you.
 
 An album that's on two servers shows once and plays from the best copy. [Connecting to your server](connecting.md#switching-servers) has more about using several servers.
