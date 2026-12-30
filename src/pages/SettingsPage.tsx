@@ -3196,7 +3196,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       group: "Bringing music over",
       title: "Get new albums by themselves",
       description: "Once you've pressed Get, albums a later read finds missing are got too.",
-      more: "Your connected account is read again every day, and a newer file can be brought in any time. With this on, the albums they add to the list are got the same way, a few a day. Off, new ones wait for the Get button.",
+      more: "Your connected account is read again every hour, and a newer file can be brought in any time. With this on, the albums they add to the list are got the same way, a few a day. Off, new ones wait for the Get button.",
       control: (ids) => toggle(s, "bringGetNew", ids),
     },
     {

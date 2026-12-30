@@ -323,4 +323,10 @@ async fn an_album_only_listed_in_practice_or_taken_off_is_known_as_never_asked_f
     assert!(t.w.take_back_get(&ids[1]).unwrap());
     assert!(!t.w.take_back_get(&ids[1]).unwrap());
     assert_eq!(t.w.strays(&ids), [(ids[1].clone(), false)]);
+    // One Lidarr refused, then let go of: the user's call too.
+    let st = WaveState { needs_you: vec![NeedsYou { key: "x".into(), artist: String::new(), album: String::new(), plays: 0, reason: String::new(), at: 0, get: Some(get(2)) }], ..Default::default() };
+    t.r.db.write(|c| crate::db::store::kv_set(c, "lidarr.bringIn", &serde_json::to_string(&st).unwrap())).unwrap();
+    assert!(t.w.strays(&ids[1..]).is_empty(), "waiting for the user");
+    t.w.needs_you("x", false).unwrap();
+    assert_eq!(t.w.strays(&ids[1..]), [(ids[1].clone(), true)]);
 }

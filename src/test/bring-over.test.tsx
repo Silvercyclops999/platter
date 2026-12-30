@@ -350,7 +350,7 @@ describe("what the button gets", () => {
     expect(fold).toHaveTextContent("3");
     await userEvent.click(fold);
     expect(within(screen.getByRole("list", { name: "Albums for one song each" })).getAllByRole("listitem")).toHaveLength(3);
-    await userEvent.click(screen.getByRole("button", { name: "Get these 3 too" }));
+    await userEvent.click(screen.getByRole("button", { name: "Get these 3" }));
     await waitFor(() => expect(screen.getByTestId("bring-progress")).toHaveTextContent("9 albums on the way"));
     expect(screen.queryByRole("button", { name: /^For one song each/ })).toBeNull();
   });
@@ -371,7 +371,7 @@ describe("what the button gets", () => {
   it("sets Lidarr up first, then gets the ones that were asked for", async () => {
     mock.lidarr.reset("clear");
     await bringFile();
-    await userEvent.click(screen.getByRole("button", { name: "Get these 3 too" }));
+    await userEvent.click(screen.getByRole("button", { name: "Get these 3" }));
     await userEvent.type(screen.getByLabelText("API key"), "abc123");
     await userEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(await screen.findByTestId("bring-progress", undefined, SLOW)).toHaveTextContent("3 albums on the way");
@@ -382,10 +382,39 @@ describe("what the button gets", () => {
     await ready();
     const real = mock.bringGet;
     mock.bringGet = () => Promise.reject({ kind: "network", message: "Lidarr isn't reachable" });
-    await userEvent.click(screen.getByRole("button", { name: "Get these 3 too" }));
+    await userEvent.click(screen.getByRole("button", { name: "Get these 3" }));
     await waitFor(() => expect(toastText()).toMatch(/Couldn't ask for the albums/));
-    expect(screen.getByRole("button", { name: "Get these 3 too" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Get these 3" })).toBeEnabled();
     mock.bringGet = real;
+  });
+
+  it("lets you try again when Lidarr is set up but asking failed", async () => {
+    mock.lidarr.reset("clear");
+    await bringFile();
+    await userEvent.click(screen.getByRole("button", { name: "Get these 3" }));
+    expect(screen.getByLabelText("Address")).toHaveFocus();
+    const real = mock.bringGet;
+    mock.bringGet = () => Promise.reject({ kind: "network", message: "Platter couldn't check which artists to leave out, so nothing was asked for. Try again in a moment." });
+    await userEvent.type(screen.getByLabelText("API key"), "abc123");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(toastText()).toMatch(/Try again in a moment/), SLOW);
+    mock.bringGet = real;
+    await waitFor(() => expect(screen.queryByRole("form")).toBeNull());
+    await waitFor(async () => expect((await mock.bringStatus()).lidarr.ready).toBe(true));
+    await userEvent.click(screen.getByRole("button", { name: "Get the 7 albums" }));
+    expect(await screen.findByTestId("bring-progress")).toHaveTextContent("6 albums on the way");
+  });
+
+  it("says nothing about days while Lidarr only practices, or about waiting once asked", async () => {
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: "Get these 3" }));
+    await waitFor(() => expect(screen.getByTestId("bring-pace")).not.toHaveTextContent("until you press Get"));
+    const real = mock.bringStatus;
+    const st = await mock.bringStatus();
+    mock.bringStatus = async () => ({ ...st, lidarr: { ready: true, practiceUntil: 1_900_000_000 } });
+    mock.emit("library://changed", null);
+    await waitFor(() => expect(screen.queryByTestId("bring-pace")).toBeNull());
+    mock.bringStatus = real;
   });
 
   it("shows a long list a page at a time", async () => {

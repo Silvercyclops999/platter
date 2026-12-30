@@ -36,6 +36,7 @@ function named(names: string[]): string {
 
 function artists(s: AccountStatus | null): Line | null {
   if (!s) return null;
+  if (s.state === "reading" && !s.lastRead) return { label: "Artists you follow", value: "Reading now" };
   if (s.moreAccess || !s.lastRead)
     return {
       label: "Artists you follow",
