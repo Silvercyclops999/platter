@@ -336,6 +336,8 @@ impl AtServer {
         let (p, kept) = {
             // Nothing is sent from here between what's told and stepping aside.
             let _quiet = d.bring.quiet().await;
+            // The Bridge isn't told to do what another device did since.
+            let _ = self.comes_at();
             // What's still on its way to the server goes first.
             let Some(kept): Option<Kept> = d.db.read_async(super::kept).await? else { return Ok(false) };
             // A read under way finishes first: it may be renewing the sign-in.
@@ -568,10 +570,12 @@ impl AtServer {
             .d
             .db
             .write_async(move |c| {
-                if !elsewhere && !crate::import::bring::is_brought(c, super::SOURCE)? {
-                    kv_set(c, COMES_KEY, &now)?;
+                if elsewhere || crate::import::bring::is_brought(c, super::SOURCE)? {
+                    // One left by a sign-in before this.
+                    c.execute("DELETE FROM kv WHERE key = ?1", [COMES_KEY])?;
+                    return Ok(());
                 }
-                Ok(())
+                kv_set(c, COMES_KEY, &now)
             })
             .await?;
         Ok(self.hand_over().await.unwrap_or(false))
@@ -582,8 +586,16 @@ impl AtServer {
         self.comes_over().await;
     }
 
+    /// When the user signed in here to bring the account over, while that's
+    /// still to do. Another device may have done it since: only that one knows
+    /// what was taken off after, so it isn't done again.
     fn comes_at(&self) -> Option<i64> {
-        self.0.d.db.read(|c| kv_get(c, COMES_KEY)).ok().flatten()?.parse().ok()
+        let at = self.0.d.db.read(|c| kv_get(c, COMES_KEY)).ok().flatten()?;
+        if self.0.d.shared.get::<bool>(BROUGHT_KEY).is_some() {
+            self.drop_key(COMES_KEY);
+            return None;
+        }
+        at.parse().ok()
     }
 
     /// Brings the account over here once it was read after the sign-in that
@@ -596,9 +608,16 @@ impl AtServer {
         }
         // Playlists of the same names are on the server, maybe from a device
         // that did this before: the page has a button for it.
-        if d.db.read_async(crate::import::bring::lists_there).await.unwrap_or(true) {
-            self.drop_key(COMES_KEY);
-        } else if let Err(e) = self.adopt(super::SOURCE).await {
+        let done = match d.db.read_async(crate::import::bring::lists_there).await {
+            Ok(true) => {
+                self.drop_key(COMES_KEY);
+                Ok(())
+            }
+            Ok(false) => self.adopt(super::SOURCE).await.map(|_| ()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = done {
+            // The next look around tries again.
             tracing::info!("bring over: {}", e.message());
             return;
         }

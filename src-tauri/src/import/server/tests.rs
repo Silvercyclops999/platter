@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use async_trait::async_trait;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{any, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::device::{AtServer, Courier, DeviceDeps, Me, Miss, SILENT_MS, Side};
@@ -914,7 +914,11 @@ async fn a_first_read_cut_off_still_brings_the_music_over_later() {
     d.signs_in("one", START);
     d.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
     d.at.signed_in().await.unwrap();
-    // The app was closed before it could read. Nobody is told it came over.
+    // The service answers with an error. Nobody is told it came over.
+    Mock::given(any()).respond_with(ResponseTemplate::new(500)).with_priority(1).up_to_n_times(1).mount(&h.service).await;
+    d.at.read_here().await;
+    assert_eq!(h.service.received_requests().await.unwrap().len(), 1);
+    assert_eq!(d.account.status().last_read, None);
     d.at.keep_up().await;
     assert!(h.plex.liked().is_empty());
     assert_eq!(d.at.0.d.shared.get::<bool>(BROUGHT_KEY), None);
@@ -924,6 +928,44 @@ async fn a_first_read_cut_off_still_brings_the_music_over_later() {
     d.at.keep_up().await;
     assert_eq!((h.plex.liked().len(), h.plex.lists.lock().len()), (1, 1));
     assert_eq!(d.at.0.d.shared.get::<bool>(BROUGHT_KEY), Some(true));
+}
+
+#[tokio::test]
+async fn a_late_first_read_doesnt_do_again_what_another_device_did() {
+    for bridge in [false, true] {
+        let h = home().await;
+        let late = h.device(bridge);
+        late.signs_in("one", START);
+        late.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
+        // Neither read here nor handed over yet.
+        *late.post.link.lock() = Link::Down;
+        late.at.signed_in().await.unwrap();
+        assert!(late.db.read(|c| kv_get(c, COMES_KEY)).unwrap().is_some());
+        // Another of the user's devices brought it over, and the likes were
+        // taken off since.
+        late.at.0.d.shared.put(BROUGHT_KEY, &true).unwrap();
+        *late.post.link.lock() = Link::Fine;
+        h.later(60 * MINUTE);
+        late.account.look().await;
+        late.at.keep_up().await;
+        late.bring.pass().await;
+        h.round().await;
+        assert_eq!(h.host.holding(), bridge);
+        assert!(h.plex.liked().is_empty() && h.plex.lists.lock().is_empty(), "bridge: {bridge}");
+        assert_eq!(late.db.read(|c| kv_get(c, COMES_KEY)).unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn signing_in_again_forgets_the_sign_in_before() {
+    let h = home().await;
+    let d = h.device(false);
+    d.signs_in("one", START);
+    d.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
+    d.at.signed_in().await.unwrap();
+    d.at.0.d.shared.put(BROUGHT_KEY, &true).unwrap();
+    d.at.signed_in().await.unwrap();
+    assert_eq!(d.db.read(|c| kv_get(c, COMES_KEY)).unwrap(), None);
 }
 
 #[tokio::test]

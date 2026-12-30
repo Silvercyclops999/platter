@@ -419,6 +419,13 @@ export function BringPage() {
   const sum = st?.summary;
   /** Signed in, with the account not read yet: nothing to show so far. */
   const unread = !!sum && sum.sources.join() === ACCOUNT_SOURCE && !sum.songs.total && !sum.saved.total && !sum.plays;
+  // The first read may have been cut off without a word: look again a few
+  // times, no more, as each look may be a message to the server.
+  useEffect(() => {
+    if (!unread) return;
+    const looks = [2, 10, 30].map((min) => setTimeout(load, min * 60_000));
+    return () => looks.forEach(clearTimeout);
+  }, [unread, load]);
   const some = !!sum && sum.sources.length > 0 && !unread;
   const sent = st?.sent;
   const done: string[] = [];
