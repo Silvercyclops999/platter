@@ -139,8 +139,11 @@ const extra = {
 writeFileSync(join(GEN, EXTRA), `# Written by scripts/ios-widgets.mjs. Don't edit: run the script again.\n${JSON.stringify(extra, null, 2)}\n`);
 
 if (!spec.includes(EXTRA)) {
-  if (/^include:/m.test(spec)) fail("project.yml already has an include list; add platter-widgets.yml to it by hand.");
-  writeFileSync(SPEC, `include:\n  - ${EXTRA}\n${spec}`);
+  // Another script (the share extension's) may have started the list already.
+  const list = /^include:[ \t]*\n/m;
+  if (list.test(spec)) writeFileSync(SPEC, spec.replace(list, (m) => `${m}  - ${EXTRA}\n`));
+  else if (/^include:/m.test(spec)) fail("project.yml's include list isn't a plain list; add platter-widgets.yml to it by hand.");
+  else writeFileSync(SPEC, `include:\n  - ${EXTRA}\n${spec}`);
 }
 
 console.log(`ios-widgets: ${EXTRA} written${team ? "" : " (no APPLE_DEVELOPMENT_TEAM: the widgets aren't signed for a phone)"}`);
