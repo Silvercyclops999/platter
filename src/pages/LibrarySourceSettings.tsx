@@ -1,5 +1,5 @@
 import { Server } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../components/Button";
 import { Skeleton } from "../components/Skeleton";
 import { Switch } from "../components/Switch";
@@ -36,10 +36,16 @@ export interface Sources {
 export function useLibrarySources(settings: Settings | null, on = true): Sources {
   const [sources, setSources] = useState<LibrarySources | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Only the latest ask counts: an answer that comes after signing out, or after a newer ask, is dropped.
+  const ask = useRef(0);
   const load = useCallback(() => {
+    const n = ++ask.current;
     setError(null);
     if (!on) return setSources(null);
-    backend.librarySources().then(setSources, (e: AppError) => setError(e.message || "Couldn't list your servers."));
+    backend.librarySources().then(
+      (s) => n === ask.current && setSources(s),
+      (e: AppError) => n === ask.current && setError(e.message || "Couldn't list your servers."),
+    );
   }, [on]);
   useEffect(load, [load]);
   const toggle = (s: SourceServer, id: string, included: boolean) => {
