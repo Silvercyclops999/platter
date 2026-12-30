@@ -195,6 +195,7 @@ pub fn restatus(c: &Connection) -> AppResult<bool> {
 pub fn restatus_soon(db: &crate::db::DbHandle) {
     let db = db.clone();
     std::thread::spawn(move || {
+        futures::executor::block_on(crate::platform::foreground::wait_opened());
         if let Err(e) = db.write(|c| crate::archive::in_tx(c, |c| restatus(c).map(|_| ()))) {
             tracing::warn!("file status refresh failed: {e}");
         }

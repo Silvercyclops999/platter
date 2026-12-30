@@ -121,12 +121,42 @@ pub fn row_playlist(r: &Row<'_>) -> rusqlite::Result<Playlist> {
     })
 }
 
+// ---------------------------------------------------------------- derived tables
+
+/// Present while the tables worked out from the library (copies on other
+/// servers, the song index, statuses and versions) match its rows. Every
+/// write to artists, albums or tracks here removes it.
+const KV_DERIVED: &str = "library.derived";
+
+/// Library rows changed: what's worked out from them is behind.
+fn touched(c: &Connection) -> AppResult<()> {
+    c.prepare_cached("DELETE FROM kv WHERE key = ?1")?.execute([KV_DERIVED])?;
+    Ok(())
+}
+
+/// Whether the tables worked out from the library match its rows, built by
+/// this version of the app.
+pub fn derived_current(c: &Connection) -> AppResult<bool> {
+    Ok(kv_get(c, KV_DERIVED)?.as_deref() == Some(env!("CARGO_PKG_VERSION")))
+}
+
+/// They were just rebuilt, in the same transaction.
+pub fn set_derived_current(c: &Connection) -> AppResult<()> {
+    kv_set(c, KV_DERIVED, env!("CARGO_PKG_VERSION"))
+}
+
 // ---------------------------------------------------------------- upserts
 
 /// Upsert artists, stamping `seen_gen` (used to find deletions after a full
 /// pass).
 pub fn upsert_artists(tx: &Transaction<'_>, items: &[Artist], gen_: i64) -> AppResult<()> {
     upsert_artists_in(tx, items, gen_, MAIN_SRC)
+}
+
+/// How many rows of `kind` library `src` has here.
+pub fn count_in(c: &Connection, kind: ItemKind, src: &str) -> AppResult<u64> {
+    let n: i64 = c.query_row(&format!("SELECT count(*) FROM {} WHERE src = ?1", table_for(kind)), [src], |r| r.get(0))?;
+    Ok(n as u64)
 }
 
 /// The rows from the connected server's main library carry this `src`;
@@ -140,6 +170,9 @@ pub fn src_of(server_tag: &str, section_id: &str) -> String {
 
 /// [`upsert_artists`] for rows of library `src`.
 pub fn upsert_artists_in(tx: &Transaction<'_>, items: &[Artist], gen_: i64, src: &str) -> AppResult<()> {
+    if !items.is_empty() {
+        touched(tx)?;
+    }
     let mut st = tx.prepare_cached(
         "INSERT INTO artists (id, title, sort_title, thumb, art, view_count, summary, seen_gen, src, mbid)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -163,6 +196,9 @@ pub fn upsert_albums(tx: &Transaction<'_>, items: &[Album], gen_: i64) -> AppRes
 
 /// [`upsert_albums`] for rows of library `src`.
 pub fn upsert_albums_in(tx: &Transaction<'_>, items: &[Album], gen_: i64, src: &str) -> AppResult<()> {
+    if !items.is_empty() {
+        touched(tx)?;
+    }
     let mut st = tx.prepare_cached(
         "INSERT INTO albums (id, title, sort_title, artist_id, artist_title, year, thumb, format,
            subformats, section, section_rank, genres, track_count, added_at, view_count,
@@ -217,6 +253,9 @@ pub fn upsert_tracks(tx: &Transaction<'_>, items: &[Track], gen_: i64) -> AppRes
 
 /// [`upsert_tracks`] for rows of library `src`.
 pub fn upsert_tracks_in(tx: &Transaction<'_>, items: &[Track], gen_: i64, src: &str) -> AppResult<()> {
+    if !items.is_empty() {
+        touched(tx)?;
+    }
     let mut st = tx.prepare_cached(
         "INSERT INTO tracks (id, title, album_id, album_title, artist_id, artist_title, track_artist,
            track_number, disc_number, duration_ms, thumb, part_key, codec, container, bitrate,
@@ -294,6 +333,9 @@ pub fn delete_ids(tx: &Transaction<'_>, kind: ItemKind, ids: &[String]) -> AppRe
     for id in ids {
         n += del.execute([id])? as u64;
     }
+    if n > 0 {
+        touched(tx)?;
+    }
     Ok(n)
 }
 
@@ -323,6 +365,9 @@ pub fn delete_missing_in(tx: &Transaction<'_>, kind: ItemKind, keep: &HashSet<St
     let mut n = 0;
     for id in gone {
         n += del.execute([id])? as u64;
+    }
+    if n > 0 {
+        touched(tx)?;
     }
     Ok(n)
 }
@@ -373,6 +418,9 @@ pub fn delete_unseen_in(tx: &Transaction<'_>, kind: ItemKind, gen_: i64, src: &s
     if kind == ItemKind::Track && gone > 0 {
         super::gone::record_unseen(tx, gen_, src)?;
     }
+    if gone > 0 {
+        touched(tx)?;
+    }
     Ok(tx.execute(&format!("DELETE FROM {table} WHERE src = ?2 AND seen_gen <> ?1"), params![gen_, src])? as u64)
 }
 
@@ -389,6 +437,9 @@ pub fn drop_libraries_except(tx: &Transaction<'_>, keep: &[String]) -> AppResult
         for s in srcs.iter().filter(|s| !keep.contains(s)) {
             n += tx.execute(&format!("DELETE FROM {table} WHERE src = ?1"), [s])? as u64;
         }
+    }
+    if n > 0 {
+        touched(tx)?;
     }
     let states: Vec<String> = {
         let mut st = tx.prepare("SELECT key FROM kv WHERE substr(key, 1, length(?1)) = ?1")?;
@@ -413,6 +464,7 @@ fn table_for(kind: ItemKind) -> &'static str {
 /// Wipe the library cache (library replaced). Keeps the listen log,
 /// recent searches and settings.
 pub fn wipe_library(tx: &Transaction<'_>) -> AppResult<()> {
+    touched(tx)?;
     tx.execute_batch(
         "DELETE FROM playlist_items; DELETE FROM playlists; DELETE FROM playlist_ops; DELETE FROM playlist_trash;
          DELETE FROM playlist_aliases; DELETE FROM tracks_gone; DELETE FROM tracks WHERE src = '';
@@ -683,6 +735,7 @@ pub fn wipe_library_in(tx: &Transaction<'_>, src: &str) -> AppResult<()> {
     if src == MAIN_SRC {
         return wipe_library(tx);
     }
+    touched(tx)?;
     for table in ["tracks", "albums", "artists"] {
         tx.execute(&format!("DELETE FROM {table} WHERE src = ?1"), [src])?;
     }

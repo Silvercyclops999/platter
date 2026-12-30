@@ -449,6 +449,7 @@ struct AccountLinks {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     speed::started();
+    platform::foreground::opening();
     // `platter --next` and the rest talk to the running app and exit.
     if let Some(code) = feed::deck::cli::main(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
@@ -491,6 +492,7 @@ pub fn run() {
             db::artcache::respond(cache, req.uri().to_string(), responder);
         })
         .setup(|app| {
+            speed::step("setup started");
             let root_dir = app.path().app_data_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
             std::fs::create_dir_all(&root_dir)?;
@@ -514,6 +516,7 @@ pub fn run() {
                 Arc::new(plex::home::KeyringProfiles),
             ));
             let (db, recovered) = DbHandle::open_or_recover(data_dir.join("library.sqlite"))?;
+            speed::step("library open");
             speed::attach(db.clone());
             if let Some(r) = recovered {
                 let handle = app.handle().clone();
@@ -1800,6 +1803,11 @@ pub fn run() {
             #[cfg(desktop)]
             updates::start(app.handle().clone());
             speed::step("core ready");
+            // The page says when Home shows; this is for when it never does.
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(platform::foreground::OPENING_MAX).await;
+                platform::foreground::opened();
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

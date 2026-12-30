@@ -5,6 +5,9 @@
 //! in the background, and carry on the moment it comes back. Playback,
 //! scrobbling and the server timeline never wait. On a computer the app
 //! always counts as in the foreground.
+//!
+//! They also wait while the app is still opening ([`opening`] until
+//! [`opened`]): the first seconds belong to getting Home on screen.
 
 use std::sync::OnceLock;
 
@@ -29,9 +32,37 @@ pub fn is_foreground() -> bool {
     *channel().borrow()
 }
 
-/// Returns at once in the foreground; in the background, waits until the
-/// app comes back.
+/// Whether the app has opened. True unless [`opening`] says otherwise, so
+/// tests and the server helper never wait.
+fn open_channel() -> &'static watch::Sender<bool> {
+    static TX: OnceLock<watch::Sender<bool>> = OnceLock::new();
+    TX.get_or_init(|| watch::channel(true).0)
+}
+
+/// Longest the background work waits for Home to show. The page may never
+/// say so: started by the car, or a page that failed.
+pub const OPENING_MAX: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// The app is starting: background work waits for [`opened`].
+pub fn opening() {
+    open_channel().send_replace(false);
+}
+
+/// Home is on screen (or it took too long to wait for).
+pub fn opened() {
+    open_channel().send_if_modified(|v| !std::mem::replace(v, true));
+}
+
+/// Waits until the app has opened.
+pub async fn wait_opened() {
+    let mut rx = open_channel().subscribe();
+    let _ = rx.wait_for(|open| *open).await;
+}
+
+/// Returns at once in the foreground with the app open; while it's still
+/// opening or in the background, waits until it's there.
 pub async fn settled() {
+    wait_opened().await;
     let mut rx = channel().subscribe();
     let _ = rx.wait_for(|fg| *fg).await;
 }
@@ -75,6 +106,19 @@ pub fn watch_app_state() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn background_work_waits_for_the_app_to_open() {
+        // Its own channel, so tests running next to this one don't wait.
+        let (tx, mut rx) = watch::channel(false);
+        let waiting = tokio::spawn(async move { rx.wait_for(|open| *open).await.is_ok() });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!waiting.is_finished());
+        tx.send_replace(true);
+        assert!(waiting.await.unwrap());
+        // Nothing said the app is opening: no wait.
+        tokio::time::timeout(std::time::Duration::from_millis(50), wait_opened()).await.unwrap();
+    }
 
     #[tokio::test]
     async fn background_work_waits_for_the_foreground() {

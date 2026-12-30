@@ -881,3 +881,22 @@ fn refreshing_one_artist_keeps_groups_shared_with_another_artist_whole() {
     assert_eq!(group_of(&c, "b1"), group_of(&c, "a1"));
     assert_eq!((group_of(&c, "a1"), status_of(&c, "b1")), full, "named as a full rebuild names it");
 }
+
+#[test]
+fn statuses_are_only_worked_out_again_when_the_rule_changes() {
+    let (_dir, c) = db();
+    assert!(super::stale(&c).unwrap(), "never worked out");
+    super::refresh_all(&c).unwrap();
+    assert!(!super::stale(&c).unwrap(), "the next start leaves them alone");
+    let was = release::use_musicbrainz();
+    release::set_use_musicbrainz(!was);
+    assert!(super::stale(&c).unwrap());
+    release::set_use_musicbrainz(was);
+    assert!(!super::stale(&c).unwrap());
+    release::set_folder_keywords(vec!["Vault".into()]);
+    assert!(super::stale(&c).unwrap());
+    super::refresh_all(&c).unwrap();
+    assert!(!super::stale(&c).unwrap());
+    release::set_folder_keywords(release::default_folder_keywords());
+    assert!(super::stale(&c).unwrap());
+}

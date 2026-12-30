@@ -3383,16 +3383,12 @@ pub fn publish(s: &Settings, live: &Live, db: &DbHandle) {
     live.home_side_lidarr.store(s.home_side_lidarr, Ordering::Relaxed);
     live.discord.set(s.discord());
     db.set_tag_view(s.tag_view());
-    let before = (crate::db::release::count_unmatched(), crate::db::release::use_musicbrainz());
     crate::db::release::set_count_unmatched(s.count_unmatched_unreleased);
     // Stored answers keep counting while offline; only new lookups stop.
     crate::db::release::set_use_musicbrainz(s.check_unmatched_musicbrainz && s.info_musicbrainz);
-    let keywords = crate::db::release::set_folder_keywords(s.archive_folder_keywords.clone());
-    let after = (crate::db::release::count_unmatched(), crate::db::release::use_musicbrainz());
+    crate::db::release::set_folder_keywords(s.archive_folder_keywords.clone());
     // Stored statuses follow what feeds the rule.
-    if keywords || before != after {
-        crate::archive::refresh_soon(db);
-    }
+    crate::archive::refresh_soon(db);
     crate::doctor::set_options(s.doctor_options());
     crate::playhistory::follow_settings(db, s);
     crate::soundid::set_options(s.sound_id_options());
