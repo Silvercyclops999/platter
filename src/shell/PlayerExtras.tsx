@@ -180,8 +180,8 @@ export function LoopChip({ onClear }: { onClear: () => void }) {
  */
 export function PlayerSubline({ track }: { track: Track }) {
   const enabled = useSettings((s) => s.settings?.upNextLine ?? true);
-  const next = usePlayer((s) => upNextShown(s.state, s.positionMs, s.durationMs, enabled));
   const note = usePlaybackNote();
+  const next = usePlayer((s) => (note ? null : upNextShown(s.state, s.positionMs, s.durationMs, enabled)));
   // Keep the last name while the line fades out.
   const [last, setLast] = useState(next);
   useEffect(() => {

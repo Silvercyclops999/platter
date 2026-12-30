@@ -125,6 +125,8 @@ struct State {
     base: u64,
     data: Vec<u8>,
     read_pos: u64,
+    /// Where the reader is, or the place past the fetched bytes it waits for.
+    wanted: u64,
     total: Option<u64>,
     /// The fetch for the current generation reached the end of the file.
     eof: bool,
@@ -412,6 +414,7 @@ impl Read for HttpSource {
                 buf[..n].copy_from_slice(&st.data[off..off + n]);
                 self.pos += n as u64;
                 st.read_pos = self.pos;
+                st.wanted = self.pos;
                 drop(st);
                 self.shared.wake.notify_one();
                 return Ok(n);
@@ -450,6 +453,7 @@ impl Read for HttpSource {
                 st.idle = false;
                 self.shared.abort.notify_one();
             }
+            st.wanted = pos;
             // The reader is waiting: make sure the fetcher knows.
             self.shared.wake.notify_one();
             self.shared.cv.wait_for(&mut st, Duration::from_millis(100));
@@ -676,7 +680,7 @@ async fn fetch_task(
                     }
                     // Still something to play: a dead spot isn't the end of
                     // the song until it's heard.
-                    if first || (st.opened && st.end() > st.read_pos) {
+                    if first || (st.opened && st.end() > st.wanted) {
                         starved_since = None;
                     }
                     st.resumes += 1;

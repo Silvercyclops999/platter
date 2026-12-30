@@ -515,13 +515,20 @@ impl PlexState {
                 drop(s);
                 return self.client().await;
             }
-            let account = s.account.clone().ok_or_else(|| AppError::Auth("Not signed in.".into()))?;
-            let server = s
-                .servers
-                .iter()
-                .find(|x| crate::sid::tag(&x.machine_id) == tag)
-                .cloned()
-                .ok_or_else(|| AppError::NotFound("That server isn't on your account any more.".into()))?;
+            let account = s.account.clone();
+            let server = s.servers.iter().find(|x| crate::sid::tag(&x.machine_id) == tag).cloned();
+            let connected = s.current.is_some();
+            drop(s);
+            // Nothing connected yet and the sign-in or the server list
+            // still to come: out of reach for now, not gone.
+            if !connected
+                && (account.is_none() || server.is_none())
+                && let Err(e @ AppError::Network(_)) = self.client().await
+            {
+                return Err(e);
+            }
+            let account = account.ok_or_else(|| AppError::Auth("Not signed in.".into()))?;
+            let server = server.ok_or_else(|| AppError::NotFound("That server isn't on your account any more.".into()))?;
             (server, account)
         };
         if self.offline_by_choice() {
@@ -744,7 +751,10 @@ impl PlexState {
         let me = self.clone();
         spawn(async move {
             if me.restore_again().await {
-                me.restore_in_background();
+                // One start-over at a time, as in `reconnect`.
+                if me.inner.restored.send_if_modified(|done| std::mem::replace(done, false)) {
+                    me.restore_in_background();
+                }
             } else {
                 me.recheck();
             }
@@ -2689,12 +2699,12 @@ mod tests {
         // For a song that wants to play that's out of reach, worth waiting
         // for, and asking for it starts the search again.
         assert!(matches!(st.client().await, Err(AppError::Network(_))));
+        assert!(matches!(st.client_for(&crate::sid::qualify("m1", "12")).await, Err(AppError::Network(_))));
+        st.inner.restored.send_replace(true);
+        let mut again = st.inner.restored.subscribe();
         st.look_again();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while *st.inner.restored.borrow() {
-            assert!(std::time::Instant::now() < deadline, "never tried again");
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(5), again.changed()).await.expect("never tried again").unwrap();
+        again.wait_for(|done| *done).await.unwrap();
         // Once connected, a network change is only a re-check.
         let m1 = pms("m1", true).await;
         let tv = plex_tv(serde_json::json!([resource("m1", &m1.uri())])).await;

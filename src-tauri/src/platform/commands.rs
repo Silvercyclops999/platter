@@ -26,6 +26,11 @@ pub trait PlayerControl: Send + Sync {
 #[async_trait]
 impl PlayerControl for PlayerHandle {
     async fn toggle(&self) -> AppResult<()> {
+        // Waiting for the server shows as paused outside the app, so the
+        // button there means play.
+        if self.state().await?.waiting {
+            return self.resume().await;
+        }
         PlayerHandle::toggle(self).await
     }
     async fn play(&self) -> AppResult<()> {

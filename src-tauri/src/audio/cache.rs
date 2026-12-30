@@ -42,10 +42,39 @@ pub fn cache_key(track: &Track) -> String {
 /// Ends the key of a smaller version of a song.
 pub const LOW: &str = ".low";
 
+/// The qualities (kbps) smaller versions are kept in.
+const LOW_STEPS: [u32; 4] = [128, 192, 256, 320];
+
+fn low_step(kbps: u32) -> u32 {
+    LOW_STEPS.into_iter().rev().find(|s| *s <= kbps).unwrap_or(LOW_STEPS[0])
+}
+
 /// The key of a smaller version (a quality limit away from home), kept
 /// apart from the file so it never plays when the file itself could.
-pub fn low_key(track: &Track) -> String {
-    cache_key(track) + LOW
+pub fn low_key(track: &Track, kbps: u32) -> String {
+    format!("{}{LOW}{}", cache_key(track), low_step(kbps))
+}
+
+/// Every key a track can be kept under.
+pub fn all_keys(track: &Track) -> impl Iterator<Item = String> {
+    let file = cache_key(track);
+    let low = LOW_STEPS.map(|s| format!("{file}{LOW}{s}"));
+    std::iter::once(file).chain(low)
+}
+
+/// The cache key of the file a smaller version was made from.
+pub fn file_key(key: &str) -> &str {
+    key.rsplit_once(LOW).map_or(key, |(file, _)| file)
+}
+
+/// Whether a copy of `kbps` is as good as streaming would be now
+/// ([`TrackResolver::reduced_now`]). Out of reach, it's the best there is.
+pub fn good_enough(kbps: u32, now: Option<Option<u32>>) -> bool {
+    match now {
+        None => true,
+        Some(None) => false,
+        Some(Some(limit)) => kbps >= low_step(limit),
+    }
 }
 
 /// Files cached before ids carried their server (`<key>-<hash>.audio`) get
@@ -158,10 +187,17 @@ impl DiskCache {
         Ok(())
     }
 
-    /// The file itself is here: its smaller version isn't needed.
+    /// The best smaller version kept of a track, and its quality (kbps).
+    pub fn low_copy(&self, track: &Track) -> Option<(String, u32)> {
+        LOW_STEPS.into_iter().rev().map(|s| (low_key(track, s), s)).find(|(k, _)| self.contains(k))
+    }
+
+    /// `key` is here: the versions smaller than it aren't needed.
     fn drop_low(&self, key: &str) {
-        if !key.ends_with(LOW) {
-            let _ = fs::remove_file(self.path(&format!("{key}{LOW}")));
+        let file = file_key(key);
+        let kbps = key[file.len()..].strip_prefix(LOW).and_then(|k| k.parse().ok()).unwrap_or(u32::MAX);
+        for s in LOW_STEPS.into_iter().filter(|s| *s < kbps) {
+            let _ = fs::remove_file(self.path(&format!("{file}{LOW}{s}")));
         }
     }
 
@@ -270,7 +306,10 @@ impl Deps {
     /// version while that's all the connection gives.
     async fn has(&self, t: &Track) -> bool {
         self.cache.contains(&cache_key(t))
-            || (self.cache.contains(&low_key(t)) && self.resolver.reduced_now(t).await != Some(false))
+            || match self.cache.low_copy(t) {
+                Some((_, kbps)) => good_enough(kbps, self.resolver.reduced_now(t).await),
+                None => false,
+            }
     }
 }
 
@@ -420,13 +459,13 @@ pub async fn fetch(
     job: &Job<'_>,
 ) -> Result<(), String> {
     let mut src = resolver.stream(track).await.map_err(|e| e.to_string())?;
-    if src.reduced
+    if src.reduced.is_some()
         && !low
         && let Some(file) = resolver.original(track).await
     {
         src = file.map_err(|e| e.to_string())?;
     }
-    let key = if src.reduced { low_key(track) } else { cache_key(track) };
+    let key = src.reduced.map_or_else(|| cache_key(track), |kbps| low_key(track, kbps));
     let part = cache.part_path(&key);
     let prio = prio.cell();
     let mut failures = 0u32;
@@ -574,15 +613,37 @@ mod tests {
         let Step::Later(second) = p.step(&deps).await else { panic!() };
         assert!(second > first + Duration::from_secs(10), "a longer wait each time");
         // A smaller version is enough away from home, not back home.
-        deps.cache.insert_bytes(&low_key(&a), &[0u8; 10]).unwrap();
+        deps.cache.insert_bytes(&low_key(&a, 128), &[0u8; 10]).unwrap();
         resolver.capped.lock().insert("1".into());
         assert!(matches!(p.step(&deps).await, Step::Done));
         resolver.capped.lock().clear();
         assert!(matches!(p.step(&deps).await, Step::Later(_)));
         // The file replaces it. Everything wanted is on disk: park.
         deps.cache.insert_bytes(&cache_key(&a), &[0u8; 10]).unwrap();
-        assert!(!deps.cache.contains(&low_key(&a)));
+        assert!(!deps.cache.contains(&low_key(&a, 128)));
         assert!(matches!(p.step(&deps).await, Step::Done));
+    }
+
+    #[test]
+    fn a_smaller_copy_gives_way_to_a_better_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = DiskCache::new(dir.path(), 1_000).unwrap();
+        let t = track("1", "/a");
+        // Kept during a weak signal.
+        c.insert_bytes(&low_key(&t, 128), &[0u8; 10]).unwrap();
+        assert_eq!(c.low_copy(&t), Some((low_key(&t, 128), 128)));
+        assert!(good_enough(128, Some(Some(128))) && good_enough(128, None));
+        // The signal is fine again: 320 can be had, or the file.
+        assert!(!good_enough(128, Some(Some(320))) && !good_enough(320, Some(None)));
+        c.insert_bytes(&low_key(&t, 320), &[0u8; 10]).unwrap();
+        assert_eq!(c.low_copy(&t).unwrap().1, 320);
+        assert!(!c.contains(&low_key(&t, 128)));
+        // A smaller one coming late doesn't push it out.
+        c.insert_bytes(&low_key(&t, 128), &[0u8; 10]).unwrap();
+        assert_eq!(c.low_copy(&t).unwrap().1, 320);
+        c.insert_bytes(&cache_key(&t), &[0u8; 10]).unwrap();
+        assert_eq!(c.low_copy(&t), None);
+        assert!(all_keys(&t).any(|k| k == low_key(&t, 256)) && file_key(&low_key(&t, 256)) == cache_key(&t));
     }
 
     #[test]

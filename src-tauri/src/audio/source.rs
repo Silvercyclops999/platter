@@ -24,8 +24,8 @@ pub struct StreamSource {
     /// "ogg", "wav". `None` lets the probe sniff.
     pub codec_hint: Option<String>,
     /// Not the file itself but a smaller version of it, made because of a
-    /// quality limit.
-    pub reduced: bool,
+    /// quality limit: that limit, in kbps.
+    pub reduced: Option<u32>,
 }
 
 impl fmt::Debug for StreamSource {
@@ -62,9 +62,10 @@ pub trait TrackResolver: Send + Sync {
     async fn moved(&self, _track: &Track, _src: &StreamSource) -> Option<StreamSource> {
         None
     }
-    /// Whether [`Self::stream`] would give a smaller version of this song
-    /// now, because of a quality limit. None: the server is out of reach.
-    async fn reduced_now(&self, _track: &Track) -> Option<bool> {
+    /// The quality limit (kbps) [`Self::stream`] would give this song a
+    /// smaller version for now, or `Some(None)` for the file itself. None:
+    /// the server is out of reach.
+    async fn reduced_now(&self, _track: &Track) -> Option<Option<u32>> {
         None
     }
     /// Loudness data (Plex gain and peak) and silence measured on an earlier
@@ -200,7 +201,7 @@ mod tests {
             headers: vec![("X-Plex-Token".into(), "secret".into())],
             size: Some(10),
             codec_hint: Some("flac".into()),
-            reduced: false,
+            reduced: None,
         };
         let d = format!("{s:?}");
         assert!(!d.contains("secret"), "{d}");

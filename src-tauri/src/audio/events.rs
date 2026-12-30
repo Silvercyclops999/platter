@@ -30,6 +30,9 @@ pub const OFFLINE_SKIP_MESSAGE: &str = "Skipped: can't reach your server. Playin
 pub const UNREACHABLE_MESSAGE: &str = "Paused: can't reach your server. Press play to try again.";
 /// Playback lost the server and goes on by itself once it's back.
 pub const WAITING_MESSAGE: &str = "Can't reach your server. The music plays on when it's back.";
+/// The kind that goes with it: the player shows the wait itself, so the
+/// notice isn't needed there.
+pub const WAITING_KIND: &str = "waiting";
 /// Playback stopped because song after song wouldn't play.
 pub const STOPPED_MESSAGE: &str = "Stopped: the last few songs wouldn't play. Press play to try again.";
 /// Playback paused because the sound wouldn't start (the phone kept it for

@@ -65,8 +65,12 @@ describe("what the player is held up by", () => {
   it("doesn't pop up a message for what the player already says", () => {
     render(<Toaster />);
     now({ status: "buffering", waiting: true });
-    act(() => mock.emit("player://error", { trackId: track.id, kind: "network", message: "Can't reach your server. The music plays on when it's back." }));
+    act(() => mock.emit("player://error", { trackId: track.id, kind: "waiting", message: "Can't reach your server. The music plays on when it's back." }));
     expect(useToasts.getState().toasts).toHaveLength(0);
+    // The next song saved here plays instead: that is said.
+    act(() => mock.emit("player://error", { trackId: track.id, kind: "network", message: "Skipped: can't reach your server. Playing the next song saved here." }));
+    expect(useToasts.getState().toasts).toHaveLength(1);
+    useToasts.setState({ toasts: [] });
     now({ status: "paused" });
     act(() => mock.emit("player://error", { trackId: track.id, kind: "network", message: "Paused: can't reach your server. Press play to try again." }));
     expect(useToasts.getState().toasts).toHaveLength(1);
