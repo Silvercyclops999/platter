@@ -120,7 +120,7 @@ export function DeviceSheet() {
           <DeviceRow
             key={p.id}
             name={p.name}
-            line={p.unsupported ?? (p.playing ? playingLine(p.playing) : p.via === "platter" ? "Platter · picks up where you are" : VIA_LINE[p.via])}
+            line={p.unsupported ?? (p.playing ? playingLine(p.playing) : p.via === "platter" ? "Platter · picks up where you are" : p.via === "dlna" ? p.product : VIA_LINE[p.via])}
             Icon={p.via === "cast" ? Cast : KIND_ICON[p.kind]}
             busy={busy === p.id}
             disabled={!!p.unsupported || p.unreachable}

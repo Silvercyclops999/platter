@@ -1335,6 +1335,49 @@ mod lan_devices {
         assert_eq!(ids, ["amp", "cast:g1"]);
     }
 
+    async fn ids_and_names(l: &Lan) -> Vec<(String, String)> {
+        l.r.remote.players().await.into_iter().filter(|p| p.id != "amp").map(|p| (p.id, p.name)).collect()
+    }
+
+    fn pair(id: &str, name: &str) -> (String, String) {
+        (id.to_string(), name.to_string())
+    }
+
+    #[tokio::test]
+    async fn a_sonos_speaker_found_over_airplay_dlna_and_plex_shows_once() {
+        let l = lan(vec![at(RAOP_SERVICE, "0000000000A1@Kitchen", 9, &[("et", "0,1"), ("cn", "0,1")])]).await;
+        let layout = r#"<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_0000000000A101400" ID="x:1"><ZoneGroupMember UUID="RINCON_0000000000A101400" ZoneName="Kitchen"/></ZoneGroup></ZoneGroups></ZoneGroupState>"#;
+        let fake = crate::remote::dlna::fake::FakeRenderer::sonos("RINCON_0000000000A101400", "Kitchen", "Sonos Era 100", Some(layout)).await;
+        l.r.remote.set_dlna(Arc::new(crate::remote::dlna::Ssdp::fixed(reqwest::Client::new(), vec![fake.location()])));
+        Mock::given(method("GET"))
+            .and(path("/resources"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<MediaContainer><Player title="Kitchen" machineIdentifier="RINCON_0000000000A101400" product="Sonos"/><Player title="Office" machineIdentifier="RINCON_0000000000B101400" product="Sonos"/></MediaContainer>"#,
+            ))
+            .mount(&l.r.server)
+            .await;
+        let rows = ids_and_names(&l).await;
+        assert!(rows.contains(&pair("dlna:RINCON_0000000000A101400", "Kitchen")), "{rows:?}");
+        assert!(!rows.iter().any(|(id, _)| id.starts_with("airplay:")), "{rows:?}");
+        assert!(!rows.iter().any(|(id, _)| id == "RINCON_0000000000A101400"), "the Plex row of the same speaker goes: {rows:?}");
+    }
+
+    #[tokio::test]
+    async fn another_speaker_found_over_airplay_and_dlna_keeps_the_way_that_plays() {
+        // Playable over AirPlay: that row stays.
+        let l = lan(vec![at(RAOP_SERVICE, "AABB@Den Receiver", 9, &[("et", "0,1"), ("cn", "0,1")])]).await;
+        let _fake = renderer(&l).await;
+        assert_eq!(ids_and_names(&l).await, [pair("airplay:AABB", "Den Receiver")]);
+        // AirPlay it can't do: the DLNA row stays instead.
+        let l = lan(vec![at(RAOP_SERVICE, "AABB@Den Receiver", 9, &[("et", "1")])]).await;
+        let _fake = renderer(&l).await;
+        assert_eq!(ids_and_names(&l).await, [pair("dlna:1234-abcd", "Den Receiver")]);
+        // A receiver at another address is another device.
+        let l = lan(vec![crate::remote::lan::answer(RAOP_SERVICE, "CCDD@Porch", "10.0.0.40", 9, &[("et", "0,1")])]).await;
+        let _fake = renderer(&l).await;
+        assert_eq!(ids_and_names(&l).await, [pair("airplay:CCDD", "Porch"), pair("dlna:1234-abcd", "Den Receiver")]);
+    }
+
     #[tokio::test]
     async fn moving_to_a_renderer_streams_from_the_server_and_comes_back() {
         let l = lan(vec![]).await;

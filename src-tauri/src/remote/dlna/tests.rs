@@ -221,3 +221,165 @@ fn the_plan_offers_the_original_only_in_formats_the_renderer_takes() {
     dev.sinks = vec!["audio/mpeg".into()];
     assert!(plan(&server, &token, "me", &dev, &[flac])[0].original.is_none(), "no FLAC on this renderer");
 }
+
+// ---- Sonos rooms --------------------------------------------------------------
+
+/// A made-up Sonos system: Kitchen on its own, Den a stereo pair, Lounge a
+/// soundbar with a sub and two surrounds, and Porch grouped with Patio. A
+/// bridge plays nothing. (Room names and ids are invented.)
+const LAYOUT: &str = r#"<ZoneGroupState><ZoneGroups>
+<ZoneGroup Coordinator="RINCON_0000000000A101400" ID="RINCON_0000000000A101400:1">
+  <ZoneGroupMember UUID="RINCON_0000000000A101400" Location="http://10.0.0.11:1400/xml/device_description.xml" ZoneName="Kitchen"/>
+</ZoneGroup>
+<ZoneGroup Coordinator="RINCON_0000000000B101400" ID="RINCON_0000000000B101400:2">
+  <ZoneGroupMember UUID="RINCON_0000000000B101400" Location="http://10.0.0.12:1400/xml/device_description.xml" ZoneName="Den" ChannelMapSet="RINCON_0000000000B101400:LF,LF;RINCON_0000000000B201400:RF,RF"/>
+  <ZoneGroupMember UUID="RINCON_0000000000B201400" Location="http://10.0.0.13:1400/xml/device_description.xml" ZoneName="Den" Invisible="1"/>
+</ZoneGroup>
+<ZoneGroup Coordinator="RINCON_0000000000C101400" ID="RINCON_0000000000C101400:3">
+  <ZoneGroupMember UUID="RINCON_0000000000C101400" Location="http://10.0.0.14:1400/xml/device_description.xml" ZoneName="Lounge">
+    <Satellite UUID="RINCON_0000000000C201400" Location="http://10.0.0.15:1400/xml/device_description.xml" ZoneName="Lounge" Invisible="1"/>
+    <Satellite UUID="RINCON_0000000000C301400" Location="http://10.0.0.16:1400/xml/device_description.xml" ZoneName="Lounge" Invisible="1"/>
+    <Satellite UUID="RINCON_0000000000C401400" Location="http://10.0.0.17:1400/xml/device_description.xml" ZoneName="Lounge" Invisible="1"/>
+  </ZoneGroupMember>
+</ZoneGroup>
+<ZoneGroup Coordinator="RINCON_0000000000D101400" ID="RINCON_0000000000D101400:4">
+  <ZoneGroupMember UUID="RINCON_0000000000D101400" Location="http://10.0.0.18:1400/xml/device_description.xml" ZoneName="Porch"/>
+  <ZoneGroupMember UUID="RINCON_0000000000E101400" Location="http://10.0.0.19:1400/xml/device_description.xml" ZoneName="Patio &amp; Grill"/>
+</ZoneGroup>
+<ZoneGroup Coordinator="RINCON_0000000000F101400" ID="RINCON_0000000000F101400:5">
+  <ZoneGroupMember UUID="RINCON_0000000000F101400" Location="http://10.0.0.20:1400/xml/device_description.xml" ZoneName="BRIDGE" Invisible="1" IsZoneBridge="1"/>
+</ZoneGroup>
+</ZoneGroups><VanishedDevices/></ZoneGroupState>"#;
+
+/// Every speaker of [`LAYOUT`] that answers the search (one surround and the
+/// bridge don't), plus a TV that isn't a Sonos.
+async fn sonos_system(layout: Option<&str>) -> Vec<FakeRenderer> {
+    let mut out = Vec::new();
+    for (udn, room, model) in [
+        ("RINCON_0000000000A101400", "Kitchen", "Sonos Era 100"),
+        ("RINCON_0000000000B101400", "Den", "Sonos One SL"),
+        ("RINCON_0000000000B201400", "Den", "Sonos One SL"),
+        ("RINCON_0000000000C101400", "Lounge", "Sonos Beam"),
+        ("RINCON_0000000000C201400", "Lounge", "Sonos Sub Mini"),
+        ("RINCON_0000000000C301400", "Lounge", "Sonos One SL"),
+        ("RINCON_0000000000D101400", "Porch", "Sonos Five"),
+        ("RINCON_0000000000E101400", "Patio & Grill", "Sonos Era 300"),
+    ] {
+        out.push(FakeRenderer::sonos(udn, &room.replace('&', "&amp;"), model, layout).await);
+    }
+    let tv = FakeRenderer::start().await;
+    tv.state.lock().description = Some(
+        r#"<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
+<friendlyName>55" Living Room TV</friendlyName><manufacturer>Samsung Electronics</manufacturer><modelDescription>Samsung TV DMR</modelDescription>
+<modelName>QN55XX00ABCDEF</modelName><UDN>uuid:00000000-0000-1000-8000-0000000000aa</UDN><serviceList>
+<service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/av</controlURL></service>
+<service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType><controlURL>/cm</controlURL></service>
+</serviceList></device></root>"#
+            .into(),
+    );
+    out.push(tv);
+    out
+}
+
+fn source(fakes: &[FakeRenderer]) -> Ssdp {
+    Ssdp::fixed(reqwest::Client::new(), fakes.iter().map(FakeRenderer::location).collect())
+}
+
+fn rows(devs: &[DlnaDevice]) -> Vec<(String, String, crate::remote::types::PlayerKind)> {
+    let mut v: Vec<_> = devs.iter().map(|d| d.player()).map(|p| (p.name, p.product, p.kind)).collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+#[tokio::test]
+async fn sonos_speakers_show_one_row_per_room_or_group_by_room_name() {
+    use crate::remote::types::PlayerKind::{Group, Speaker, Tv};
+    let fakes = sonos_system(Some(LAYOUT)).await;
+    let devs = source(&fakes).renderers().await;
+    let s = |a: &str, b: &str, k| (a.to_string(), b.to_string(), k);
+    assert_eq!(
+        rows(&devs),
+        [
+            s("55\" Living Room TV", "Samsung TV", Tv),
+            s("Den", "Sonos One SL stereo pair", Speaker),
+            s("Kitchen", "Sonos Era 100", Speaker),
+            s("Lounge", "Sonos Beam with surround", Speaker),
+            s("Porch + Patio & Grill", "2 Sonos rooms together", Group),
+        ]
+    );
+    // Each row plays on the speaker that runs its set.
+    let id = |name: &str| devs.iter().find(|d| d.name == name).unwrap().id.clone();
+    assert_eq!(id("Den"), "dlna:RINCON_0000000000B101400");
+    assert_eq!(id("Lounge"), "dlna:RINCON_0000000000C101400");
+    assert_eq!(id("Porch + Patio & Grill"), "dlna:RINCON_0000000000D101400");
+    // The other speakers of a set go with its row, found or not.
+    let den = devs.iter().find(|d| d.name == "Den").unwrap();
+    assert_eq!(den.udns(), ["RINCON_0000000000B101400", "RINCON_0000000000B201400"]);
+    let lounge = devs.iter().find(|d| d.name == "Lounge").unwrap();
+    assert_eq!(lounge.udns().len(), 4, "the surround that didn't answer is folded in too");
+    assert_eq!(lounge.hardware()[0], "0000000000C1");
+    // No row shows an address or an id.
+    for p in devs.iter().map(DlnaDevice::player) {
+        for text in [&p.name, &p.product] {
+            assert!(!text.contains("10.0.0.") && !text.contains("RINCON") && !text.contains("QN55"), "{text}");
+        }
+    }
+    // The renderer's own format list, not the media server's beside it.
+    assert!(den.takes("audio/flac"));
+}
+
+#[tokio::test]
+async fn without_the_layout_sonos_speakers_still_show_once_per_room() {
+    let fakes = sonos_system(None).await;
+    let devs = source(&fakes).renderers().await;
+    let mut names: Vec<_> = devs.iter().map(|d| d.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["55\" Living Room TV", "Den", "Kitchen", "Lounge", "Patio & Grill", "Porch"]);
+    let den = devs.iter().find(|d| d.name == "Den").unwrap();
+    assert_eq!(den.player().product, "Sonos One SL stereo pair");
+    assert_eq!(den.udns().len(), 2);
+}
+
+#[tokio::test]
+async fn a_group_whose_lead_speaker_is_missing_shows_its_rooms_as_found() {
+    // Porch runs the Porch + Patio group but doesn't answer the search.
+    let fakes: Vec<FakeRenderer> = vec![FakeRenderer::sonos("RINCON_0000000000E101400", "Patio", "Sonos Era 300", Some(LAYOUT)).await];
+    let devs = source(&fakes).renderers().await;
+    assert_eq!(devs.len(), 1);
+    assert_eq!(devs[0].name, "Patio");
+}
+
+#[tokio::test]
+async fn grouped_rooms_turn_up_and_down_together() {
+    let fakes = sonos_system(Some(LAYOUT)).await;
+    let devs = source(&fakes).renderers().await;
+    let porch = devs.iter().find(|d| d.name.starts_with("Porch")).unwrap().clone();
+    let fake = fakes.iter().find(|f| f.state.lock().description.as_deref().is_some_and(|d| d.contains("RINCON_0000000000D101400"))).unwrap();
+    let link = DlnaLink::start(porch, vec![item("1", None)], 0, 0, Repeat::Off, soap()).await.unwrap();
+    assert_eq!(link.poll().await.unwrap().unwrap().volume, Some(20), "the group's volume");
+    link.command(&RemoteCommand::Volume { volume: 0.5 }).await.unwrap();
+    assert_eq!(fake.state.lock().group_volume, 50);
+    assert!(fake.actions().contains(&"SetGroupVolume".to_string()));
+    assert!(!fake.actions().contains(&"SetVolume".to_string()));
+    // A room on its own keeps its own volume.
+    let kitchen = devs.iter().find(|d| d.name == "Kitchen").unwrap().clone();
+    let link = DlnaLink::start(kitchen, vec![item("1", None)], 0, 0, Repeat::Off, soap()).await.unwrap();
+    link.command(&RemoteCommand::Volume { volume: 0.4 }).await.unwrap();
+    let kfake = fakes.iter().find(|f| f.state.lock().description.as_deref().is_some_and(|d| d.contains("RINCON_0000000000A101400"))).unwrap();
+    assert_eq!(kfake.state.lock().volume, 40);
+}
+
+#[test]
+fn layouts_are_read_from_old_and_new_systems() {
+    let g = sonos::parse_groups(LAYOUT);
+    assert_eq!(g.len(), 5);
+    assert_eq!(g[1].zones.iter().filter(|z| z.invisible).count(), 1);
+    assert_eq!(g[2].zones.iter().filter(|z| z.satellite).count(), 3);
+    assert_eq!(g[3].zones[1].room, "Patio & Grill");
+    // Older systems leave out the ZoneGroups wrapper.
+    let old = LAYOUT.replace("<ZoneGroups>", "").replace("</ZoneGroups>", "");
+    assert_eq!(sonos::parse_groups(&old), g);
+    assert!(sonos::parse_groups("<ZoneGroupState/>").is_empty());
+    assert_eq!(sonos::hardware("RINCON_0000000000A101400").as_deref(), Some("0000000000A1"));
+    assert_eq!(sonos::hardware("1234-abcd"), None);
+}
