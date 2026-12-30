@@ -217,6 +217,13 @@ pub fn place(b: &Basis, v: &[f32]) -> (f32, f32) {
     ((dot(&s, &b.axes[0]) / k) as f32, (dot(&s, &b.axes[1]) / k) as f32)
 }
 
+/// How far apart two songs sound, on every feature (the map keeps only the
+/// two directions the library varies most in).
+pub fn apart(b: &Basis, x: &[f32], y: &[f32]) -> f64 {
+    let (x, y) = (standard(x, &b.mean, &b.scale), standard(y, &b.mean, &b.scale));
+    x.iter().zip(&y).map(|(p, q)| (p - q).powi(2)).sum::<f64>().sqrt()
+}
+
 /// Worth working the projection out again: there's none yet, it's from an
 /// older version, or the library has grown by half since.
 pub fn needs_refit(basis: Option<&Basis>, version: i64, analysed: usize) -> bool {

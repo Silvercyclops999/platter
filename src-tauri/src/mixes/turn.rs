@@ -79,9 +79,10 @@ pub fn songs(lib: &Lib, taste: &Taste, track_id: &str, mood: &str, avoid: &HashS
         return Vec::new();
     };
     let in_mood: HashSet<u32> = lib.by_tag[g].iter().copied().filter(|t| eligible(lib, *t) && *t != seed).collect();
-    let usable = |t: &u32| in_mood.contains(t) && !avoid.contains(&lib.tracks[*t as usize].id);
+    let queued = lib.songs_of(avoid);
+    let usable = |t: &u32| in_mood.contains(t) && !queued.contains(&lib.tracks[*t as usize].song);
     // Radio's neighbours of the playing song that carry the mood, best first.
-    let mut scored: Vec<(u32, f32)> = radio::score(lib, taste, &[seed], &[], avoid, salt, false, LEAN_PLAIN)
+    let mut scored: Vec<(u32, f32)> = radio::score(lib, taste, &[seed], &[], &[], avoid, salt, false, LEAN_PLAIN)
         .into_iter()
         .filter(|(t, _)| usable(t))
         .collect();

@@ -4811,6 +4811,10 @@ export class MockBackend implements Backend {
   catalogueFansAlsoLike(artistId: string, _name: string) {
     return this.delay(() => this.catalogue.fansAlsoLike(artistId));
   }
+  songsToTry() {
+    return this.delay(() => this.catalogue.songsToTry());
+  }
+
   newToYou() {
     return this.delay(() => this.catalogue.newToYou());
   }

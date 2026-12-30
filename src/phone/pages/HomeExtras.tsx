@@ -53,7 +53,8 @@ export function HomeExplore() {
     { title: "What's new", about: "The latest albums from artists you follow", route: { name: "whatsNew" } },
     ...(s?.homeMixes !== false ? [{ title: "Radio and mixes", about: "Made from what you play, and changed every day", route: { name: "mixes" } as Route }] : []),
     ...(s?.releaseRadar !== false ? [{ title: "Release radar", about: "New albums from the artists you follow and play most", route: { name: "releaseRadar" } as Route }] : []),
-    ...(s?.homeNewToYou !== false ? [{ title: "New to you", about: "Artists like your favourites you don't have yet", route: { name: "newToYou" } as Route }] : []),
+    // Always here: while it's off, its page says what it is and turns it on.
+    { title: "New to you", about: "Songs and artists you don't have yet", route: { name: "newToYou" } },
     ...(s?.homeOnThisDay !== false ? [{ title: "On this day", about: "What you played on this date in other years", route: { name: "onThisDay" } as Route }] : []),
     { title: "Archive", about: "Demos, mixtapes and unreleased music", route: { name: "archive" } },
     ...(shelf ? [{ title: "Your shelf", about: "The records you own on vinyl, CD and tape", route: { name: "shelf" } as Route }] : []),

@@ -2931,9 +2931,9 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
     {
       key: "homeNewToYou",
       section: "Library and lyrics",
-      title: "New to you on Home",
-      description: "A Home shelf of artists like your favourites that you don't have yet.",
-      more: "A shelf of artists like the ones you play most that aren't in your library, from ListenBrainz and MusicBrainz. Only artists' MusicBrainz ids are sent.",
+      title: "New to you",
+      description: "Songs and artists like your favourites that you don't have yet.",
+      more: "Another list of songs to try every day, and artists like the ones you play most, from ListenBrainz and MusicBrainz. Only artists' MusicBrainz ids are sent.",
       control: (ids) => toggle(s, "homeNewToYou", ids),
     },
     {

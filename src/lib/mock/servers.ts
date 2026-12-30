@@ -2,9 +2,9 @@
 import { ALL_CAPS } from "../caps";
 import type { BackendCaps, Caps } from "../types";
 
-/** Plex has no server-side saved queue, dated plays or radio Platter uses. */
+/** Plex has no server-side saved queue or dated plays Platter uses. */
 export function plexCaps(): Caps {
-  return { ...ALL_CAPS, resumeQueue: false, backdatedScrobble: false, serverRadio: false };
+  return { ...ALL_CAPS, resumeQueue: false, backdatedScrobble: false };
 }
 
 export function mockBackendCaps(name: string | null): BackendCaps {
