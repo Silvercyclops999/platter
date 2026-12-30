@@ -7,7 +7,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { backend } from "../lib/backend";
 import type { MockBackend } from "../lib/mock";
-import { openStart, resetAppOpenForTests } from "../lib/useOpenSpeed";
+import { openStart, resetAppOpenForTests, skipAppOpenSpeed } from "../lib/useOpenSpeed";
 import { DEFAULT_SETTINGS } from "../lib/types";
 import { AlbumPage } from "../pages/AlbumPage";
 import { HomePage } from "../pages/HomePage";
@@ -117,8 +117,11 @@ describe("timing the app opening", () => {
     }
   });
 
-  it("says nothing when the app opened out of sight", async () => {
-    resetAppOpenForTests(true);
+  it.each([
+    ["the app opened out of sight", () => resetAppOpenForTests(true)],
+    ["signing in came first", () => (resetAppOpenForTests(), skipAppOpenSpeed())],
+  ])("says nothing when %s", async (_, start) => {
+    start();
     const mark = vi.spyOn(backend, "speedMark");
     render(<PhoneHome />);
     await screen.findByRole("group", { name: "Show" });

@@ -51,6 +51,8 @@ const BLANK_BYTES: &[u8] = b"blank";
 /// time: a library scrolled past shows hundreds, and a write for each one
 /// keeps the disk (and a phone's battery) busy for nothing.
 const TOUCHES_KEPT: usize = 64;
+/// Fewer than that are written after this long.
+const TOUCHES_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// How far a pixel may stray from the first (JPEG noise) and still be the same colour.
 const BLANK_TOLERANCE: i16 = 12;
 
@@ -232,7 +234,7 @@ impl ArtCache {
         let Some((file, content_type)) = row else { return Ok(None) };
         match std::fs::read(self.inner.dir.join(&file)) {
             Ok(bytes) => {
-                self.touch(key)?;
+                self.touch(key);
                 Ok(Some(ArtBytes { bytes: Bytes::from(bytes), content_type }))
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -244,27 +246,43 @@ impl ArtCache {
     }
 
     /// Note that a cover was shown.
-    fn touch(&self, key: &str) -> AppResult<()> {
+    fn touch(&self, key: &str) {
         let t = self.tick();
-        let full = {
+        let (first, full) = {
             let mut touched = self.inner.touched.lock();
+            let first = touched.is_empty();
             touched.insert(key.to_owned(), t);
-            touched.len() >= TOUCHES_KEPT
+            (first, touched.len() >= TOUCHES_KEPT)
         };
-        if full { self.write_touches() } else { Ok(()) }
+        if full {
+            self.write_touches();
+        } else if first && let Ok(rt) = tokio::runtime::Handle::try_current() {
+            // A few covers (a Home that always shows the same ones) are written too, a little later.
+            let me = self.clone();
+            rt.spawn(async move {
+                tokio::time::sleep(TOUCHES_WAIT).await;
+                let _ = tokio::task::spawn_blocking(move || me.write_touches()).await;
+            });
+        }
     }
 
-    /// Tell the index what was shown, in one write.
-    fn write_touches(&self) -> AppResult<()> {
+    /// Tell the index what was shown, in one write. When it can't be written
+    /// only the order covers are dropped in suffers, so nothing fails for it.
+    fn write_touches(&self) {
         let touched = std::mem::take(&mut *self.inner.touched.lock());
-        if touched.is_empty() {
-            return Ok(());
+        if !touched.is_empty()
+            && let Err(e) = self.save_touches(&touched)
+        {
+            tracing::warn!("art cache: what was shown wasn't saved: {e}");
         }
+    }
+
+    fn save_touches(&self, touched: &HashMap<String, i64>) -> AppResult<()> {
         let mut idx = self.inner.index.lock();
         let tx = idx.transaction()?;
         {
             let mut st = tx.prepare_cached("UPDATE art SET last_access = max(last_access, ?2) WHERE key = ?1")?;
-            for (key, t) in &touched {
+            for (key, t) in touched {
                 st.execute(params![key, t])?;
             }
         }
@@ -323,7 +341,7 @@ impl ArtCache {
     /// Evict least recently used entries until the total is ≤ `target`.
     fn evict_to(&self, target: u64) -> AppResult<()> {
         if self.size() > target {
-            self.write_touches()?;
+            self.write_touches();
         }
         while self.size() > target {
             let victims: Vec<(String, String, i64)> = {
@@ -738,6 +756,20 @@ mod tests {
         c.get_or_fetch(&path(TOUCHES_KEPT - 1), 10, 10).await.unwrap();
         assert!(stamp(0) > before, "the batch was written");
         assert!(stamp(TOUCHES_KEPT) < stamp(0), "the one not shown again is now the oldest");
+    }
+
+    #[tokio::test]
+    async fn a_cover_still_shows_when_its_access_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ArtCache::open(dir.path(), DEFAULT_CAP_BYTES, fetcher(10, 0)).unwrap();
+        for i in 0..TOUCHES_KEPT {
+            c.get_or_fetch(&format!("/{i}"), 10, 10).await.unwrap();
+        }
+        c.inner.index.lock().pragma_update(None, "query_only", true).unwrap();
+        for i in 0..TOUCHES_KEPT {
+            assert!(c.lookup(&format!("/{i}"), 10, 10).unwrap().is_some());
+        }
+        assert!(c.inner.touched.lock().is_empty(), "the batch was tried and dropped");
     }
 
     #[tokio::test]

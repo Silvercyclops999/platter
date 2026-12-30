@@ -6,6 +6,7 @@
  */
 import { useEffect, useRef } from "react";
 import { backend } from "./backend";
+import { usePhoneForm } from "../phone/form";
 import { lastNavAt } from "../stores/router";
 import type { SpeedKind } from "./types";
 
@@ -37,14 +38,22 @@ export function useOpenSpeed(kind: SpeedKind, id: string, ready: boolean): void 
 }
 
 let homeShown = false;
-/** The page was out of sight while the app was opening: nobody was waiting for it. */
+/** The page was out of sight while the app was opening, or signing in came first: nobody was waiting for Home. */
 let wasHidden = false;
+/** Out of sight from the very start: on a phone, started by the car or in the background. A computer's window always starts hidden, so it says nothing there. */
+let hiddenAtStart = false;
 if (typeof document !== "undefined") {
+  hiddenAtStart = document.visibilityState === "hidden";
   const look = () => {
     if (document.visibilityState === "hidden") wasHidden = true;
     if (homeShown || wasHidden) document.removeEventListener("visibilitychange", look);
   };
   document.addEventListener("visibilitychange", look);
+}
+
+/** This start isn't one to time (a sign-in stands before Home). */
+export function skipAppOpenSpeed(): void {
+  wasHidden = true;
 }
 
 /** Home has its content: the app has opened. Only the first time counts. */
@@ -54,7 +63,7 @@ export function useAppOpenSpeed(ready: boolean): void {
     const raf = requestAnimationFrame(() => {
       if (homeShown) return;
       homeShown = true;
-      if (!wasHidden) backend.speedMark("appOpen", Math.round(performance.now())).catch(() => {});
+      if (!wasHidden && !(hiddenAtStart && usePhoneForm.getState().phone)) backend.speedMark("appOpen", Math.round(performance.now())).catch(() => {});
     });
     return () => cancelAnimationFrame(raf);
   }, [ready]);

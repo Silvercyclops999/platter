@@ -292,15 +292,17 @@
 }
 .slider__fill { width: 100%; }
 .slider__played { position: absolute; inset: 0; overflow: hidden; border-radius: var(--radius-pill); }
-/* As wide as the bar, moved along it, with the thumb at its start. */
-.slider__at { position: absolute; inset: 0; pointer-events: none; }
+/* As wide as the bar and waiting to its left, with the thumb at its end, so
+   moving it along never reaches past the right end (a page around the bar
+   would scroll sideways). */
+.slider__at { position: absolute; top: 0; bottom: 0; left: -100%; width: 100%; pointer-events: none; }
 .slider__buffer { background: color-mix(in srgb, var(--color-ink) 12%, transparent); }
 /* Hover, focus and drag states switch instantly, with no fade. */
 .slider__fill { background: var(--color-text-primary); }
 .slider__thumb {
   position: absolute;
   top: 50%;
-  left: 0;
+  left: 100%;
   pointer-events: auto;
   width: 12px;
   height: 12px;

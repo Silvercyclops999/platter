@@ -241,6 +241,9 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, root: &Path, mode: StartMode) {
     let switching = saved.switching(now_s());
     saved.switching_at = None;
     let plan = first_show(mode, switching);
+    if plan != FirstShow::Show {
+        crate::speed::started_unseen();
+    }
     // A phone's window has no place, size or minimised state to restore.
     #[cfg(desktop)]
     if let Some(w) = app.get_webview_window("main") {
