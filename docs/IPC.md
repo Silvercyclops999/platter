@@ -389,7 +389,7 @@ artists, albums and tracks in the music library), are gathered for 2 seconds
 and written straight into the cache: changed items are read again in one
 `/library/metadata/{k1},{k2},…` call, gone ones are dropped, and
 `library://changed` fires once for the batch. New albums by followed artists
-reach What's New and its notification the same way. A batch of more than 200
+reach What's new and its notification the same way. A batch of more than 200
 items (a big scan) runs an incremental sync instead, as do the socket
 connecting, missed events and a scan ending. While the socket is down an
 incremental sync runs every 15 minutes.
@@ -2267,7 +2267,7 @@ shows the copy here of each song that has one.
 `ListenOp = { op: "play" } | { op: "pause" } | { op: "next" } | { op: "previous" } | { op: "seek", ms } | { op: "add", ids } | { op: "move", from, to }`
 
 Events: `follows://changed` → `FollowedArtist[]`, `whatsnew://changed` →
-`{ unseen }` (0 while What's New announcements are off), `listen://state`
+`{ unseen }` (0 while What's new announcements are off), `listen://state`
 → `ListenView` whenever a session starts, someone joins or leaves, the
 shared queue or the relay's state changes, or it ends, and `listen://notice`
 → `{ message }` when the host turns a guest's request down.
@@ -2281,7 +2281,7 @@ token may read these, so anyone else gets `notAdmin`.
 Follows are artist ids (a library artist, or a credited artist's `credit:`
 id), kept in the sync store (the `follows` namespace, see Sync, folders and
 keys), so they travel in the sync file when it's on. A list kept by an older
-build moves over once at startup. What's New lists albums added
+build moves over once at startup. What's new lists albums added
 in the last 90 days by followed artists (credited artists bring the albums of
 songs that credit them), or everything recently added while nothing is
 followed, at most 60, newest first. `new` means added since `whats_new_seen`
@@ -3192,7 +3192,7 @@ Settings (synced): `bringIn` (off), `bringInWaves` (`[100, 50, 20]`, 1 to 5 diff
 
 ### Bring music over from another app
 
-One page takes a streaming service's data download (the zip or its JSON), the Music app's library XML, or a CSV or M3U list. Platter reads it the way an import does, then writes to the server: liked songs that are in the library are liked, each playlist is made once its first song is found and gets its songs in the file's order. Songs already sent aren't sent again, so reading a newer file only adds what's new. A playlist the user deleted is left alone after that. Missing songs are grouped by album, most liked first, and "Get" puts them on the "Get albums" queue, so they go through the same per-day limit and setup check as Bring in my listening. Each album is picked on MusicBrainz first; one Lidarr can't find stays on the list with the reason and can be tried again. While the app is open it checks every 10 minutes and whenever the library changes: arrived songs are liked and added to their playlists when `bringLikeArrivals` and `bringFillPlaylists` are on, and new matches are looked for. A later read of a brought source, such as the connected account's daily read, has its new songs sent on the next look, the same way as songs that arrive (so while `bringLikeArrivals` and `bringFillPlaylists` are on). Once Get was pressed for every album, albums a later read of those sources finds missing are got the same way by themselves while `bringGetNew` is on; a source brought over afterwards waits for its own Get.
+One page takes a streaming service's data download (the zip or its JSON), the Music app's library XML, or a CSV or M3U list. Platter reads it the way an import does, then writes to the server: liked songs that are in the library are liked, each playlist is made once its first song is found and gets its songs in the file's order. Songs already sent aren't sent again, so reading a newer file only adds what's new. A playlist the user deleted is left alone after that. Missing songs are grouped by album, most liked first, and "Get" puts them on the "Get albums" queue, so they go through the same per-day limit and setup check as Bring in my listening. The plain Get asks for albums saved whole or wanted for two or more songs. Ones wanted for a single song have a Get of their own. Albums by an artist the user protected or blocked in Lidarr are left out of both, by name at first and by MusicBrainz id once the album is picked. Protecting or blocking an artist later takes their albums off the queue. A protected one's can still be asked for by name. When Lidarr can't say who is blocked, nothing is asked for until it can. Each album is picked on MusicBrainz first; one Lidarr can't find stays on the list with the reason and can be tried again. While the app is open it checks every 10 minutes and whenever the library changes: arrived songs are liked and added to their playlists when `bringLikeArrivals` and `bringFillPlaylists` are on, and new matches are looked for. A later read of a brought source, such as the connected account's daily read, has its new songs sent on the next look, the same way as songs that arrive (so while `bringLikeArrivals` and `bringFillPlaylists` are on). Albums taken off the queue aren't asked for again by themselves, and ones the queue lost are put back. A song that both the data download and the connected account want counts once, and the account's own likes, saved albums and same-named playlists win over an older download's. Once Get was pressed, albums a later read of those sources finds missing are got the same way by themselves while `bringGetNew` is on; a source brought over afterwards waits for its own Get.
 
 | Command | Args | Returns |
 | --- | --- | --- |
@@ -3200,12 +3200,12 @@ One page takes a streaming service's data download (the zip or its JSON), the Mu
 | `bring_read` | `{ path }` | `BringStatus` after reading the file and sending what's in the library |
 | `bring_read_dropped` | raw file bytes, header `x-file-name` (percent-encoded) | the same, for a file dropped on the page. At most the import size limit |
 | `bring_adopt` | `{ source }` | `BringStatus`. Brings over a source already imported, such as a connected streaming account |
-| `bring_get` | `{ keys: string[] \| null }` | `BringStatus`. Puts the albums on the queue, all missing ones when null. Fails with "Set up Lidarr first." when Lidarr isn't ready |
+| `bring_get` | `{ keys: string[] \| null, singles?: boolean }` | `BringStatus`. Puts the albums named on the queue. With null keys it's the missing ones in the `main` group, or the `single` group when `singles` is true. Fails with "Set up Lidarr first." when Lidarr isn't ready |
 | `bring_leaving` | `{ target, remove }` | `BringStatus`. Takes off the songs that left one of the account's lists, or keeps them for good |
 | `bring_lidarr_guesses` | – | `string[]`, Lidarr addresses worth trying, from the Plex server's private address and `localhost` |
 | `bring_waiting_rows` | `{ playlistId }` | `ImportedRow[]`, a brought-over playlist's songs not in the library yet |
 
-`BringStatus = { summary: { sources, liked: { total, found }, songs: { total, found }, playlists, missingSongs, missingAlbums, unsure, sentence }, lists: { name, importId, playlistId, gone, total, found }[], albums: { key, artist, album, songs, liked, state: "missing" | "picking" | "asked" | "notFound" | "here", reason, releaseGroupId }[], progress: { toGet, onTheWay, here, notFound }, lidarr: { ready, practiceUntil }, sent: { liked, playlistsMade, songsAdded, removed }, leaving: { target, name, songs, of }[] }`.
+`BringStatus = { summary: { sources, liked: { total, found }, songs: { total, found }, playlists, listed: { total, found }, saved: { total, found }, plays, playsSince: ms | null, missingSongs, missingAlbums, unsure, sentence }, lists: { name, importId, playlistId, gone, total, found, thumb }[], albums: { key, artist, album, songs, liked, saved, group: "main" | "single" | "protected" | "blocked", state: "missing" | "picking" | "asked" | "notFound" | "here", reason, releaseGroupId, thumb }[], progress: { toGet, singles, leftOut, onTheWay, here, notFound }, lidarr: { ready, practiceUntil }, sent: { liked, playlistsMade, songsAdded, removed }, leaving: { target, name, songs, of }[] }`.
 
 Settings (synced): `bringLikeArrivals` (on), `bringFillPlaylists` (on), `bringGetNew` (on). The daily limit is `bringInPerDay`.
 
@@ -3666,7 +3666,7 @@ dropdown parts off; the UI checks them.
 | `queue_jump` | `{ itemId }` (play that item now) |
 | `player_state` | – → `PlayerState` |
 
-`PlayerState = { status: "idle"|"loading"|"playing"|"paused"|"buffering"|"error", track?: Track, positionMs, durationMs, volume, muted, shuffle, shuffledContexts: string[], repeat, queue: QueueView, abLoop: { aMs, bMs } | null, smartShuffle, smartContexts: string[], smoothTransitions, resumedAtMs? }`
+`PlayerState = { status: "idle"|"loading"|"playing"|"paused"|"buffering"|"error", track?: Track, positionMs, durationMs, volume, muted, shuffle, shuffledContexts: string[], repeat, queue: QueueView, abLoop: { aMs, bMs } | null, smartShuffle, smartContexts: string[], smoothTransitions, resumedAtMs?, waiting }`
 `QueueView = { current?: QueueItem, userQueue: QueueItem[], nextUp: QueueItem[], history: QueueItem[], context?: { kind, id?, title? } }`
 (the window gets at most the next 500 songs in `nextUp`, so playing a whole library doesn't send every song on each change)
 `QueueItem = { itemId, track: Track, source: "user"|"context"|"autoplay"|"smart" }` (`autoplay`: similar music after the context ran out; `smart`: put in by smart shuffle)
@@ -3681,6 +3681,13 @@ seconds isn't kept, and a start that names its own place (another device,
 a handoff, a bookmark) starts there. `resumedAtMs` is only sent in the first
 15 seconds after it picks up. Such a song is never joined on gaplessly while it has a place,
 so it can start there.
+
+`waiting` is true while the server is out of reach and the song plays on by
+itself once it's back. The status is `buffering` or `loading` meanwhile and
+the position stands still. The core tries again after 1, 2, 4 and then every
+5 seconds, every 10 seconds after the first minute, and stays paused after
+10 minutes. Pause ends the wait and Play tries again at once. With Go offline
+on it pauses straight away.
 
 An `album` context with `trackIds` plays only those of the album's songs, in album order (one side of the record, see "Record sides"); it is still the album that's playing.
 
@@ -3743,7 +3750,7 @@ the span keep it.
 Events:
 - `player://state` → `PlayerState` (on any state/track/queue change)
 - `player://position` → `{ positionMs, durationMs, bufferedMs }` (4×/s while playing)
-- `player://error` → `{ trackId?, kind, message }` (e.g. "Skipped: file unavailable"). After five songs in a row fail, playback pauses on the last one and the message starts with "Stopped" instead.
+- `player://error` → `{ trackId?, kind, message }` (e.g. "Skipped: file unavailable"). After five songs in a row fail, playback pauses on the last one and the message starts with "Stopped" instead. Kind `waiting`: the server is out of reach and the song plays on when it's back, which the player state's `waiting` shows too.
 
 ## Mixes and radio
 Made on this computer from the cache and the listen log; nothing is stored
@@ -4205,6 +4212,7 @@ The rest of the fields, with their defaults:
 | --- | --- | --- |
 | `qualityHome` | `"original"`, `"320"`, `"256"`, `"192"`, `"128"` | Bitrate cap on the local connection. Original plays the file as is. |
 | `qualityAway` | same, default `"320"` | Cap over remote access and the relay. The relay never goes above 128 kbps. |
+| `easeOnWeakSignal` | bool, true | When songs keep stopping to load away from home, streams are at most 128 kbps for 10 minutes. |
 | `showFormatBadge` | bool, true | Shows the codec and sample rate badge in track lists and album headers. |
 | `signalPathBadge` | bool, true | Shows the badge in the player bar that opens the signal path. |
 | `resumeContexts` | bool, true | Albums and playlists start where they were left. Off starts at track 1; points are still saved. |
@@ -4357,7 +4365,7 @@ The rest of the fields, with their defaults:
 | `goOffline` | bool, false | No network use: no requests to the server or plex.tv, no artist info, LRCLIB, share link lookups, Discord status, Listen on discovery or update checks. Health shows `offline` with the `goneOffline` banner and `cachedOnly`, so only music on this computer plays. Off reconnects as at startup. This device only. |
 | `showFriendActivity` | bool, true | The top bar's friend activity button and panel. |
 | `shareActivity` | bool, false | Send Plex now-playing timelines, so friends on the server see you live. Off (and in a private session) none go out; finished plays still reach Plex's history. |
-| `whatsNewAnnouncements` | bool, true | The bell's dot for unseen What's New items. |
+| `whatsNewAnnouncements` | bool, true | The bell's dot for unseen What's new items. |
 | `notifyNewReleases` | bool, false | A desktop notification when a followed artist gets new music in the library. This device only. |
 | `listenGuestsControl` | bool, true | "Let others change what's playing": guests in a session you host can play, pause, skip, seek and reorder. Off, they can only add songs. |
 | `listenInviteHours` | 1, 24 or 168, 24 | How long an invite works (each works once). |

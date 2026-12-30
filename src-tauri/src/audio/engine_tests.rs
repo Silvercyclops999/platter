@@ -329,6 +329,134 @@ async fn a_stream_of_unknown_length_keeps_its_connection_when_the_window_fills()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_song_is_heard_long_before_all_of_it_has_come() {
+    let r = rig().await;
+    // About 14 s to send all of it.
+    let body = wav_tone(RATE, 2, RATE as usize * 13, 440.0, 0.5);
+    r.server.add("/t/a", Route { body, chunk_delay: Some(Duration::from_millis(100)), ..Default::default() });
+    let asked = Instant::now();
+    r.engine.load(t("a"), "ia".into(), 0, true).unwrap();
+    while !r.cap.samples().iter().any(|s| *s != 0.0) {
+        assert!(asked.elapsed() < Duration::from_secs(3), "still silent");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // And nothing but the one request was made for it.
+    assert_eq!(r.server.state.requests.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_a_file_doesnt_wait_for_the_rest_of_it() {
+    // Some files keep their index at the end, and it's read first.
+    let server = TestServer::start().await;
+    let body: Vec<u8> = (0..1_600_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    server.add("/f", Route { body: body.clone(), chunk_delay: Some(Duration::from_millis(40)), ..Default::default() });
+    let src = StreamSource { url: server.url("/f"), ..Default::default() };
+    let rt = tokio::runtime::Handle::current();
+    let want = body.clone();
+    tokio::task::spawn_blocking(move || {
+        use std::io::{Read, Seek, SeekFrom};
+        let cfg = HttpConfig { tail_bytes: 64 * 1024, ..Default::default() };
+        let mut s = HttpSource::open(rt, http_client(), src, cfg, TransferGate::new(), Priority::Current.cell()).unwrap();
+        let asked = Instant::now();
+        s.seek(SeekFrom::End(-1000)).unwrap();
+        let mut end = Vec::new();
+        s.read_to_end(&mut end).unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(2), "took {:?}", asked.elapsed());
+        assert_eq!(end, want[want.len() - 1000..]);
+        // The rest carries on from where it was.
+        s.seek(SeekFrom::Start(0)).unwrap();
+        let mut all = Vec::new();
+        s.read_to_end(&mut all).unwrap();
+        assert!(all == want);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outage_shorter_than_whats_buffered_is_never_heard() {
+    let server = TestServer::start().await;
+    let body: Vec<u8> = (0..700_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    server.add(
+        "/f",
+        Route { body: body.clone(), drop_after: Some(400_000), drops: 1, then_status: Some(503), ..Default::default() },
+    );
+    let src = StreamSource { url: server.url("/f"), ..Default::default() };
+    let rt = tokio::runtime::Handle::current();
+    let state = server.state.clone();
+    let whole = body.clone();
+    let got = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let cfg = HttpConfig {
+            min_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(20),
+            retry_window: Duration::from_millis(200),
+            ..Default::default()
+        };
+        let mut s = HttpSource::open(rt, http_client(), src, cfg, TransferGate::new(), Priority::Current.cell()).unwrap();
+        let mut all = vec![0u8; 100_000];
+        s.read_exact(&mut all).unwrap();
+        // Away for far longer than the retry window, with bytes to spare.
+        std::thread::sleep(Duration::from_millis(900));
+        state.routes.lock().insert("/f".into(), Route { body: whole, ..Default::default() });
+        s.read_to_end(&mut all).unwrap();
+        all
+    })
+    .await
+    .unwrap();
+    assert_eq!(got, body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_moves_to_the_servers_new_address() {
+    // Leaving the house: the home address stops answering part way through,
+    // and the server is reached at another one.
+    let home = TestServer::start().await;
+    let away = TestServer::start().await;
+    let body: Vec<u8> = (0..700_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    home.add(
+        "/f",
+        Route { body: body.clone(), drop_after: Some(100_000), drops: 1, then_status: Some(503), ..Default::default() },
+    );
+    away.add("/f", Route { body: body.clone(), ..Default::default() });
+    let src = StreamSource { url: home.url("/f"), ..Default::default() };
+    let to = away.url("/f");
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    let follow: super::http::Follow = Arc::new(move |src| {
+        // The new address is only known at the second ask.
+        let n = count.fetch_add(1, Ordering::SeqCst);
+        let to = (n > 0 && src.url != to).then(|| StreamSource { url: to.clone(), ..src });
+        Box::pin(async move { to })
+    });
+    let rt = tokio::runtime::Handle::current();
+    let got = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let cfg = HttpConfig { min_backoff: Duration::from_millis(5), ..Default::default() };
+        let mut s = HttpSource::open_following(
+            rt,
+            http_client(),
+            src,
+            cfg,
+            TransferGate::new(),
+            Priority::Current.cell(),
+            Some(follow),
+        )
+        .unwrap();
+        let mut all = Vec::new();
+        s.read_to_end(&mut all).unwrap();
+        all
+    })
+    .await
+    .unwrap();
+    assert_eq!(got, body);
+    assert!(asked.load(Ordering::SeqCst) >= 2);
+    // Picked up where it broke off, not from the start.
+    let ranges = away.state.ranges_for("/f");
+    assert!(ranges.iter().all(|r| r.as_deref().is_some_and(|r| !r.starts_with("bytes=0-"))), "{ranges:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stream_gone_for_good_fails_after_retry_window() {
     let server = TestServer::start().await;
     let body = vec![7u8; 300_000];
@@ -766,6 +894,53 @@ async fn a_stream_the_server_capped_is_not_kept_as_the_file() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_smaller_copy_plays_only_while_nothing_better_can() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Arc::new(super::cache::DiskCache::new(dir.path(), 50 << 20).unwrap());
+    let mut r = rig_with(RATE, cfg(), Some(cache.clone())).await;
+    let small = wav_tone(RATE, 2, 20_000, 440.0, 0.5);
+    let file = wav_tone(RATE, 2, 20_000, 660.0, 0.5);
+    let (want_small, _, _) = decode_all(&small, "wav");
+    let (want_file, _, _) = decode_all(&file, "wav");
+    r.server.add("/t/a", Route { body: small, ..Default::default() });
+    let mut tr = t("a");
+    tr.codec = Some("flac".into());
+    // Away from home: streamed smaller, and kept as that.
+    r.resolver.capped.lock().insert("a".into());
+    r.engine.load(tr.clone(), "1".into(), 0, true).unwrap();
+    collect_until(&mut r.events, is_drained, Duration::from_secs(10)).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !cache.contains(&super::cache::low_key(&tr, 128)) {
+        assert!(Instant::now() < deadline, "never kept");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let asked = r.server.state.requests.load(Ordering::SeqCst);
+    // Away again, then with no signal: from the copy, no request.
+    r.engine.load(tr.clone(), "2".into(), 0, true).unwrap();
+    collect_until(&mut r.events, is_drained, Duration::from_secs(10)).await;
+    r.resolver.unreachable.lock().insert("a".into());
+    r.engine.load(tr.clone(), "3".into(), 0, true).unwrap();
+    collect_until(&mut r.events, is_drained, Duration::from_secs(10)).await;
+    assert_eq!(r.server.state.requests.load(Ordering::SeqCst), asked);
+    let mut want = [want_small.clone(), want_small.clone(), want_small].concat();
+    assert_same(&settled_samples(&r.cap, want.len()).await, &want);
+    // Home: the file itself, which takes the copy's place.
+    r.resolver.unreachable.lock().clear();
+    r.resolver.capped.lock().clear();
+    r.server.add("/t/a", Route { body: file, ..Default::default() });
+    r.engine.load(tr.clone(), "4".into(), 0, true).unwrap();
+    collect_until(&mut r.events, is_drained, Duration::from_secs(10)).await;
+    want.extend(want_file);
+    assert_same(&settled_samples(&r.cap, want.len()).await, &want);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !cache.contains(&super::cache::cache_key(&tr)) {
+        assert!(Instant::now() < deadline, "never kept");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!cache.contains(&super::cache::low_key(&tr, 128)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn precacher_downloads_wanted_tracks_in_order() {
     let dir = tempfile::tempdir().unwrap();
     let cache = Arc::new(super::cache::DiskCache::new(dir.path(), 50 << 20).unwrap());
@@ -1049,6 +1224,23 @@ async fn running_dry_fades_out_and_back_in_instead_of_clicking() {
     assert!(got.iter().any(|s| *s < 0.25), "never faded at a dry spell");
     let step = got.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
     assert!(step < 0.01, "a jump of {step}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_connection_gives_a_few_pauses_not_a_stutter() {
+    let mut r = rig_local(RATE, cfg(), None, None, true).await;
+    // 6 s that take about 10 to arrive.
+    let body = wav_tone(RATE, 2, RATE as usize * 6, 440.0, 0.5);
+    let (want, _, _) = decode_all(&body, "wav");
+    r.server.add("/t/a", Route { body, chunk_delay: Some(Duration::from_millis(150)), ..Default::default() });
+    r.engine.load(t("a"), "ia".into(), 0, true).unwrap();
+    let events = collect_until(&mut r.events, is_drained, Duration::from_secs(30)).await;
+    let stops = events.iter().filter(|e| matches!(e, EngineEvent::Buffering(true))).count();
+    assert!((1..=5).contains(&stops), "stopped {stops} times");
+    // Nothing of the song is lost over it.
+    let heard = r.cap.samples().iter().filter(|s| **s != 0.0).count();
+    let all = want.iter().filter(|s| **s != 0.0).count();
+    assert!(heard >= all - all / 100, "{heard} of {all}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

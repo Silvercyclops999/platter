@@ -1491,7 +1491,12 @@ CREATE TABLE IF NOT EXISTS import_bring_leaving (
     PRIMARY KEY (target, track_id)
 ) WITHOUT ROWID;
 "#,
-    // v56: lyrics saved in the music files themselves (tags::store), and the
+    // v56: what an album's quality mark is worked out from, on its own: the
+    // library list asks for every album's, and read every song in full.
+    r#"
+CREATE INDEX IF NOT EXISTS tracks_album_quality ON tracks (album_id, codec, bit_depth, sample_rate);
+"#,
+    // v57: lyrics saved in the music files themselves (tags::store), and the
     // transcription behind a song's own lyrics, for their timing
     // (lyrics::user).
     r#"

@@ -4,7 +4,7 @@
  * brings back findings, opens the app's own fixes (Change cover, Fix match,
  * merge with a confirm, the better copy, a Lidarr request when ready), and
  * follows the settings (off, each check, the small cover size). A quiet
- * line under Your Library shows the count, and Settings > Library opens it.
+ * line under Your Library shows the count, and Settings > Library and lyrics opens it.
  */
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -457,7 +457,7 @@ describe("where it opens from", () => {
     expect(screen.queryByRole("button", { name: /Library doctor/ })).not.toBeInTheDocument();
   });
 
-  it("Settings > Library has a row that opens it", async () => {
+  it("Settings > Library and lyrics has a row that opens it", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
     await user.click(await screen.findByRole("button", { name: "Open Library doctor" }));

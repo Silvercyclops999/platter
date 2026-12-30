@@ -10,7 +10,7 @@ The files are read on this computer. Nothing changes in Plex unless you choose t
 
 ## Turning it on
 
-1. Open Settings, Integrations, Library import.
+1. Open Settings, Accounts and services, Library import.
 2. Turn on the service you're coming from. Each one is off until you turn it on.
 3. Choose **Choose file**, or **Choose folder** if the download is a folder of files. Zip files work too.
 
@@ -93,7 +93,7 @@ Artists you play almost only late at night, like sleep sounds and background mus
 
 With [Lidarr](lidarr.md) set up, Request on a row asks for that album (a song asks for its album), after the usual safety check. Request these sends up to 10 at once after one confirm. After every library sync, plays of songs you now have are matched to them, so those rows leave the list and count in your stats.
 
-Turn the tab off with Settings, Integrations, Library import, Show "Played a lot" on the Missing page. The same row has the period and fewest plays.
+Turn the tab off with Settings, Accounts and services, Library import, Show "Played a lot" on the Missing page. The same row has the period and fewest plays.
 
 ## Bring in my listening
 
@@ -101,9 +101,17 @@ Bring in my listening asks Lidarr for the albums on Played a lot by itself, in w
 
 It pauses while Lidarr's queue is full, while space runs low where Lidarr downloads, while Lidarr can't be reached or its check fails, and after three failed requests in a row. It carries on once that clears. Albums it can't sort out wait under Needs you on Played a lot, with the reason. A card on Played a lot shows how far it's got, and you can pause it there.
 
-Turn it on in Settings, Integrations, Library import, under the Played a lot row. Albums a day, Pause below free space, Pause above Lidarr's queue and Waves (plays) set the pace. Requests and pauses go to the Changes log in Settings, Integrations, Lidarr, and a notification sums up each day.
+Turn it on in Settings, Accounts and services, Library import, under the Played a lot row. Albums a day, Pause below free space, Pause above Lidarr's queue and Waves (plays) set the pace. Requests and pauses go to the Changes log in Settings, Accounts and services, Lidarr, and a notification sums up each day.
 
 Bring in my listening runs while Platter is open. With a [Platter Bridge](https://github.com/Silvercyclops999/platter/blob/main/docs/BRIDGE.md) paired, your computer hands the waves to the Bridge, so they carry on while your computers are off, and the card says "Running on your Bridge". The Bridge gets only the albums still to ask for and how many plays each has, never your listening history.
+
+## Bring music over
+
+Bring in music from another app, in the + menu of Your Library, does all of this on one page. Your likes and playlists come over at once, for the songs you have. In your library shows how far along you are: liked songs, playlist songs, saved albums, the artists you follow and your listening history.
+
+With [Lidarr](lidarr.md) set up, the big button gets the albums you're missing. It asks for the ones you saved and the ones with two or more songs you want, most loved first, a few a day. The line under the button says how long that takes. Nothing is asked for until you press it. After that, albums for songs you add later come by themselves, a few a day. To stop that, turn off Get new albums by themselves in Settings, Integrations, Library import.
+
+Albums you'd only get for one song wait under For one song each, with a button of their own. Left out lists albums by [protected artists](lidarr.md) and artists blocked in Lidarr. You can still get a protected artist's album from there, one at a time. If you protect an artist later, their albums leave the queue. If you take an album off the queue, Platter doesn't ask for it again unless you do.
 
 ## Importing again or removing
 

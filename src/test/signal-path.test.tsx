@@ -189,7 +189,7 @@ describe("settings", () => {
     render(<SettingsPage />);
     const row = document.querySelector<HTMLElement>('[data-setting="signalPathBadge"]')!;
     expect(row).toHaveTextContent("Show the signal path badge");
-    expect(row.closest("section")?.querySelector("h2")?.textContent).toMatch(/Sound/);
+    expect(row.closest("section")?.querySelector("h2")?.textContent).toMatch(/sound/);
     const sw = within(row).getByRole("switch");
     expect(sw).toBeChecked();
     await user.click(sw);

@@ -20,7 +20,7 @@ import { BlendCover } from "../../pages/BlendPage";
 import { useContextState } from "../../pages/cards";
 import { playBlend, playShared, useCircle } from "../../stores/circle";
 import { player, usePlayer } from "../../stores/player";
-import { BackBar, PageFailed, PageLoading, SONG_ROW_PX, SongRow, countLine } from "./common";
+import { BackBar, PageFailed, PageLoading, SONG_ROW_PX, SONGS_WHOLE, SongRow, countLine } from "./common";
 import { VirtualRows } from "../../components/VirtualRows";
 import { tap } from "../bits";
 import { PhoneShuffleToggle } from "./kit";
@@ -328,6 +328,7 @@ function SongList({
             <VirtualRows
               count={rows.length}
               rowHeight={SONG_ROW_PX}
+              from={SONGS_WHOLE}
               scroller=".ph-page"
               renderRow={(n) => {
                 const { t, i } = rows[n];

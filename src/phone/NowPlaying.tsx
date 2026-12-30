@@ -14,6 +14,7 @@ import { contextRoute, nextInQueue } from "../shell/nowPlaying";
 import { holdLightStatusBar, mixIsDark, STATUS_LAYER } from "./statusBar";
 import { Slider } from "../components/Slider";
 import { formatDuration, trackArtistLine } from "../lib/format";
+import { usePlaybackNote } from "../lib/playbackNote";
 import type { QueueContextInfo, Track } from "../lib/types";
 import { useArtColours } from "../lib/useTint";
 import { useSleeveNotes } from "../lib/useSleeveNotes";
@@ -492,6 +493,7 @@ export function PhoneSeek() {
   const durationMs = usePlayer((s) => s.durationMs);
   const trackId = usePlayer((s) => s.state?.track?.id ?? null);
   const moments = useMoments(trackId);
+  const note = usePlaybackNote();
   const [drag, setDrag] = useState<number | null>(null);
   const shown = drag ?? positionMs;
   return (
@@ -514,9 +516,12 @@ export function PhoneSeek() {
           void player.seek(Math.round(cause === "key" ? v : snapToMoment(v, moments, durationMs)));
         }}
       />
-      <div className="ph-seek__times tabular" aria-hidden="true">
-        <span>{formatDuration(shown)}</span>
-        <span>{remaining(shown, durationMs)}</span>
+      <div className="ph-seek__times tabular">
+        <span aria-hidden="true">{formatDuration(shown)}</span>
+        <span className="ph-seek__note" role="status">
+          {note}
+        </span>
+        <span aria-hidden="true">{remaining(shown, durationMs)}</span>
       </div>
     </div>
   );

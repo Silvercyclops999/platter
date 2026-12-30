@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use super::Lidarr;
 use super::request::{RequestInput, RequestRecord};
 use super::status::RequestState;
+use crate::import::bring::LeftOut;
 use crate::db::store::{kv_get, kv_set};
 use crate::error::{AppError, AppResult};
 use crate::identity::fold::{fold_album, fold_artist};
@@ -55,6 +56,8 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(10 * 60);
 const STATE_KEY: &str = "lidarr.bringIn";
 /// Most "Needs you" and practice rows kept.
 const KEEP: usize = 500;
+/// Most albums remembered as taken off the queue.
+const KEEP_TAKEN_OFF: usize = 5000;
 const GB: i64 = 1_000_000_000;
 
 /// The waves as the setting keeps them: highest first, each once, 1 to
@@ -86,7 +89,7 @@ pub struct NeedsYou {
 }
 
 /// An album "Get albums" queued.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedGet {
     pub release_group_id: String,
@@ -96,6 +99,12 @@ pub struct QueuedGet {
     pub artist_mbid: Option<String>,
     #[serde(default)]
     pub artist_id: Option<String>,
+    /// Bring music over: the user asked for this one by name.
+    #[serde(default)]
+    pub by_hand: bool,
+    /// Bring music over: the MusicBrainz ids of the artists credited.
+    #[serde(default)]
+    pub credits: Vec<String>,
 }
 
 impl QueuedGet {
@@ -154,6 +163,8 @@ pub struct WaveState {
     pub requested_total: u32,
     /// Albums "Get albums" queued, in the order they go out.
     pub queued: Vec<QueuedGet>,
+    /// Release groups the user took off that queue.
+    pub taken_off: Vec<String>,
     /// What the last daily summary said (for the day in `summary_day`).
     pub last_summary: Option<String>,
     /// On a Bridge: changes from the desktop already made, by id.
@@ -340,6 +351,8 @@ pub struct Waves {
     pub(super) lock: Arc<tokio::sync::Mutex<()>>,
     wake: Arc<tokio::sync::Notify>,
     on_change: Arc<parking_lot::RwLock<Option<OnChange>>>,
+    /// Held while the kept progress is read, changed and written back.
+    edits: Arc<parking_lot::Mutex<()>>,
     /// When this run started (unix seconds).
     pub(super) started: i64,
     /// The waves settings last seen, so only their changes count.
@@ -385,6 +398,7 @@ impl Waves {
             lock: Arc::new(tokio::sync::Mutex::new(())),
             wake: Arc::new(tokio::sync::Notify::new()),
             on_change: Arc::default(),
+            edits: Arc::default(),
             started,
             seen_settings: Arc::new(parking_lot::Mutex::new(settings_sig(&deps_db))),
         }
@@ -401,6 +415,18 @@ impl Waves {
     pub(super) fn save(&self, st: &WaveState) -> AppResult<()> {
         let json = serde_json::to_string(st).map_err(|e| AppError::Internal(e.to_string()))?;
         self.l().inner.db.write(|c| kv_set(c, STATE_KEY, &json))
+    }
+
+    /// Saves a pass's progress. A pass waits on Lidarr and MusicBrainz for
+    /// minutes, and albums are queued, taken off, retried or paused
+    /// meanwhile: what changed since `base` (what the pass last read or
+    /// saved) is taken in, not written over.
+    fn save_pass(&self, st: &mut WaveState, base: &mut WaveState) -> AppResult<()> {
+        let _e = self.edits.lock();
+        take_in(st, base, self.state());
+        self.save(st)?;
+        *base = st.clone();
+        Ok(())
     }
 
     pub(super) fn now(&self) -> i64 {
@@ -525,6 +551,7 @@ impl Waves {
 
     fn enqueue_as(&self, albums: Vec<QueuedGet>, tail: &str) -> AppResult<usize> {
         let asked = self.l().asked_groups();
+        let edits = self.edits.lock();
         let mut st = self.state();
         let mut added = 0;
         for a in albums {
@@ -536,11 +563,15 @@ impl Waves {
                 continue;
             }
             st.needs_you.retain(|n| n.key != a.key());
+            st.taken_off.retain(|r| *r != rg);
             st.queued.push(QueuedGet { release_group_id: rg, ..a });
             added += 1;
         }
         if added > 0 {
             self.save(&st)?;
+        }
+        drop(edits);
+        if added > 0 {
             let what = format!("Queued {added} album{} {tail}", if added == 1 { "" } else { "s" });
             self.l().log_change(&what, "", "", true, None)?;
             tracing::info!(added, "get albums: queued");
@@ -551,22 +582,68 @@ impl Waves {
 
     /// Take albums off the "Get albums" queue (all of them when `rgids` is empty).
     pub fn unqueue(&self, rgids: &[String]) -> AppResult<WavesStatus> {
+        {
+            let _e = self.edits.lock();
+            let mut st = self.state();
+            let off = |q: &QueuedGet| rgids.is_empty() || rgids.iter().any(|r| r.eq_ignore_ascii_case(&q.release_group_id));
+            let gone: Vec<String> = st.queued.iter().filter(|q| off(q)).map(|q| q.release_group_id.to_ascii_lowercase()).collect();
+            st.queued.retain(|q| !off(q));
+            note_taken_off(&mut st, gone);
+            self.save(&st)?;
+        }
+        self.status()
+    }
+
+    /// Take one album Bring music over queued off the queue again. False when
+    /// it isn't waiting (Lidarr was asked), or an artist's page queued it.
+    pub fn take_back_get(&self, rgid: &str) -> AppResult<bool> {
+        let _e = self.edits.lock();
         let mut st = self.state();
-        if rgids.is_empty() {
-            st.queued.clear();
-        } else {
-            st.queued.retain(|q| !rgids.iter().any(|r| r.eq_ignore_ascii_case(&q.release_group_id)));
+        let n = st.queued.len();
+        st.queued.retain(|q| !q.release_group_id.eq_ignore_ascii_case(rgid) || q.artist_mbid.is_some() || q.artist_id.is_some());
+        if st.queued.len() == n {
+            return Ok(false);
         }
         self.save(&st)?;
-        self.status()
+        Ok(true)
+    }
+
+    /// Take the albums Bring music over queued off again whose artist is to
+    /// be left out by now. Returns their release groups.
+    pub fn take_back_left_out(&self, left: &LeftOut) -> AppResult<Vec<String>> {
+        let _e = self.edits.lock();
+        let mut st = self.state();
+        let (off, on): (Vec<QueuedGet>, Vec<QueuedGet>) = std::mem::take(&mut st.queued).into_iter().partition(|q| left.queued(q).is_some());
+        if !off.is_empty() {
+            st.queued = on;
+            self.save(&st)?;
+        }
+        Ok(off.into_iter().map(|q| q.release_group_id).collect())
+    }
+
+    /// Of these release groups, the ones neither on the queue, asked for nor
+    /// waiting for the user, and whether the user took them off (else they
+    /// were only listed in practice mode, or lost).
+    pub fn strays(&self, rgids: &[String]) -> Vec<(String, bool)> {
+        let st = self.state();
+        let mut known: std::collections::HashSet<String> = self.l().asked_all().into_iter().map(|a| a.release_group_id.to_ascii_lowercase()).collect();
+        known.extend(st.queued.iter().map(|q| q.release_group_id.to_ascii_lowercase()));
+        known.extend(st.needs_you.iter().filter_map(|n| n.get.as_ref()).map(|g| g.release_group_id.to_ascii_lowercase()));
+        let ids = rgids.iter().map(|r| r.to_ascii_lowercase());
+        ids.filter(|r| !known.contains(r)).map(|r| (r.clone(), st.taken_off.contains(&r))).collect()
     }
 
     /// Pause it, or carry on.
     pub fn set_paused(&self, paused: bool) -> AppResult<WavesStatus> {
+        let edits = self.edits.lock();
         let mut st = self.state();
-        if st.user_paused != paused {
+        let changed = st.user_paused != paused;
+        if changed {
             st.user_paused = paused;
             self.save(&st)?;
+        }
+        drop(edits);
+        if changed {
             let what = if paused { "Paused Bring in my listening" } else { "Resumed Bring in my listening" };
             self.l().log_change(what, "", "You asked", true, None)?;
         }
@@ -579,13 +656,17 @@ impl Waves {
 
     /// A "Needs you" album: try it again on the next pass, or leave it be.
     pub fn needs_you(&self, key: &str, retry: bool) -> AppResult<WavesStatus> {
-        let mut st = self.state();
-        let get = st.needs_you.iter().find(|n| n.key == key).and_then(|n| n.get.clone());
-        if get.is_none() {
+        if !self.state().needs_you.iter().any(|n| n.key == key && n.get.is_some()) {
             // The Bridge's list, while it runs the waves: it hears next.
             self.bridge_edit(key, retry)?;
         }
+        let edits = self.edits.lock();
+        let mut st = self.state();
+        let get = st.needs_you.iter().find(|n| n.key == key).and_then(|n| n.get.clone());
         st.needs_you.retain(|n| n.key != key);
+        if let (false, Some(g)) = (retry, &get) {
+            note_taken_off(&mut st, vec![g.release_group_id.to_ascii_lowercase()]);
+        }
         if let (true, Some(g)) = (retry, get) {
             st.queued.insert(0, g);
         }
@@ -594,6 +675,7 @@ impl Waves {
             st.finished = false;
         }
         self.save(&st)?;
+        drop(edits);
         if retry {
             self.poke();
         }
@@ -602,6 +684,7 @@ impl Waves {
 
     /// Start over from the first wave (the waves setting changed).
     pub fn restart_waves(&self) -> AppResult<()> {
+        let _e = self.edits.lock();
         let mut st = self.state();
         st.wave = 0;
         st.finished = false;
@@ -702,6 +785,7 @@ impl Waves {
         let _g = self.lock.lock().await;
         let s = crate::settings::load(&self.l().inner.db);
         let mut st = self.state();
+        let mut base = st.clone();
         let mut out = PassOutcome::default();
         let now = self.now();
         let today = self.day(now);
@@ -726,7 +810,7 @@ impl Waves {
         // "Get albums" goes on regardless.
         let bring = s.bring_in && !st.user_paused && !(st.finished && st.wave >= waves.len()) && self.on_bridge().is_none();
         if !bring && st.queued.is_empty() {
-            self.save(&st)?;
+            self.save_pass(&mut st, &mut base)?;
             return Ok(out);
         }
         if bring {
@@ -738,17 +822,17 @@ impl Waves {
                 // No Lidarr on this device, and the Bridge hasn't answered
                 // yet (the app just started): it takes the waves or is the
                 // way to Lidarr once it does. Nothing to pause.
-                self.save(&st)?;
+                self.save_pass(&mut st, &mut base)?;
                 return Ok(out);
             }
             self.pause(&mut st, "Lidarr isn't set up, or its setup check hasn't passed.".into())?;
             out.paused = st.paused.clone();
-            self.save(&st)?;
+            self.save_pass(&mut st, &mut base)?;
             return Ok(out);
         }
         if st.today >= s.bring_in_per_day {
             self.summary(&mut st, today, practice);
-            self.save(&st)?;
+            self.save_pass(&mut st, &mut base)?;
             return Ok(out);
         }
         match self.gauges().await {
@@ -761,7 +845,7 @@ impl Waves {
         }
         if st.paused.is_some() {
             out.paused = st.paused.clone();
-            self.save(&st)?;
+            self.save_pass(&mut st, &mut base)?;
             return Ok(out);
         }
         for _ in 0..PER_PASS {
@@ -773,7 +857,7 @@ impl Waves {
                 if !self.queued_album(&q, practice, &mut st, &mut out).await? {
                     break;
                 }
-                self.save(&st)?;
+                self.save_pass(&mut st, &mut base)?;
                 continue;
             }
             if !bring {
@@ -783,12 +867,12 @@ impl Waves {
             if !self.album(&row, practice, &mut st, &mut out).await? {
                 break;
             }
-            self.save(&st)?;
+            self.save_pass(&mut st, &mut base)?;
         }
         st.needs_you.truncate(KEEP);
         st.practiced.truncate(KEEP);
         out.paused = st.paused.clone();
-        self.save(&st)?;
+        self.save_pass(&mut st, &mut base)?;
         Ok(out)
     }
 
@@ -909,6 +993,24 @@ impl Waves {
             st.today_needs += 1;
             out.needs_you.push(q.title.clone());
         };
+        if q.artist_mbid.is_none() && q.artist_id.is_none() {
+            // Queued with many others, maybe days ago: the artist may have
+            // been protected or blocked since. Not known means not asked.
+            match LeftOut::read(self.l()).await {
+                Ok(left) => {
+                    if let Some(why) = left.queued(q) {
+                        tracing::info!(album = %q.title, "get albums: not asked for, its artist is left out now ({why:?})");
+                        take(st);
+                        return Ok(true);
+                    }
+                }
+                Err(e) if e.kind() == "network" => {
+                    self.pause(st, UNREACHABLE.into())?;
+                    return Ok(false);
+                }
+                Err(e) => return self.after_error(Sent::Failed(e.message()), st, out, needs),
+            }
+        }
         if practice {
             match self.l().preview(&q.input()).await {
                 Ok(p) => {
@@ -978,6 +1080,38 @@ impl Waves {
                 Ok(false)
             }
         }
+    }
+}
+
+/// Remembers albums the user took off the queue, or let go of.
+fn note_taken_off(st: &mut WaveState, gone: Vec<String>) {
+    st.taken_off.retain(|r| !gone.contains(r));
+    st.taken_off.extend(gone);
+    let over = st.taken_off.len().saturating_sub(KEEP_TAKEN_OFF);
+    st.taken_off.drain(..over);
+}
+
+/// Takes into a pass's progress what was changed from outside it: `now` is
+/// what's kept, `base` what the pass last read or saved.
+pub(super) fn take_in(st: &mut WaveState, base: &WaveState, now: WaveState) {
+    let has = |l: &[QueuedGet], q: &QueuedGet| l.iter().any(|x| x.release_group_id.eq_ignore_ascii_case(&q.release_group_id));
+    st.queued.retain(|q| !has(&base.queued, q) || has(&now.queued, q));
+    for q in &now.queued {
+        if !has(&base.queued, q) && !has(&st.queued, q) {
+            st.queued.push(q.clone());
+        }
+    }
+    // Needs you: an album let go of or tried again leaves it.
+    st.needs_you.retain(|n| !base.needs_you.iter().any(|x| x.key == n.key) || now.needs_you.iter().any(|x| x.key == n.key));
+    let kept: std::collections::HashSet<&String> = now.done.iter().collect();
+    let let_go: std::collections::HashSet<&String> = base.done.iter().filter(|k| !kept.contains(k)).collect();
+    st.done.retain(|k| !let_go.contains(k));
+    st.taken_off = now.taken_off;
+    if now.user_paused != base.user_paused {
+        st.user_paused = now.user_paused;
+    }
+    if now.finished != base.finished || now.wave != base.wave {
+        (st.finished, st.wave) = (now.finished, now.wave);
     }
 }
 

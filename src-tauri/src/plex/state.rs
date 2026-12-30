@@ -127,6 +127,8 @@ struct Inner {
     /// When a reply from the server last asked for a check (see
     /// `should_recheck_on_answer`), so a burst of events asks once.
     answer_recheck_at: Mutex<Option<std::time::Instant>>,
+    /// When playback last had the server looked for ([`PlexState::look_again`]).
+    looked_again_at: Mutex<Option<std::time::Instant>>,
     events: broadcast::Sender<PlexEvent>,
     /// False while `start` is restoring the saved session; true otherwise.
     restored: watch::Sender<bool>,
@@ -167,6 +169,8 @@ pub enum SavedSignIn {
 
 /// Least time between checks asked for by replies from the server.
 const ANSWER_RECHECK_GAP: Duration = Duration::from_secs(5);
+/// Least time between looks for the server asked for by playback.
+const LOOK_AGAIN_GAP: Duration = Duration::from_secs(5);
 /// Longest one health check may take before the loop gives up on it and
 /// tries again: a request that never ends must not stop the checks.
 const TICK_LIMIT: Duration = Duration::from_secs(120);
@@ -238,6 +242,7 @@ impl PlexState {
                 notif_stop: Mutex::new(None),
                 recheck: Notify::new(),
                 answer_recheck_at: Mutex::new(None),
+                looked_again_at: Mutex::new(None),
                 events,
                 restored: watch::channel(true).0,
                 account_read: watch::channel(true).0,
@@ -469,7 +474,17 @@ impl PlexState {
                 client: Some(c), ..
             }) => Ok(c.clone()),
             Some(_) => Err(AppError::Network("Your server is offline.".into())),
+            // The saved sign-in can't be read until the phone is unlocked:
+            // that's a wait, not a sign-out.
+            None if s.account.is_none() && self.saved_sign_in() == SavedSignIn::Unknown && self.rereads_sign_in() => {
+                Err(AppError::Network("Your server is offline.".into()))
+            }
             None if s.account.is_none() => Err(AppError::Auth("Not signed in.".into())),
+            // Started with no signal and no server list kept: it's out of
+            // reach for now, not a server nobody picked.
+            None if self.inner.no_list.load(std::sync::atomic::Ordering::SeqCst) => {
+                Err(AppError::Network("Your server is offline.".into()))
+            }
             None => Err(AppError::Invalid("No server selected.".into())),
         }
     }
@@ -500,13 +515,20 @@ impl PlexState {
                 drop(s);
                 return self.client().await;
             }
-            let account = s.account.clone().ok_or_else(|| AppError::Auth("Not signed in.".into()))?;
-            let server = s
-                .servers
-                .iter()
-                .find(|x| crate::sid::tag(&x.machine_id) == tag)
-                .cloned()
-                .ok_or_else(|| AppError::NotFound("That server isn't on your account any more.".into()))?;
+            let account = s.account.clone();
+            let server = s.servers.iter().find(|x| crate::sid::tag(&x.machine_id) == tag).cloned();
+            let connected = s.current.is_some();
+            drop(s);
+            // Nothing connected yet and the sign-in or the server list
+            // still to come: out of reach for now, not gone.
+            if !connected
+                && (account.is_none() || server.is_none())
+                && let Err(e @ AppError::Network(_)) = self.client().await
+            {
+                return Err(e);
+            }
+            let account = account.ok_or_else(|| AppError::Auth("Not signed in.".into()))?;
+            let server = server.ok_or_else(|| AppError::NotFound("That server isn't on your account any more.".into()))?;
             (server, account)
         };
         if self.offline_by_choice() {
@@ -713,6 +735,32 @@ impl PlexState {
         self.inner.recheck.notify_one();
     }
 
+    /// Playback lost the server: look for it now, instead of at the next
+    /// ping. At most once every [`LOOK_AGAIN_GAP`], however often it's asked.
+    pub fn look_again(&self) {
+        if self.offline_by_choice() {
+            return;
+        }
+        {
+            let mut at = self.inner.looked_again_at.lock();
+            if at.is_some_and(|t| t.elapsed() < LOOK_AGAIN_GAP) {
+                return;
+            }
+            *at = Some(std::time::Instant::now());
+        }
+        let me = self.clone();
+        spawn(async move {
+            if me.restore_again().await {
+                // One start-over at a time, as in `reconnect`.
+                if me.inner.restored.send_if_modified(|done| std::mem::replace(done, false)) {
+                    me.restore_in_background();
+                }
+            } else {
+                me.recheck();
+            }
+        });
+    }
+
     /// Given to the selected server's client: any reply from the server
     /// (playback reports, library reads) while health says it can't be
     /// reached asks for a check now. Holds no strong reference.
@@ -785,6 +833,11 @@ impl PlexState {
         self.recheck();
     }
 
+    /// See `Inner::reread_sign_in`.
+    fn rereads_sign_in(&self) -> bool {
+        self.inner.reread_sign_in.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Whether to run the launch restore again: the saved sign-in couldn't
     /// be read (see `reread_sign_in`), or it was read but neither plex.tv
     /// nor the disk had a server list, so nothing would ever connect.
@@ -793,7 +846,7 @@ impl PlexState {
             return false;
         }
         match self.saved_sign_in() {
-            SavedSignIn::Unknown => self.inner.reread_sign_in.load(std::sync::atomic::Ordering::SeqCst),
+            SavedSignIn::Unknown => self.rereads_sign_in(),
             SavedSignIn::Saved => {
                 self.inner.no_list.load(std::sync::atomic::Ordering::SeqCst)
                     && self.inner.session.read().await.current.is_none()
@@ -2295,6 +2348,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playback_asking_for_the_server_checks_once_not_every_time() {
+        let server = pms("m1", true).await;
+        let (st, _rec, _d, _tv) = connected(&server).await;
+        st.stop_background();
+        let asked = |st: &PlexState| {
+            let inner = st.inner.clone();
+            async move { tokio::time::timeout(Duration::from_millis(300), inner.recheck.notified()).await.is_ok() }
+        };
+        while asked(&st).await {}
+        st.look_again();
+        assert!(asked(&st).await);
+        st.look_again();
+        assert!(!asked(&st).await, "a burst of failed tries asks once");
+        *st.inner.looked_again_at.lock() = None;
+        st.set_offline_by_choice(true);
+        st.look_again();
+        assert!(!asked(&st).await, "offline by choice stays offline");
+        st.sign_out().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn network_lost_is_immediate_and_reconnect_recovers() {
         let server = pms("m1", true).await;
         let (st, _rec, _d, _tv) = connected(&server).await;
@@ -2622,6 +2696,15 @@ mod tests {
         assert!(st.restore().await.is_err());
         assert_eq!(st.saved_sign_in(), SavedSignIn::Saved, "still signed in");
         assert!(st.restore_again().await, "nothing would ever connect");
+        // For a song that wants to play that's out of reach, worth waiting
+        // for, and asking for it starts the search again.
+        assert!(matches!(st.client().await, Err(AppError::Network(_))));
+        assert!(matches!(st.client_for(&crate::sid::qualify("m1", "12")).await, Err(AppError::Network(_))));
+        st.inner.restored.send_replace(true);
+        let mut again = st.inner.restored.subscribe();
+        st.look_again();
+        tokio::time::timeout(Duration::from_secs(5), again.changed()).await.expect("never tried again").unwrap();
+        again.wait_for(|done| *done).await.unwrap();
         // Once connected, a network change is only a re-check.
         let m1 = pms("m1", true).await;
         let tv = plex_tv(serde_json::json!([resource("m1", &m1.uri())])).await;

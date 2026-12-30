@@ -38,6 +38,8 @@ pub struct SourceInfo {
     pub fallback: bool,
     /// The format decoded ("flac", "mp3"), when known.
     pub codec: Option<String>,
+    /// What a smaller version was asked for in, kbps.
+    pub kbps: Option<u32>,
     pub rate: u32,
     pub channels: usize,
     /// Loudness data, once known.
@@ -54,7 +56,7 @@ pub struct SourceStage {
     pub bit_depth: Option<u32>,
     pub sample_rate: Option<u32>,
     pub channels: Option<u32>,
-    /// kbps, for the file itself (unknown for a transcode).
+    /// kbps: the file's, or the limit a smaller version was made to.
     pub bitrate: Option<u32>,
     pub transcoded: bool,
     pub from: Option<SourceFrom>,
@@ -280,7 +282,7 @@ pub fn build(i: &Inputs) -> SignalPath {
         bit_depth: if same_file && is_lossless { track.bit_depth } else { None },
         sample_rate: s.map(|s| s.rate).or(track.sample_rate),
         channels: s.map(|s| s.channels as u32),
-        bitrate: if same_file { track.bitrate } else { None },
+        bitrate: if same_file { track.bitrate } else { s.and_then(|s| s.kbps) },
         transcoded,
         from: s.map(|s| s.from),
     };

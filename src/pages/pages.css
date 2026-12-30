@@ -19,6 +19,9 @@
   font-weight: var(--font-weight-bold);
   letter-spacing: -0.02em;
 }
+/* Pages whose text starts at the page's edge keep their title there too. */
+:is(.shelf-page, .otd-page) > .page-title { margin-left: 0; }
+:not(.ph-wrap) > .page-pad > .page-title + :is(.import-page__sub, .bookmarks__empty) { margin-inline: var(--space-3); }
 .page-error { color: var(--color-text-secondary); padding-top: var(--page-top, 72px); }
 /* Radio and mixes: a line on where radio starts, then the mixes by kind. */
 .mixes-page__lede { margin: calc(-1 * var(--space-4)) var(--space-3) var(--space-6); font-size: var(--font-size-md); color: var(--color-text-secondary); }
@@ -346,8 +349,8 @@
 
 /* ---------------------------------------------------------------- Settings */
 .settings { max-width: 1020px; }
-/* A side nav of the ten groups beside one column of rows. */
-.settings__layout { display: grid; grid-template-columns: 196px minmax(0, 760px); gap: var(--space-6); align-items: start; }
+/* A side nav of the seven groups beside one column of rows. */
+.settings__layout { display: grid; grid-template-columns: 212px minmax(0, 760px); gap: var(--space-6); align-items: start; }
 .settings__nav { position: sticky; top: calc(var(--main-header-h, 64px) + var(--space-2)); z-index: 2; margin-left: var(--space-3); }
 .settings__nav-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .settings__nav-link {
@@ -386,8 +389,8 @@
 .settings__group { margin: 0 var(--space-3) var(--space-8); scroll-margin-top: calc(var(--main-header-h, 64px) + var(--space-2)); }
 .settings__head { display: flex; align-items: center; gap: var(--space-2); }
 .settings__head .settings__heading { margin-right: auto; }
+/* Focus lands here so a screen reader starts at the section; it does nothing when pressed, so it shows no ring. */
 .settings__heading:focus { outline: none; }
-.settings__heading:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; border-radius: var(--radius-row); }
 .settings__menu {
   display: inline-grid;
   place-items: center;

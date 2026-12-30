@@ -85,6 +85,8 @@ export function songCantPlay(
  */
 /** A song row's height on the phone (phone.css .ph-song). */
 export const SONG_ROW_PX = 64;
+/** A list of up to this many songs is drawn whole; a longer one only near the screen. */
+export const SONGS_WHOLE = 60;
 
 export function SongRow({
   track,

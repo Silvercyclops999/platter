@@ -10,7 +10,10 @@
 //!    show greyed until their album arrives. Unsure matches wait in the
 //!    review queue and block nothing.
 //! 3. Get the rest: [`albums`] are the missing songs' albums (and saved
-//!    albums the library lacks), most loved first. Getting them has
+//!    albums the library lacks), most loved first. Albums saved whole or
+//!    with two or more wanted songs go first; the ones wanted for a single
+//!    song are a second choice of their own ([`Group`]). Artists the user
+//!    keeps away from Lidarr are left out of both ([`LeftOut`]). Getting has
 //!    MusicBrainz pick each one ([`Bring::pick_pending`]) and puts it on the
 //!    Get albums queue, which asks Lidarr a few a day (`lidarr::waves`), away
 //!    from home through a home side or the Bridge like any request. An album
@@ -20,19 +23,21 @@
 //! were liked are liked and the playlist songs are added, each only once and
 //! never again after the user takes one out (settings `bringLikeArrivals`
 //! and `bringFillPlaylists`). A newer file for the same source updates the
-//! same playlists.
+//! same playlists. A connected account and the same service's data download
+//! are one library: what the account can read counts, the download has the
+//! rest ([`LIKES`]).
 //!
 //! Unlike the rest of import, this writes to the server without a further
 //! click: bringing music over is the click.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::matching::{Matcher, Status, album_found, tier_name};
 use super::{SongIn, files, leaving, played, sources, store};
@@ -59,6 +64,21 @@ const UNSENT: &str = "bring.unsent";
 /// (JSON list): their later reads' new albums are got by themselves
 /// (setting `bringGetNew`). A source brought over later waits for its own Get.
 const GOT_ALL: &str = "bring.gotAll";
+/// The artists to leave out, as last read from Lidarr (JSON [`Known`]).
+const LEFT_OUT: &str = "bring.leftOut";
+/// Set once albums that fell off the queue can be told from ones the user
+/// took off it (before, that wasn't kept).
+const KNOWS_OFF: &str = "bring.knowsOff";
+/// The page reads that again after this long. Asking always reads it new.
+const LEFT_OUT_FOR_MS: i64 = 10 * 60 * 1000;
+/// Set once the connected account's likes were read with a data download
+/// there too: the download's don't count again, also when the account's
+/// list comes back empty.
+const ACCOUNT_LIKES: &str = "bring.accountLikes";
+/// How long the page waits for it.
+const LEFT_OUT_WAIT: Duration = Duration::from_secs(5);
+/// Couldn't check who to leave out: nothing is asked for.
+pub const NO_LEFT_OUT: &str = "Platter couldn't check which artists to leave out, so nothing was asked for. Try again in a moment.";
 
 /// Where an imported list's liked songs go.
 pub fn liked_target(source: &str) -> String {
@@ -110,6 +130,54 @@ pub fn mark_brought(c: &Connection, source: &str, now_ms: i64) -> AppResult<()> 
          ON CONFLICT (source) DO UPDATE SET brought_at = excluded.brought_at",
         params![source, now_ms],
     )?;
+    hand_over(c, DOWNLOAD, ACCOUNT)
+}
+
+/// A service's data download, and the same service through a connected account.
+const DOWNLOAD: &str = "streaming";
+const ACCOUNT: &str = super::account::SOURCE;
+
+/// The playlists `from` made that `to` has too go on as `to`'s, with the
+/// songs sent, so the same playlist is never made twice. One `to` already
+/// made (or the user deleted) stays as it is. The likes sent go along once
+/// `to` has likes of its own: until then `from`'s are the ones that count,
+/// and what was sent for them has to stay known.
+fn hand_over(c: &Connection, from: &str, to: &str) -> AppResult<()> {
+    let both: i64 = c.query_row("SELECT count(*) FROM import_bring_sources WHERE source IN (?1, ?2)", params![from, to], |r| r.get(0))?;
+    if both < 2 {
+        return Ok(());
+    }
+    let mut st = c.prepare_cached("SELECT name_key FROM import_playlists WHERE source = ?1")?;
+    let keys: Vec<String> = st.query_map([to], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let mut moved: Vec<(String, String)> = Vec::new();
+    for k in keys {
+        let (a, b) = (list_target(from, &k), list_target(to, &k));
+        let free: bool = c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM import_bring_lists WHERE target = ?1) AND NOT EXISTS (SELECT 1 FROM import_bring_lists WHERE target = ?2)",
+            params![a, b],
+            |r| r.get(0),
+        )?;
+        if free {
+            c.execute("UPDATE import_bring_lists SET target = ?2 WHERE target = ?1", params![a, b])?;
+            moved.push((a, b));
+        }
+    }
+    let likes: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM import_likes WHERE source = ?1)", [to], |r| r.get(0))?;
+    if likes {
+        moved.push((liked_target(from), liked_target(to)));
+        if to == ACCOUNT {
+            crate::db::store::kv_set(c, ACCOUNT_LIKES, "1")?;
+        }
+    }
+    for (a, b) in moved {
+        // What was sent stays known as sent, and whose it was.
+        c.execute(
+            "INSERT INTO import_bring_applied (target, track_id, ours) SELECT ?2, track_id, ours FROM import_bring_applied WHERE target = ?1
+             ON CONFLICT (target, track_id) DO UPDATE SET ours = max(ours, excluded.ours)",
+            params![a, b],
+        )?;
+        c.execute("DELETE FROM import_bring_applied WHERE target = ?1", [a])?;
+    }
     Ok(())
 }
 
@@ -121,6 +189,10 @@ pub fn brought(c: &Connection) -> AppResult<Vec<String>> {
 
 /// Forget what bringing a source over kept (`store::forget` calls it).
 pub fn forget(c: &Connection, source: &str) -> AppResult<()> {
+    if source == ACCOUNT {
+        hand_over(c, ACCOUNT, DOWNLOAD)?;
+        c.execute("DELETE FROM kv WHERE key = ?1", [ACCOUNT_LIKES])?;
+    }
     c.execute("DELETE FROM import_bring_sources WHERE source = ?1", [source])?;
     let lists = format!("pl:{source}:");
     let len = lists.len() as i64;
@@ -149,6 +221,13 @@ pub struct Summary {
     /// Every song the likes and playlists name, once each.
     pub songs: Counts,
     pub playlists: u64,
+    /// Songs on those playlists, each once.
+    pub listed: Counts,
+    /// Albums saved whole.
+    pub saved: Counts,
+    /// Plays the listening history brought in, and the first one (unix ms).
+    pub plays: u64,
+    pub plays_since: Option<i64>,
     pub missing_songs: u64,
     /// Albums to get (those of missing songs, and saved albums the library lacks).
     pub missing_albums: u64,
@@ -217,36 +296,82 @@ pub fn sentence(s: &Summary) -> String {
 
 const BROUGHT: &str = "(SELECT source FROM import_bring_sources)";
 
-/// The songs a brought source's likes or playlists want.
-const WANTED: &str = "(EXISTS (SELECT 1 FROM import_likes l WHERE l.song_id = s.id)
-                      OR EXISTS (SELECT 1 FROM import_playlist_items i WHERE i.song_id = s.id))";
+/// The brought sources' likes. A data download is a picture of the account
+/// from the day it was made: once the connected account's own likes are
+/// read, the download's are out of date and don't count.
+const LIKES: &str = "(SELECT x.source, x.song_id, x.position FROM import_likes x
+                      WHERE x.source IN (SELECT source FROM import_bring_sources) AND NOT (x.source = 'streaming'
+                        AND EXISTS (SELECT 1 FROM import_bring_sources WHERE source = 'streaming-account')
+                        AND (EXISTS (SELECT 1 FROM import_likes WHERE source = 'streaming-account')
+                          OR EXISTS (SELECT 1 FROM kv WHERE key = 'bring.accountLikes'))))";
+/// Their playlists: the download's count when the account doesn't have one
+/// of that name (another person's playlist, or one deleted since).
+const LISTS: &str = "(SELECT x.id, x.source, x.name, x.name_key FROM import_playlists x
+                      WHERE x.source IN (SELECT source FROM import_bring_sources) AND NOT (x.source = 'streaming'
+                        AND EXISTS (SELECT 1 FROM import_bring_sources WHERE source = 'streaming-account')
+                        AND EXISTS (SELECT 1 FROM import_playlists y WHERE y.source = 'streaming-account' AND y.name_key = x.name_key)))";
+/// Their saved albums, as for likes.
+const SAVED: &str = "(SELECT x.source, x.artist, x.album, x.artist_fold, x.album_fold, x.found FROM import_albums x
+                      WHERE x.source IN (SELECT source FROM import_bring_sources) AND NOT (x.source = 'streaming'
+                        AND EXISTS (SELECT 1 FROM import_bring_sources WHERE source = 'streaming-account')
+                        AND EXISTS (SELECT 1 FROM import_albums WHERE source = 'streaming-account')))";
 
-/// Step 2's numbers, for everything brought over.
+/// The songs a brought source's likes or playlists want.
+fn wanted() -> String {
+    format!(
+        "(EXISTS (SELECT 1 FROM {LIKES} l WHERE l.song_id = s.id)
+          OR EXISTS (SELECT 1 FROM import_playlist_items i JOIN {LISTS} p ON p.id = i.playlist_id WHERE i.song_id = s.id))"
+    )
+}
+
+/// The sources whose likes count (see [`LIKES`]).
+pub fn liking(c: &Connection) -> AppResult<Vec<String>> {
+    let live: bool =
+        c.query_row("SELECT EXISTS (SELECT 1 FROM import_likes WHERE source = ?1) OR EXISTS (SELECT 1 FROM kv WHERE key = ?2)", params![ACCOUNT, ACCOUNT_LIKES], |r| r.get(0))?;
+    let mut all = brought(c)?;
+    if live && all.iter().any(|s| s == ACCOUNT) {
+        all.retain(|s| s != DOWNLOAD);
+    }
+    Ok(all)
+}
+
+/// Step 2's numbers, for everything brought over. A song two sources have
+/// counts once.
 pub fn summary(c: &Connection) -> AppResult<Summary> {
     let mut s = Summary { sources: brought(c)?, ..Default::default() };
-    s.liked = c.query_row(
-        &format!(
-            "SELECT count(*), count(CASE WHEN s.status = 'matched' THEN 1 END)
-             FROM import_likes l JOIN import_songs s ON s.id = l.song_id WHERE l.source IN {BROUGHT}"
-        ),
-        [],
-        |r| Ok(Counts { total: r.get::<_, i64>(0)? as u64, found: r.get::<_, i64>(1)? as u64 }),
-    )?;
-    let mut st = c.prepare_cached(&format!(
-        "SELECT status, reviewed, count(*) FROM import_songs s WHERE s.source IN {BROUGHT} AND {WANTED} GROUP BY status, reviewed"
+    let counts = |sql: &str| -> AppResult<Counts> {
+        Ok(c.query_row(sql, [], |r| Ok(Counts { total: r.get::<_, i64>(0)? as u64, found: r.get::<_, i64>(1)? as u64 }))?)
+    };
+    let each = "count(DISTINCT s.song_key), count(DISTINCT CASE WHEN s.status = 'matched' THEN s.song_key END)";
+    s.liked = counts(&format!("SELECT {each} FROM {LIKES} l JOIN import_songs s ON s.id = l.song_id"))?;
+    s.listed = counts(&format!(
+        "SELECT {each} FROM {LISTS} p JOIN import_playlist_items i ON i.playlist_id = p.id JOIN import_songs s ON s.id = i.song_id"
     ))?;
-    for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, i64>(2)? as u64)))? {
-        let (status, reviewed, count) = r?;
-        s.songs.total += count;
-        match Status::parse(&status) {
-            Status::Matched => s.songs.found += count,
-            Status::Unsure if !reviewed => s.unsure += count,
-            Status::Unsure => {}
-            Status::Missing => s.missing_songs += count,
+    // Found through one source is found: the best of a song's rows.
+    let mut st = c.prepare_cached(&format!(
+        "SELECT min(CASE s.status WHEN 'matched' THEN 0 WHEN 'unsure' THEN 1 + s.reviewed ELSE 3 END) FROM import_songs s
+         WHERE s.source IN {BROUGHT} AND {} GROUP BY s.song_key",
+        wanted()
+    ))?;
+    for r in st.query_map([], |r| r.get::<_, i64>(0))? {
+        s.songs.total += 1;
+        match r? {
+            0 => s.songs.found += 1,
+            1 => s.unsure += 1,
+            2 => {}
+            _ => s.missing_songs += 1,
         }
     }
-    s.playlists = c.query_row(&format!("SELECT count(*) FROM import_playlists WHERE source IN {BROUGHT}"), [], |r| r.get::<_, i64>(0))? as u64;
-    s.missing_albums = albums(c)?.iter().filter(|a| a.state != AlbumState::Here).count() as u64;
+    s.playlists = c.query_row(&format!("SELECT count(*) FROM {LISTS}"), [], |r| r.get::<_, i64>(0))? as u64;
+    let mut st = c.prepare_cached(&format!("SELECT min(artist), min(album), max(found) FROM {SAVED} GROUP BY artist_fold, album_fold"))?;
+    for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)))? {
+        let (artist, album, found) = r?;
+        s.saved.total += 1;
+        s.saved.found += (found || album_found(c, &artist, &album)?) as u64;
+    }
+    (s.plays, s.plays_since) =
+        c.query_row("SELECT count(*), min(played_at) FROM imported_plays WHERE source = 'file'", [], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?;
+    s.missing_albums = albums(c, &LeftOut::default())?.iter().filter(|a| a.state != AlbumState::Here).count() as u64;
     s.sentence = sentence(&s);
     Ok(s)
 }
@@ -271,8 +396,8 @@ pub struct BroughtList {
 pub fn lists(c: &Connection) -> AppResult<Vec<BroughtList>> {
     let mut st = c.prepare_cached(&format!(
         "SELECT p.id, p.source, p.name, p.name_key, count(i.song_id), count(CASE WHEN s.status = 'matched' THEN 1 END)
-         FROM import_playlists p LEFT JOIN import_playlist_items i ON i.playlist_id = p.id LEFT JOIN import_songs s ON s.id = i.song_id
-         WHERE p.source IN {BROUGHT} GROUP BY p.id ORDER BY lower(p.name), p.id"
+         FROM {LISTS} p LEFT JOIN import_playlist_items i ON i.playlist_id = p.id LEFT JOIN import_songs s ON s.id = i.song_id
+         GROUP BY p.id ORDER BY lower(p.name), p.id"
     ))?;
     type Raw = (i64, String, String, String, i64, i64);
     let raw: Vec<Raw> = st
@@ -437,8 +562,7 @@ const SENDABLE: &str = "(?2 OR s.reviewed = 1
 /// their playlists with `fill_arrivals`.
 pub fn plan(c: &Connection, like_arrivals: bool, fill_arrivals: bool, explicit_ok: bool) -> AppResult<Plan> {
     let mut out = Plan::default();
-    let sources = brought(c)?;
-    for src in &sources {
+    for src in &liking(c)? {
         let target = liked_target(src);
         let ids = fresh(
             c,
@@ -455,7 +579,7 @@ pub fn plan(c: &Connection, like_arrivals: bool, fill_arrivals: bool, explicit_o
         }
     }
     {
-        let mut st = c.prepare_cached(&format!("SELECT id, source, name, name_key FROM import_playlists WHERE source IN {BROUGHT} ORDER BY id"))?;
+        let mut st = c.prepare_cached(&format!("SELECT id, source, name, name_key FROM {LISTS} ORDER BY id"))?;
         let rows: Vec<(i64, String, String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
         for (id, source, name, key) in rows {
             let target = list_target(&source, &key);
@@ -643,13 +767,140 @@ impl AlbumState {
 
     fn parse(s: &str) -> AlbumState {
         match s {
-            "picking" => AlbumState::Picking,
-            "asked" => AlbumState::Asked,
+            "picking" | PICKING_BY_HAND => AlbumState::Picking,
+            "asked" | ASKED_BY_HAND => AlbumState::Asked,
             "notFound" => AlbumState::NotFound,
             "here" => AlbumState::Here,
             _ => AlbumState::Missing,
         }
     }
+}
+
+/// Which Get an album goes with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Group {
+    /// Saved whole, or wanted for two or more songs: these go first.
+    #[default]
+    Main,
+    /// Wanted for one song.
+    Single,
+    /// By an artist whose music Platter keeps away from Lidarr.
+    Protected,
+    /// By an artist the user blocked in Lidarr.
+    Blocked,
+}
+
+/// Why an artist is left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Why {
+    Protected,
+    Blocked,
+}
+
+impl Why {
+    fn group(self) -> Group {
+        match self {
+            Why::Protected => Group::Protected,
+            Why::Blocked => Group::Blocked,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Why::Protected => "protected",
+            Why::Blocked => "blocked",
+        }
+    }
+}
+
+/// The artists getting the rest leaves out: the user's Protected ones and
+/// those on Lidarr's import list exclusions. A name is enough here: leaving
+/// out someone else of the same name costs a click, asking for the wrong
+/// artist can't be taken back. Whoever goes by another name in the lists is
+/// caught by id once MusicBrainz has picked the album.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LeftOut {
+    /// By folded name.
+    pub names: BTreeMap<String, Why>,
+    /// By MusicBrainz artist id.
+    pub mbids: BTreeMap<String, Why>,
+    /// Release groups of the Protected artists.
+    pub groups: BTreeSet<String>,
+}
+
+impl LeftOut {
+    pub fn add(&mut self, name: &str, mbid: Option<&str>, why: Why) {
+        let put = |m: &mut BTreeMap<String, Why>, k: String| {
+            // Blocked says more than Protected.
+            if !k.is_empty() && m.get(&k) != Some(&Why::Blocked) {
+                m.insert(k, why);
+            }
+        };
+        put(&mut self.names, fold_artist(name));
+        put(&mut self.mbids, mbid.unwrap_or_default().trim().to_ascii_lowercase());
+    }
+
+    /// Read from Lidarr now.
+    pub async fn read(lidarr: &crate::lidarr::Lidarr) -> AppResult<LeftOut> {
+        let mut out = LeftOut::default();
+        for m in lidarr.modes_now().await? {
+            let why = if m.excluded {
+                Why::Blocked
+            } else if m.protected() {
+                Why::Protected
+            } else {
+                continue;
+            };
+            out.add(&m.name, m.mbid.as_deref(), why);
+            out.groups.extend(m.release_groups.iter().map(|g| g.trim().to_ascii_lowercase()));
+        }
+        for e in lidarr.excluded().await? {
+            out.add(&e.artist_name, Some(&e.foreign_id), Why::Blocked);
+        }
+        Ok(out)
+    }
+
+    /// Those an album the user asked for by name is left out for: a
+    /// protected artist's is theirs to ask for, a blocked one's never.
+    pub fn by_hand(&self) -> LeftOut {
+        let blocked = |m: &BTreeMap<String, Why>| m.iter().filter(|(_, w)| **w == Why::Blocked).map(|(k, w)| (k.clone(), *w)).collect();
+        LeftOut { names: blocked(&self.names), mbids: blocked(&self.mbids), groups: BTreeSet::new() }
+    }
+
+    /// Whether an album waiting on the queue is to be left out. One queued
+    /// from an artist's page isn't this list's business.
+    pub fn queued(&self, q: &QueuedGet) -> Option<Why> {
+        if q.artist_mbid.is_some() || q.artist_id.is_some() {
+            return None;
+        }
+        let find = |l: &LeftOut| l.by_name(&q.artist).or_else(|| l.by_id(&q.release_group_id, q.credits.iter().map(String::as_str)));
+        if q.by_hand { find(&self.by_hand()) } else { find(self) }
+    }
+
+    pub fn by_name(&self, artist: &str) -> Option<Why> {
+        self.names.get(&fold_artist(artist)).copied()
+    }
+
+    pub fn by_id<'a>(&self, release_group: &str, artists: impl IntoIterator<Item = &'a str>) -> Option<Why> {
+        artists
+            .into_iter()
+            .find_map(|m| self.mbids.get(&m.trim().to_ascii_lowercase()).copied())
+            .or_else(|| self.groups.contains(&release_group.trim().to_ascii_lowercase()).then_some(Why::Protected))
+    }
+}
+
+/// [`LeftOut`] and when it was read (unix ms).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Known {
+    at: i64,
+    left: LeftOut,
+}
+
+fn known(c: &Connection) -> AppResult<Option<Known>> {
+    Ok(crate::db::store::kv_get(c, LEFT_OUT)?.and_then(|s| serde_json::from_str(&s).ok()))
 }
 
 /// An album to get.
@@ -663,79 +914,125 @@ pub struct BringAlbum {
     pub songs: u64,
     /// How many of those are liked.
     pub liked: u64,
+    /// Saved whole.
+    pub saved: bool,
+    pub group: Group,
     pub state: AlbumState,
     pub reason: Option<String>,
     pub release_group_id: Option<String>,
     /// Its cover, once MusicBrainz has picked it.
     pub thumb: Option<String>,
+    /// Wanted for one song when Get was pressed for the others: waits for
+    /// the button for those.
+    #[serde(skip)]
+    held: bool,
+    /// The user took it off the queue: only their Get asks again.
+    #[serde(skip)]
+    taken_off: bool,
+    /// Asked for by name, not with the rest.
+    #[serde(skip)]
+    by_hand: bool,
 }
+
+impl BringAlbum {
+    fn new(key: String, artist: String, album: String) -> Self {
+        BringAlbum {
+            key,
+            artist,
+            album,
+            songs: 0,
+            liked: 0,
+            saved: false,
+            group: Group::Main,
+            state: AlbumState::Missing,
+            reason: None,
+            release_group_id: None,
+            thumb: None,
+            held: false,
+            taken_off: false,
+            by_hand: false,
+        }
+    }
+
+    /// Wanted for one song only.
+    fn single(&self) -> bool {
+        !self.saved && self.songs < 2
+    }
+
+    /// Nothing brought over wants it any more.
+    fn unwanted(&self) -> bool {
+        !self.saved && self.songs == 0
+    }
+}
+
+/// What a row of `import_bring_albums` says besides an [`AlbumState`]: not
+/// asked for and waiting for the one-song Get, taken off the queue by the
+/// user, asked for by name, or found by MusicBrainz to be by an artist left
+/// out (a [`Why`]).
+const HELD: &str = "held";
+const TAKEN_OFF: &str = "takenOff";
+const PICKING_BY_HAND: &str = "pickingByHand";
+const ASKED_BY_HAND: &str = "askedByHand";
 
 /// Every album to get, most loved first (liked songs, then songs wanted),
 /// with how asking for it went. Albums that arrived stay, as Here.
-pub fn albums(c: &Connection) -> AppResult<Vec<BringAlbum>> {
+pub fn albums(c: &Connection, left: &LeftOut) -> AppResult<Vec<BringAlbum>> {
     let mut by_key: HashMap<String, BringAlbum> = HashMap::new();
     let mut st = c.prepare_cached(&format!(
-        "SELECT s.artist, s.album, EXISTS (SELECT 1 FROM import_likes l WHERE l.song_id = s.id) FROM import_songs s
-         WHERE s.source IN {BROUGHT} AND s.status = 'missing' AND trim(coalesce(s.album, '')) <> '' AND {WANTED}"
+        "SELECT s.artist, s.album, max(EXISTS (SELECT 1 FROM {LIKES} l WHERE l.song_id = s.id)) FROM import_songs s
+         WHERE s.source IN {BROUGHT} AND s.status = 'missing' AND trim(coalesce(s.album, '')) <> '' AND {}
+         GROUP BY s.song_key",
+        wanted()
     ))?;
+    // By song, so one two sources want counts once.
     let rows: Vec<(String, String, bool)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
     for (artist, album, liked) in rows {
         let key = album_key(&artist, &album);
         if key.ends_with('\u{1f}') {
             continue;
         }
-        let a = by_key.entry(key.clone()).or_insert_with(|| BringAlbum {
-            key,
-            artist,
-            album,
-            songs: 0,
-            liked: 0,
-            state: AlbumState::Missing,
-            reason: None,
-            release_group_id: None,
-            thumb: None,
-        });
+        let a = by_key.entry(key.clone()).or_insert_with(|| BringAlbum::new(key, artist, album));
         a.songs += 1;
         a.liked += liked as u64;
     }
     // Saved albums the library lacks.
-    let mut st = c.prepare_cached(&format!("SELECT artist, album FROM import_albums WHERE source IN {BROUGHT} AND found = 0"))?;
+    let mut st = c.prepare_cached(&format!("SELECT artist, album FROM {SAVED} WHERE found = 0"))?;
     let saved: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
     for (artist, album) in saved {
         let key = album_key(&artist, &album);
         if key.ends_with('\u{1f}') || album_found(c, &artist, &album)? {
             continue;
         }
-        by_key.entry(key.clone()).or_insert_with(|| BringAlbum {
-            key,
-            artist,
-            album,
-            songs: 0,
-            liked: 0,
-            state: AlbumState::Missing,
-            reason: None,
-            release_group_id: None,
-            thumb: None,
-        });
+        by_key.entry(key.clone()).or_insert_with(|| BringAlbum::new(key, artist, album)).saved = true;
+    }
+    for a in by_key.values_mut() {
+        a.group = match left.by_name(&a.artist) {
+            Some(why) => why.group(),
+            None if a.single() => Group::Single,
+            None => Group::Main,
+        };
     }
     // How asking went, and albums that arrived.
     let mut st = c.prepare_cached("SELECT key, artist, album, state, release_group_id, reason FROM import_bring_albums")?;
     type Raw = (String, String, String, String, Option<String>, Option<String>);
     let asked: Vec<Raw> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<Result<_, _>>()?;
     for (key, artist, album, state, rg, reason) in asked {
+        if matches!(state.as_str(), HELD | TAKEN_OFF | "protected" | "blocked") {
+            // Not asked for: on the list only while something wants it.
+            if let Some(a) = by_key.get_mut(&key) {
+                match state.as_str() {
+                    HELD => a.held = true,
+                    TAKEN_OFF => a.taken_off = true,
+                    "protected" => a.group = Group::Protected,
+                    _ => a.group = Group::Blocked,
+                }
+            }
+            continue;
+        }
         let here = album_found(c, &artist, &album)?;
-        let a = by_key.entry(key.clone()).or_insert_with(|| BringAlbum {
-            key,
-            artist,
-            album,
-            songs: 0,
-            liked: 0,
-            state: AlbumState::Missing,
-            reason: None,
-            release_group_id: None,
-            thumb: None,
-        });
+        let a = by_key.entry(key.clone()).or_insert_with(|| BringAlbum::new(key, artist, album));
         a.state = if here { AlbumState::Here } else { AlbumState::parse(&state) };
+        a.by_hand = matches!(state.as_str(), PICKING_BY_HAND | ASKED_BY_HAND);
         a.thumb = rg.as_deref().and_then(crate::lidarr::request::cover_thumb);
         a.release_group_id = rg;
         a.reason = if a.state == AlbumState::NotFound { reason } else { None };
@@ -755,8 +1052,12 @@ pub fn albums(c: &Connection) -> AppResult<Vec<BringAlbum>> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
-    /// Not asked for yet.
+    /// Not asked for yet, of the ones that go first ([`Group::Main`]).
     pub to_get: u64,
+    /// Not asked for yet, wanted for one song.
+    pub singles: u64,
+    /// Not asked for because their artist is left out.
+    pub left_out: u64,
     /// Asked for (those here included).
     pub on_the_way: u64,
     pub here: u64,
@@ -767,7 +1068,11 @@ pub fn progress(list: &[BringAlbum]) -> Progress {
     let mut p = Progress::default();
     for a in list {
         match a.state {
-            AlbumState::Missing => p.to_get += 1,
+            AlbumState::Missing => match a.group {
+                Group::Main => p.to_get += 1,
+                Group::Single => p.singles += 1,
+                Group::Protected | Group::Blocked => p.left_out += 1,
+            },
             AlbumState::Picking | AlbumState::Asked => p.on_the_way += 1,
             AlbumState::Here => {
                 p.on_the_way += 1;
@@ -779,9 +1084,6 @@ pub fn progress(list: &[BringAlbum]) -> Progress {
     p
 }
 
-/// Put albums on the list to pick: those named (any not here yet, so a
-/// not-found one can be tried again), or with None every one not asked for.
-/// Most loved first. Returns how many.
 /// The sources Get was pressed for all of (see [`GOT_ALL`]).
 fn got_all(c: &Connection) -> AppResult<Vec<String>> {
     Ok(crate::db::store::kv_get(c, GOT_ALL)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
@@ -792,9 +1094,10 @@ fn album_keys_of(c: &Connection, sources: &[String]) -> AppResult<HashSet<String
     let mut out = HashSet::new();
     let mut songs = c.prepare_cached(&format!(
         "SELECT s.artist, s.album FROM import_songs s
-         WHERE s.source = ?1 AND s.status = 'missing' AND trim(coalesce(s.album, '')) <> '' AND {WANTED}"
+         WHERE s.source = ?1 AND s.status = 'missing' AND trim(coalesce(s.album, '')) <> '' AND {}",
+        wanted()
     ))?;
-    let mut saved = c.prepare_cached("SELECT artist, album FROM import_albums WHERE source = ?1 AND found = 0")?;
+    let mut saved = c.prepare_cached(&format!("SELECT artist, album FROM {SAVED} WHERE source = ?1 AND found = 0"))?;
     for src in sources {
         for r in songs.query_map([src], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (artist, album) = r?;
@@ -808,42 +1111,86 @@ fn album_keys_of(c: &Connection, sources: &[String]) -> AppResult<HashSet<String
     Ok(out)
 }
 
-pub fn mark_wanted(c: &mut Connection, keys: Option<&[String]>, now_ms: i64) -> AppResult<usize> {
-    let list = albums(c)?;
+/// Which albums to get.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    /// The ones that go first. The one-song albums there are now wait for
+    /// [`Ask::Singles`].
+    Main,
+    /// The ones wanted for one song.
+    Singles,
+    /// These, by key: a not-found one again, or one by a Protected artist.
+    /// Never one by a blocked artist.
+    These(Vec<String>),
+}
+
+/// Put albums on the list to pick, most loved first. Returns how many.
+pub fn mark_wanted(c: &mut Connection, ask: &Ask, left: &LeftOut, now_ms: i64) -> AppResult<usize> {
+    let list = albums(c, left)?;
     let tx = c.transaction()?;
     let mut n = 0;
     {
         let mut ins = tx.prepare_cached(
-            "INSERT INTO import_bring_albums (key, artist, album, asked_at, state, release_group_id, reason) VALUES (?1, ?2, ?3, ?4, 'picking', NULL, NULL)
-             ON CONFLICT (key) DO UPDATE SET asked_at = excluded.asked_at, state = 'picking', release_group_id = NULL, reason = NULL",
+            "INSERT INTO import_bring_albums (key, artist, album, asked_at, state, release_group_id, reason) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL)
+             ON CONFLICT (key) DO UPDATE SET asked_at = excluded.asked_at, state = excluded.state, release_group_id = NULL, reason = NULL",
         )?;
         for a in &list {
-            let pick = match keys {
-                Some(k) => k.contains(&a.key) && a.state != AlbumState::Here,
-                None => a.state == AlbumState::Missing,
+            let missing = a.state == AlbumState::Missing;
+            let state = match ask {
+                Ask::These(k) if k.contains(&a.key) && a.state != AlbumState::Here && a.group != Group::Blocked => PICKING_BY_HAND,
+                Ask::Main if missing && a.group == Group::Main => "picking",
+                Ask::Singles if missing && a.group == Group::Single => "picking",
+                // Not one MusicBrainz said is by someone left out: that's kept.
+                Ask::Main if missing && a.single() && (a.group == Group::Single || left.by_name(&a.artist).is_some()) => HELD,
+                _ => continue,
             };
-            if pick {
-                // Later ones a little later, so they're picked in this order.
-                ins.execute(params![a.key, a.artist, a.album, now_ms + n as i64])?;
-                n += 1;
-            }
+            // Later ones a little later, so they're picked in this order.
+            ins.execute(params![a.key, a.artist, a.album, now_ms + n as i64, state])?;
+            n += (state != HELD) as usize;
         }
     }
     tx.commit()?;
     Ok(n)
 }
 
+/// An album waiting for MusicBrainz.
+pub struct ToPick {
+    pub key: String,
+    pub artist: String,
+    pub album: String,
+    /// Asked for by name: gets it unless they're blocked.
+    pub by_hand: bool,
+}
+
 /// Albums waiting for MusicBrainz, in the order asked.
-pub fn picking(c: &Connection) -> AppResult<Vec<(String, String, String)>> {
-    let mut st = c.prepare_cached("SELECT key, artist, album FROM import_bring_albums WHERE state = 'picking' ORDER BY asked_at, rowid")?;
-    Ok(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?)
+pub fn picking(c: &Connection) -> AppResult<Vec<ToPick>> {
+    let mut st = c.prepare_cached("SELECT key, artist, album, state = ?1 FROM import_bring_albums WHERE state IN ('picking', ?1) ORDER BY asked_at, rowid")?;
+    Ok(st
+        .query_map([PICKING_BY_HAND], |r| Ok(ToPick { key: r.get(0)?, artist: r.get(1)?, album: r.get(2)?, by_hand: r.get(3)? }))?
+        .collect::<Result<_, _>>()?)
 }
 
 pub fn set_album(c: &Connection, key: &str, state: AlbumState, release_group_id: Option<&str>, reason: Option<&str>) -> AppResult<()> {
     c.execute(
-        "UPDATE import_bring_albums SET state = ?2, release_group_id = coalesce(?3, release_group_id), reason = ?4 WHERE key = ?1",
-        params![key, state.as_str(), release_group_id, reason],
+        "UPDATE import_bring_albums SET state = CASE WHEN ?2 = 'asked' AND state = ?5 THEN ?6 ELSE ?2 END,
+             release_group_id = coalesce(?3, release_group_id), reason = ?4 WHERE key = ?1",
+        params![key, state.as_str(), release_group_id, reason, PICKING_BY_HAND, ASKED_BY_HAND],
     )?;
+    Ok(())
+}
+
+/// An album asked for before goes back to be picked, keeping its turn.
+fn pick_again(c: &Connection, key: &str) -> AppResult<()> {
+    c.execute(
+        "UPDATE import_bring_albums SET state = CASE state WHEN ?2 THEN ?3 ELSE 'picking' END, release_group_id = NULL, reason = NULL WHERE key = ?1",
+        params![key, ASKED_BY_HAND, PICKING_BY_HAND],
+    )?;
+    Ok(())
+}
+
+/// It's by an artist left out: back to not asked for.
+fn leave_out(c: &Connection, key: &str, why: Why) -> AppResult<()> {
+    c.execute("UPDATE import_bring_albums SET state = ?2, release_group_id = NULL, reason = NULL WHERE key = ?1", params![key, why.as_str()])?;
     Ok(())
 }
 
@@ -867,10 +1214,21 @@ pub trait Server: Send + Sync {
 /// What a pick came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Picked {
-    /// The release group, and its title.
-    Group(String, String),
+    /// The release group, its title and its artists' MusicBrainz ids.
+    Group(String, String, Vec<String>),
     /// Nothing to ask for, and why.
     None(String),
+    /// It's by an artist left out, who goes by another name in the lists.
+    LeftOut(Why),
+}
+
+/// How an album left the queue without Lidarr being asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stray {
+    /// Only listed in practice mode, or lost.
+    Lost,
+    /// The user took it off.
+    TakenOff,
 }
 
 /// Lidarr, through the request path and the Get albums queue.
@@ -880,10 +1238,21 @@ pub trait Getter: Send + Sync {
     fn ready(&self) -> bool;
     /// Until when practice mode only lists what it would get (unix seconds).
     fn practice_until(&self) -> Option<i64>;
-    /// Which release group to ask for.
-    async fn pick(&self, artist: &str, album: &str) -> AppResult<Picked>;
+    /// The artists to leave out, read now.
+    async fn left_out(&self) -> AppResult<LeftOut>;
+    /// Which release group to ask for, unless it's by someone `left` out.
+    async fn pick(&self, artist: &str, album: &str, left: &LeftOut) -> AppResult<Picked>;
     /// Onto the Get albums queue (paced, most loved first).
     fn enqueue(&self, albums: Vec<QueuedGet>) -> AppResult<()>;
+    /// Off that queue again, by release group. False when it isn't waiting
+    /// there: Lidarr was asked already, or someone else queued it.
+    fn unqueue(&self, release_group_id: &str) -> AppResult<bool>;
+    /// Takes the albums off that queue that are to be left out by now, and
+    /// returns their release groups.
+    fn unqueue_left_out(&self, left: &LeftOut) -> AppResult<Vec<String>>;
+    /// Of the albums put on the queue, those that are neither waiting there
+    /// nor were ever asked for, by release group id.
+    fn strays(&self, release_group_ids: &[String]) -> HashMap<String, Stray>;
     /// Albums Lidarr refused once asked, by release group id: why.
     fn refused(&self) -> HashMap<String, String>;
 }
@@ -939,11 +1308,13 @@ pub struct Bring {
     picking: Arc<tokio::sync::Mutex<()>>,
     wake: Arc<tokio::sync::Notify>,
     last: Arc<parking_lot::Mutex<Sent>>,
+    /// When the page last tried to read who to leave out (unix ms).
+    tried: Arc<parking_lot::Mutex<Option<i64>>>,
 }
 
 impl Bring {
     pub fn new(deps: BringDeps) -> Self {
-        Self { inner: Arc::new(deps), lock: Default::default(), picking: Default::default(), wake: Default::default(), last: Default::default() }
+        Self { inner: Arc::new(deps), lock: Default::default(), picking: Default::default(), wake: Default::default(), last: Default::default(), tried: Default::default() }
     }
 
     fn db(&self) -> &DbHandle {
@@ -1002,7 +1373,19 @@ impl Bring {
         let s = crate::settings::load(self.db());
         let (likes, lists) = (s.bring_like_arrivals, s.bring_fill_playlists);
         let explicit_ok = s.explicit_content == crate::settings::ExplicitContent::Allowed;
-        let plan = self.db().read_async(move |c| plan(c, likes, lists, explicit_ok)).await?;
+        // A later read of the account may have what only its data download
+        // had before. Planned in the same go, so a read finishing in between
+        // can't have a playlist made twice.
+        let plan = self
+            .db()
+            .write_async(move |c| {
+                let tx = c.transaction()?;
+                hand_over(&tx, DOWNLOAD, ACCOUNT)?;
+                let p = plan(&tx, likes, lists, explicit_ok)?;
+                tx.commit()?;
+                Ok(p)
+            })
+            .await?;
         let mut sent = Sent::default();
         let mut failed: Option<AppError> = None;
         for (target, ids) in plan.likes {
@@ -1103,17 +1486,65 @@ impl Bring {
         crate::settings::load(self.db()).explicit_content == crate::settings::ExplicitContent::Allowed
     }
 
-    /// Step 3: get albums (all not asked for yet, or those named).
-    pub async fn get(&self, keys: Option<Vec<String>>) -> AppResult<BringStatus> {
+    /// Reads who to leave out and keeps it. Asking for albums needs it read
+    /// now: without it nothing is asked for.
+    async fn read_left_out(&self) -> AppResult<LeftOut> {
+        *self.tried.lock() = Some(self.now());
+        let left = self.inner.getter.left_out().await?;
+        let k = Known { at: self.now(), left: left.clone() };
+        let json = serde_json::to_string(&k).map_err(|e| AppError::Internal(e.to_string()))?;
+        let new = k.left;
+        self.db()
+            .write_async(move |c| {
+                if known(c)?.is_some_and(|k| k.left != new) {
+                    // Someone may not be left out any more: MusicBrainz's
+                    // word on these is looked at again.
+                    c.execute("DELETE FROM import_bring_albums WHERE state IN ('protected', 'blocked')", [])?;
+                }
+                crate::db::store::kv_set(c, LEFT_OUT, &json)
+            })
+            .await?;
+        Ok(left)
+    }
+
+    /// Who to leave out, for showing the page: as last read when it can't be
+    /// read again in a moment, and tried at most every few minutes.
+    async fn left_out_known(&self) -> AppResult<LeftOut> {
+        let last = self.db().read_async(known).await?;
+        let recent = |at: i64| (0..LEFT_OUT_FOR_MS).contains(&(self.now() - at));
+        let fresh = last.as_ref().is_some_and(|k| recent(k.at));
+        let last = last.map(|k| k.left).unwrap_or_default();
+        let tried = self.tried.lock().is_some_and(recent);
+        if fresh || tried || !self.inner.getter.ready() || self.db().read_async(brought).await?.is_empty() {
+            return Ok(last);
+        }
+        match tokio::time::timeout(LEFT_OUT_WAIT, self.read_left_out()).await {
+            Ok(Ok(l)) => Ok(l),
+            _ => Ok(last),
+        }
+    }
+
+    /// Step 3: get albums.
+    pub async fn get(&self, ask: Ask) -> AppResult<BringStatus> {
         if !self.inner.getter.ready() {
             return Err(AppError::Invalid("Set up Lidarr first.".into()));
         }
+        // Read now, so an artist protected a moment ago is left out.
+        let left = match self.read_left_out().await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!("bring over: who to leave out isn't known: {}", e.message());
+                return Err(AppError::Network(NO_LEFT_OUT.into()));
+            }
+        };
         let now = self.now();
-        let all = keys.is_none();
         self.db()
             .write_async(move |c| {
-                mark_wanted(c, keys.as_deref(), now)?;
-                if all {
+                mark_wanted(c, &ask, &left, now)?;
+                // Everything that goes first is asked for: later reads' new
+                // albums come by themselves from here on.
+                let rest = !matches!(ask, Ask::These(_)) && !albums(c, &left)?.iter().any(|a| a.state == AlbumState::Missing && a.group == Group::Main);
+                if rest {
                     let mut got = got_all(c)?;
                     got.extend(brought(c)?);
                     got.sort();
@@ -1128,30 +1559,181 @@ impl Bring {
         self.status().await
     }
 
+    #[cfg(test)]
+    pub(crate) async fn get_everything(&self) -> AppResult<BringStatus> {
+        self.get(Ask::Main).await?;
+        self.get(Ask::Singles).await
+    }
+
     /// Albums a later read found missing, got like the rest once the user
-    /// pressed Get for all of them (and `bringGetNew` is on). Returns how many.
+    /// pressed Get (and `bringGetNew` is on). The one-song albums that were
+    /// there when Get was pressed wait for their own Get. Returns how many.
     pub async fn get_new(&self) -> AppResult<usize> {
         if !crate::settings::load(self.db()).bring_get_new || !self.inner.getter.ready() {
             return Ok(0);
         }
+        fn new(c: &Connection, left: &LeftOut) -> AppResult<Vec<String>> {
+            let got = got_all(c)?;
+            if got.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mine = album_keys_of(c, &got)?;
+            let comes = |a: &BringAlbum| match a.group {
+                _ if a.taken_off => false,
+                Group::Main => true,
+                Group::Single => !a.held,
+                Group::Protected | Group::Blocked => false,
+            };
+            Ok(albums(c, left)?.into_iter().filter(|a| a.state == AlbumState::Missing && comes(a) && mine.contains(&a.key)).map(|a| a.key).collect())
+        }
+        if self.db().read_async(|c| new(c, &LeftOut::default())).await?.is_empty() {
+            return Ok(0);
+        }
+        let left = self.read_left_out().await?;
         let now = self.now();
         let n = self
             .db()
             .write_async(move |c| {
-                let got = got_all(c)?;
-                if got.is_empty() {
-                    return Ok(0);
+                let keys = new(c, &left)?;
+                let tx = c.transaction()?;
+                for (i, a) in albums(&tx, &left)?.into_iter().filter(|a| keys.contains(&a.key)).enumerate() {
+                    tx.execute(
+                        "INSERT INTO import_bring_albums (key, artist, album, asked_at, state) VALUES (?1, ?2, ?3, ?4, 'picking')
+                         ON CONFLICT (key) DO UPDATE SET asked_at = excluded.asked_at, state = 'picking'",
+                        params![a.key, a.artist, a.album, now + i as i64],
+                    )?;
                 }
-                let mine = album_keys_of(c, &got)?;
-                let keys: Vec<String> = albums(c)?.into_iter().filter(|a| a.state == AlbumState::Missing && mine.contains(&a.key)).map(|a| a.key).collect();
-                if keys.is_empty() {
-                    return Ok(0);
-                }
-                mark_wanted(c, Some(&keys), now)
+                tx.commit()?;
+                Ok(keys.len())
             })
             .await?;
         if n > 0 {
             tracing::info!(albums = n, "bring over: new albums from a later read are on their way");
+        }
+        Ok(n)
+    }
+
+    /// Albums asked for with the rest that nothing wants any more (the song
+    /// came with another album, or was taken off the list) aren't got: they
+    /// leave the list if Lidarr wasn't asked yet. Returns how many.
+    pub async fn drop_unwanted(&self) -> AppResult<usize> {
+        let waiting: Vec<BringAlbum> = self
+            .db()
+            .read_async(|c| {
+                Ok(albums(c, &LeftOut::default())?
+                    .into_iter()
+                    .filter(|a| a.unwanted() && !a.by_hand && matches!(a.state, AlbumState::Picking | AlbumState::Asked))
+                    .collect())
+            })
+            .await?;
+        let mut gone = Vec::new();
+        for a in waiting {
+            let off = match (&a.state, &a.release_group_id) {
+                (AlbumState::Picking, _) => true,
+                (_, Some(rg)) => self.inner.getter.unqueue(rg)?,
+                _ => false,
+            };
+            if off {
+                gone.push(a.key);
+            }
+        }
+        let n = gone.len();
+        if n > 0 {
+            tracing::info!(albums = n, "bring over: albums nothing wants any more were taken off the list");
+            self.db()
+                .write_async(move |c| {
+                    for k in &gone {
+                        c.execute("DELETE FROM import_bring_albums WHERE key = ?1", [k])?;
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
+        Ok(n)
+    }
+
+    /// What became of the albums on the queue: one Lidarr refused is kept as
+    /// not found, one the user took off goes back to not asked for, and one
+    /// that left without being asked for (it was only listed in practice
+    /// mode) is picked again once practice is over, which looks again at who
+    /// to leave out. Returns how many are.
+    pub async fn follow_up(&self) -> AppResult<usize> {
+        // From before what the user took off was kept: nothing says who took
+        // these off, so they wait for Get.
+        let unsure = !self.db().read_async(|c| Ok(crate::db::store::kv_get(c, KNOWS_OFF)?.is_some())).await?;
+        let refused = self.inner.getter.refused();
+        let asked: Vec<(String, String)> = self
+            .db()
+            .read_async(|c| {
+                Ok(albums(c, &LeftOut::default())?
+                    .into_iter()
+                    .filter(|a| a.state == AlbumState::Asked)
+                    .filter_map(|a| Some((a.key, a.release_group_id?.to_ascii_lowercase())))
+                    .collect())
+            })
+            .await?;
+        let ids: Vec<String> = asked.iter().map(|a| a.1.clone()).collect();
+        let strays = self.inner.getter.strays(&ids);
+        let practice = self.inner.getter.practice_until().is_some();
+        let (mut again, mut not_found, mut off) = (Vec::new(), Vec::new(), Vec::new());
+        for (key, rg) in asked {
+            if let Some(why) = refused.get(&rg) {
+                not_found.push((key, format!("{NOT_FOUND}. {why}")));
+                continue;
+            }
+            match strays.get(&rg) {
+                Some(Stray::TakenOff) => off.push(key),
+                Some(Stray::Lost) if unsure => off.push(key),
+                Some(Stray::Lost) if !practice => again.push(key),
+                _ => {}
+            }
+        }
+        let n = again.len();
+        if unsure || n > 0 || !not_found.is_empty() || !off.is_empty() {
+            self.db()
+                .write_async(move |c| {
+                    crate::db::store::kv_set(c, KNOWS_OFF, "1")?;
+                    for k in &again {
+                        pick_again(c, k)?;
+                    }
+                    for (k, why) in &not_found {
+                        set_album(c, k, AlbumState::NotFound, None, Some(why))?;
+                    }
+                    for k in &off {
+                        c.execute("UPDATE import_bring_albums SET state = ?2 WHERE key = ?1", params![k, TAKEN_OFF])?;
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
+        Ok(n)
+    }
+
+    /// Albums on the queue by someone protected or blocked since are taken
+    /// off it and picked again, which leaves them out. (The queue looks once
+    /// more itself, right before asking.) Returns how many.
+    pub async fn guard(&self) -> AppResult<usize> {
+        let waiting = self.db().read_async(|c| Ok(c.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_albums WHERE state IN ('asked', ?1))", [ASKED_BY_HAND], |r| r.get::<_, bool>(0))?)).await?;
+        if !waiting || !self.inner.getter.ready() {
+            return Ok(0);
+        }
+        let left = self.read_left_out().await?;
+        let off = self.inner.getter.unqueue_left_out(&left)?;
+        let n = off.len();
+        if n > 0 {
+            tracing::info!(albums = n, "bring over: taken off the queue, their artists are left out now");
+            self.db()
+                .write_async(move |c| {
+                    for rg in &off {
+                        let mut st = c.prepare_cached("SELECT key FROM import_bring_albums WHERE state IN ('asked', ?2) AND lower(release_group_id) = lower(?1)")?;
+                        let keys: Vec<String> = st.query_map(params![rg, ASKED_BY_HAND], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                        for k in &keys {
+                            pick_again(c, k)?;
+                        }
+                    }
+                    Ok(())
+                })
+                .await?;
         }
         Ok(n)
     }
@@ -1164,19 +1746,41 @@ impl Bring {
             return Ok(0);
         }
         let waiting = self.db().read_async(picking).await?;
+        if waiting.is_empty() {
+            return Ok(0);
+        }
+        let left = match self.read_left_out().await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::info!("bring over: picking waits until it's known who to leave out ({})", e.message());
+                return Ok(0);
+            }
+        };
+        let hand = left.by_hand();
         let mut queued = 0;
-        for (key, artist, album) in waiting.into_iter().take(PICKS_PER_PASS) {
-            match self.inner.getter.pick(&artist, &album).await {
-                Ok(Picked::Group(rg, title)) => {
+        for ToPick { key, artist, album, by_hand } in waiting.into_iter().take(PICKS_PER_PASS) {
+            let left = if by_hand { &hand } else { &left };
+            if let Some(why) = left.by_name(&artist) {
+                self.db().write_async(move |c| leave_out(c, &key, why)).await?;
+                continue;
+            }
+            match self.inner.getter.pick(&artist, &album, left).await {
+                Ok(Picked::Group(rg, title, credits)) => {
                     self.inner.getter.enqueue(vec![QueuedGet {
                         release_group_id: rg.clone(),
                         title,
                         artist: artist.clone(),
                         artist_mbid: None,
                         artist_id: None,
+                        by_hand,
+                        credits,
                     }])?;
                     self.db().write_async(move |c| set_album(c, &key, AlbumState::Asked, Some(&rg), None)).await?;
                     queued += 1;
+                }
+                Ok(Picked::LeftOut(why)) => {
+                    tracing::info!(%album, "bring over: by an artist left out ({})", why.as_str());
+                    self.db().write_async(move |c| leave_out(c, &key, why)).await?;
                 }
                 Ok(Picked::None(why)) => {
                     tracing::info!(%album, "bring over: nothing to ask for ({why})");
@@ -1211,11 +1815,12 @@ impl Bring {
     pub async fn status(&self) -> AppResult<BringStatus> {
         let refused = self.inner.getter.refused();
         let (asking, explicit_ok) = (crate::settings::load(self.db()).streaming_remove, self.explicit_ok());
+        let left = self.left_out_known().await?;
         let mut st = self
             .db()
             .read_async(move |c| {
                 let leaving = if asking { leaving::asks(c, explicit_ok)? } else { Vec::new() };
-                Ok(BringStatus { summary: summary(c)?, lists: lists(c)?, albums: albums(c)?, leaving, ..Default::default() })
+                Ok(BringStatus { summary: summary(c)?, lists: lists(c)?, albums: albums(c, &left)?, leaving, ..Default::default() })
             })
             .await?;
         for a in &mut st.albums {
@@ -1250,6 +1855,15 @@ impl Bring {
         // The library first, so an album that just arrived is never asked for.
         if let Err(e) = self.catch_up().await {
             tracing::warn!("bring over: catching up: {e}");
+        }
+        if let Err(e) = self.follow_up().await {
+            tracing::warn!("bring over: albums on the queue: {e}");
+        }
+        if let Err(e) = self.guard().await {
+            tracing::warn!("bring over: who to leave out: {e}");
+        }
+        if let Err(e) = self.drop_unwanted().await {
+            tracing::warn!("bring over: albums not wanted any more: {e}");
         }
         if let Err(e) = self.get_new().await {
             tracing::warn!("bring over: new albums: {e}");
@@ -1328,16 +1942,35 @@ impl Getter for AppGetter {
         if self.lidarr.practice_active() { self.lidarr.practice_until() } else { None }
     }
 
-    async fn pick(&self, artist: &str, album: &str) -> AppResult<Picked> {
+    async fn left_out(&self) -> AppResult<LeftOut> {
+        LeftOut::read(&self.lidarr).await
+    }
+
+    async fn pick(&self, artist: &str, album: &str, left: &LeftOut) -> AppResult<Picked> {
         let p = self.lidarr.pick(artist, None, album, false, None).await?;
+        if let Some(why) = p.group.as_ref().and_then(|g| left.by_id(&g.id, g.credit.iter().map(|a| a.id.as_str()))) {
+            return Ok(Picked::LeftOut(why));
+        }
         Ok(match p.group {
-            Some(g) => Picked::Group(g.id, g.title),
+            Some(g) => Picked::Group(g.id, g.title, g.credit.into_iter().map(|a| a.id).collect()),
             None => Picked::None(p.reason.unwrap_or_else(|| "MusicBrainz has no official release of it.".into())),
         })
     }
 
     fn enqueue(&self, albums: Vec<QueuedGet>) -> AppResult<()> {
         self.waves.enqueue_for(albums, "Bring music over").map(|_| ())
+    }
+
+    fn unqueue(&self, release_group_id: &str) -> AppResult<bool> {
+        self.waves.take_back_get(release_group_id)
+    }
+
+    fn unqueue_left_out(&self, left: &LeftOut) -> AppResult<Vec<String>> {
+        self.waves.take_back_left_out(left)
+    }
+
+    fn strays(&self, release_group_ids: &[String]) -> HashMap<String, Stray> {
+        self.waves.strays(release_group_ids).into_iter().map(|(rg, off)| (rg, if off { Stray::TakenOff } else { Stray::Lost })).collect()
     }
 
     fn refused(&self) -> HashMap<String, String> {

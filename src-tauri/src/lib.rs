@@ -448,6 +448,7 @@ struct AccountLinks {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    speed::started();
     // `platter --next` and the rest talk to the running app and exit.
     if let Some(code) = feed::deck::cli::main(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
@@ -731,6 +732,10 @@ pub fn run() {
                     automix: initial.automix_options(),
                     #[cfg(target_os = "ios")]
                     session: audio::player::SessionActivate(Arc::new(platform::audio_session::activate)),
+                    weak_signal: {
+                        let prefs = stream_prefs.clone();
+                        audio::player::WeakSignal(Arc::new(move || prefs.weak_signal()))
+                    },
                     ..Default::default()
                 },
             );
@@ -1777,6 +1782,7 @@ pub fn run() {
             app.manage(live.platform.clone());
             #[cfg(desktop)]
             updates::start(app.handle().clone());
+            speed::step("core ready");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

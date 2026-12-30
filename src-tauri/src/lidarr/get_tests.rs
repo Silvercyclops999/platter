@@ -176,7 +176,7 @@ fn waves(r: &super::request_tests::Rig) -> Waves {
 }
 
 fn queued(rg: &str, title: &str) -> QueuedGet {
-    QueuedGet { release_group_id: rg.into(), title: title.into(), artist: "Northlight".into(), artist_mbid: Some(super::mbpick::tests::ARTIST.into()), artist_id: None }
+    QueuedGet { release_group_id: rg.into(), title: title.into(), artist: "Northlight".into(), artist_mbid: Some(super::mbpick::tests::ARTIST.into()), ..Default::default() }
 }
 
 #[tokio::test]

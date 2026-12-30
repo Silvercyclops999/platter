@@ -237,7 +237,7 @@ describe("settings", () => {
   it("both are on, in Library, and the lookups row follows Show sleeve notes", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    const library = await screen.findByRole("region", { name: "Library" });
+    const library = await screen.findByRole("region", { name: "Library and lyrics" });
     const show = within(library).getByRole("switch", { name: "Show sleeve notes" });
     const lookups = within(library).getByRole("switch", { name: "Look up credits online" });
     expect(show).toBeChecked();

@@ -1,0 +1,414 @@
+//! Getting the rest without flooding Lidarr: which albums go first, which
+//! wait, who is left out, and one service read two ways counting once.
+
+use super::bring::{self, AlbumState, Ask, Group, LeftOut, NO_LEFT_OUT, Picked, Stray, Why};
+use super::bring_tests::{EXPORT, World, later_read, queued, read_as, shoreline_arrives, world};
+use crate::error::AppResult;
+
+const RG: [&str; 3] = ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "33333333-3333-3333-3333-333333333333"];
+
+fn picks(w: &World) {
+    let mut p = w.getter.picks.lock();
+    for (title, rg) in ["Shoreline", "Static", "Ember"].iter().zip(RG) {
+        p.insert(title.to_string(), Picked::Group(rg.into(), title.to_string(), Vec::new()));
+    }
+}
+
+/// Shoreline is wanted for two songs, Static for one.
+async fn brought() -> World {
+    brought_without(LeftOut::default()).await
+}
+
+/// The same, with these artists left out from the start.
+async fn brought_without(left: LeftOut) -> World {
+    let w = world();
+    picks(&w);
+    *w.getter.left.lock() = Some(left);
+    w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
+    w
+}
+
+fn without(name: &str, mbid: Option<&str>, why: Why) -> LeftOut {
+    let mut l = LeftOut::default();
+    l.add(name, mbid, why);
+    l
+}
+
+async fn album(w: &World, title: &str) -> bring::BringAlbum {
+    w.bring.status().await.unwrap().albums.into_iter().find(|a| a.album == title).unwrap()
+}
+
+#[tokio::test]
+async fn albums_wanted_for_one_song_wait_for_their_own_get() {
+    let w = brought().await;
+    let st = w.bring.status().await.unwrap();
+    assert_eq!((st.progress.to_get, st.progress.singles), (1, 1));
+    w.bring.get(Ask::Main).await.unwrap();
+    for _ in 0..3 {
+        w.bring.pass().await;
+    }
+    assert_eq!(queued(&w), ["Shoreline"], "looking again never brings the one-song ones in");
+    assert_eq!(album(&w, "Static").await.group, Group::Single);
+    w.bring.get(Ask::Singles).await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Static"]);
+}
+
+#[tokio::test]
+async fn a_new_one_song_album_comes_by_itself_but_the_ones_waiting_dont() {
+    let w = brought().await;
+    w.bring.get(Ask::Main).await.unwrap();
+    w.bring.pass().await;
+    later_read(&w, &format!("{EXPORT}Spark,Nova,Ember,Road Trip\n"));
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Ember"]);
+    // One that waits is wanted for a second song now: it goes with the rest.
+    later_read(&w, &format!("{EXPORT}Spark,Nova,Ember,Road Trip\nNight Bus,Echo Field,Static,Road Trip\n"));
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Ember", "Static"]);
+}
+
+#[tokio::test]
+async fn a_saved_album_goes_with_the_first_ones() {
+    let w = brought().await;
+    w.db.write(|c| {
+        c.execute("INSERT INTO import_albums (source, artist_fold, album_fold, artist, album, found) VALUES ('lists', 'nova', 'ember', 'Nova', 'Ember', 0)", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let a = album(&w, "Ember").await;
+    assert_eq!((a.group, a.saved, a.songs), (Group::Main, true, 0));
+    w.bring.get(Ask::Main).await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Ember"], "saved, though no song of it is on a list");
+}
+
+#[tokio::test]
+async fn protected_and_blocked_artists_are_left_out() {
+    for (why, group) in [(Why::Protected, Group::Protected), (Why::Blocked, Group::Blocked)] {
+        let w = brought_without(without("Low Tide", None, why)).await;
+        let st = w.bring.status().await.unwrap();
+        assert_eq!((st.progress.to_get, st.progress.singles, st.progress.left_out), (0, 1, 1));
+        assert_eq!(album(&w, "Shoreline").await.group, group);
+        w.bring.get_everything().await.unwrap();
+        w.bring.pass().await;
+        assert_eq!(queued(&w), ["Static"]);
+        // By name: a protected one can be asked for, a blocked one never.
+        w.bring.get(Ask::These(vec![album(&w, "Shoreline").await.key])).await.unwrap();
+        w.bring.pass().await;
+        let want: &[&str] = if why == Why::Protected { &["Static", "Shoreline"] } else { &["Static"] };
+        assert_eq!(queued(&w), want);
+    }
+}
+
+#[tokio::test]
+async fn an_artist_protected_a_moment_ago_is_left_out() {
+    let w = brought().await;
+    assert_eq!(album(&w, "Shoreline").await.group, Group::Main);
+    *w.getter.left.lock() = Some(without("Low Tide", None, Why::Protected));
+    w.bring.get_everything().await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"]);
+    assert_eq!(album(&w, "Shoreline").await.group, Group::Protected);
+}
+
+#[tokio::test]
+async fn an_artist_going_by_another_name_is_caught_by_id() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000A";
+    let w = brought_without(without("The Tide", Some(MBID), Why::Protected)).await;
+    w.getter.credits.lock().insert("Shoreline".into(), MBID.to_lowercase());
+    assert_eq!(album(&w, "Shoreline").await.group, Group::Main, "the name alone doesn't say");
+    w.bring.get(Ask::Main).await.unwrap();
+    for _ in 0..2 {
+        w.bring.pass().await;
+    }
+    assert!(queued(&w).is_empty());
+    let a = album(&w, "Shoreline").await;
+    assert_eq!((a.group, a.state), (Group::Protected, AlbumState::Missing));
+    // Their own Get still works.
+    w.bring.get(Ask::These(vec![a.key])).await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline"]);
+}
+
+#[tokio::test]
+async fn nothing_is_asked_for_while_its_not_known_who_to_leave_out() {
+    let w = world();
+    picks(&w);
+    *w.getter.left.lock() = None;
+    w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
+    assert_eq!(w.bring.get(Ask::Main).await.unwrap_err().message(), NO_LEFT_OUT);
+    w.bring.pass().await;
+    assert!(queued(&w).is_empty());
+    assert_eq!(w.bring.status().await.unwrap().progress.to_get, 1, "still there to get");
+    *w.getter.left.lock() = Some(LeftOut::default());
+    w.bring.get(Ask::Main).await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline"]);
+}
+
+#[tokio::test]
+async fn an_album_whose_songs_came_another_way_isnt_got() {
+    let w = brought().await;
+    w.bring.get_everything().await.unwrap();
+    w.bring.pick_pending().await.unwrap();
+    assert_eq!(queued(&w), ["Shoreline", "Static"]);
+    // Ghost Town turns up on a compilation.
+    w.db.write(|c| {
+        super::bring_tests::album(c, "al9", "Echo Field", "Best Of");
+        super::bring_tests::song(c, "9", "al9", "Best Of", "Echo Field", "Ghost Town");
+        crate::identity::index::rebuild(c)?;
+        Ok(())
+    })
+    .unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline"]);
+    assert!(!w.bring.status().await.unwrap().albums.iter().any(|a| a.album == "Static"));
+}
+
+#[tokio::test]
+async fn an_album_that_arrived_stays_as_here() {
+    let w = brought().await;
+    w.bring.get(Ask::Main).await.unwrap();
+    w.bring.pass().await;
+    shoreline_arrives(&w.db);
+    w.bring.pass().await;
+    assert_eq!(album(&w, "Shoreline").await.state, AlbumState::Here);
+}
+
+#[tokio::test]
+async fn an_album_that_fell_off_the_queue_goes_on_again_unless_the_user_took_it_off() {
+    let w = brought().await;
+    w.bring.get(Ask::Main).await.unwrap();
+    w.bring.pass().await;
+    // Listed in practice mode, or lost: never asked for.
+    w.getter.queued.lock().clear();
+    w.getter.strays.lock().insert(RG[0].into(), Stray::Lost);
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline"]);
+    w.getter.queued.lock().clear();
+    w.getter.strays.lock().insert(RG[0].into(), Stray::TakenOff);
+    w.bring.pass().await;
+    w.bring.pass().await;
+    assert!(queued(&w).is_empty());
+    assert_eq!(album(&w, "Shoreline").await.state, AlbumState::Missing);
+    // Get asks for it again.
+    w.getter.strays.lock().clear();
+    w.bring.get(Ask::Main).await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline"]);
+}
+
+#[tokio::test]
+async fn a_refusal_is_kept_after_its_let_go_of_on_the_queue() {
+    let w = brought().await;
+    w.bring.get(Ask::Main).await.unwrap();
+    w.bring.pass().await;
+    w.getter.refused.lock().insert(RG[0].into(), "Lidarr doesn't know this album.".into());
+    w.bring.pass().await;
+    w.getter.refused.lock().clear();
+    let a = album(&w, "Shoreline").await;
+    assert_eq!(a.state, AlbumState::NotFound);
+    assert!(a.reason.unwrap().contains("doesn't know this album"));
+}
+
+#[tokio::test]
+async fn protecting_an_artist_takes_their_albums_off_the_queue() {
+    let w = brought().await;
+    w.bring.get_everything().await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Static"]);
+    *w.getter.left.lock() = Some(without("Low Tide", None, Why::Protected));
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"], "the other one is picked again and stays");
+    let a = album(&w, "Shoreline").await;
+    assert_eq!((a.group, a.state), (Group::Protected, AlbumState::Missing));
+    // Asked for by name, it stays on through a later change.
+    w.bring.get(Ask::These(vec![a.key])).await.unwrap();
+    w.bring.pass().await;
+    let mut both = without("Low Tide", None, Why::Protected);
+    both.add("Nova", None, Why::Blocked);
+    *w.getter.left.lock() = Some(both);
+    w.bring.pass().await;
+    let mut q = queued(&w);
+    q.sort();
+    assert_eq!(q, ["Shoreline", "Static"]);
+}
+
+#[tokio::test]
+async fn an_artist_protected_a_second_time_comes_off_the_queue_again() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
+    let w = brought().await;
+    w.getter.credits.lock().insert("Shoreline".into(), MBID.into());
+    // Known by another name, so only the id tells.
+    let protected = without("The Tide", Some(MBID), Why::Protected);
+    w.bring.get(Ask::Main).await.unwrap();
+    w.bring.pass().await;
+    for _ in 0..2 {
+        assert_eq!(queued(&w), ["Shoreline"]);
+        *w.getter.left.lock() = Some(protected.clone());
+        w.bring.pass().await;
+        assert!(queued(&w).is_empty());
+        assert_eq!(album(&w, "Shoreline").await.group, Group::Protected);
+        *w.getter.left.lock() = Some(LeftOut::default());
+        w.bring.get(Ask::Main).await.unwrap();
+        w.bring.pass().await;
+    }
+}
+
+#[tokio::test]
+async fn an_album_asked_for_by_name_stays_for_a_protected_artist_not_a_blocked_one() {
+    for (why, want) in [(Why::Protected, 1), (Why::Blocked, 0)] {
+        let w = brought().await;
+        w.bring.get(Ask::These(vec![album(&w, "Shoreline").await.key])).await.unwrap();
+        w.bring.pass().await;
+        assert_eq!(queued(&w), ["Shoreline"]);
+        *w.getter.left.lock() = Some(without("Low Tide", None, why));
+        for _ in 0..3 {
+            w.bring.pass().await;
+        }
+        assert_eq!(queued(&w).len(), want, "{why:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_queue_stays_when_its_not_known_who_to_leave_out() {
+    let w = brought().await;
+    w.bring.get(Ask::Main).await.unwrap();
+    w.bring.pass().await;
+    *w.getter.left.lock() = None;
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline"]);
+    assert_eq!(album(&w, "Shoreline").await.state, AlbumState::Asked);
+}
+
+/// Rows from before protected artists were left out: one waiting to be
+/// picked, one that isn't on the queue any more.
+#[tokio::test]
+async fn albums_an_older_version_asked_for_arent_asked_for_again_by_themselves() {
+    let w = brought_without(without("Low Tide", None, Why::Protected)).await;
+    let (shoreline, fallen) = (album(&w, "Shoreline").await.key, album(&w, "Static").await.key);
+    w.db.write(|c| {
+        let mut st = c.prepare("INSERT INTO import_bring_albums (key, artist, album, asked_at, state, release_group_id) VALUES (?1, ?2, ?3, 1, ?4, ?5)")?;
+        st.execute(rusqlite::params![shoreline, "Low Tide", "Shoreline", "picking", None::<String>])?;
+        st.execute(rusqlite::params![fallen, "Echo Field", "Static", "asked", RG[1]])?;
+        Ok(())
+    })
+    .unwrap();
+    w.getter.strays.lock().insert(RG[1].into(), Stray::Lost);
+    for _ in 0..3 {
+        w.bring.pass().await;
+    }
+    assert!(queued(&w).is_empty(), "{:?}", queued(&w));
+    assert_eq!(album(&w, "Shoreline").await.group, Group::Protected);
+    assert_eq!(album(&w, "Static").await.state, AlbumState::Missing, "taken off or only listed: it waits for Get");
+}
+
+// ------------------------------------------------------------------ one service, two ways in
+
+#[tokio::test]
+async fn likes_sent_from_the_download_stay_sent_until_the_account_has_its_own() {
+    let w = world();
+    read_as(&w, "streaming", EXPORT);
+    w.bring.pass().await;
+    let sent = w.server.liked.lock().len();
+    assert!(sent > 0);
+    // An account that can't say what's liked yet. The user may have unliked
+    // some of these since, so none goes again.
+    read_as(&w, "streaming-account", "Track name,Artist name,Album,Playlist name\nGhost Town,Echo Field,Static,Road Trip\n");
+    w.bring.pass().await;
+    read_as(&w, "streaming", EXPORT);
+    w.bring.pass().await;
+    assert_eq!(w.db.read(bring::liking).unwrap().len(), 2);
+    assert_eq!(w.server.liked.lock().len(), sent);
+    // Its own likes come.
+    read_as(&w, "streaming-account", EXPORT);
+    w.bring.pass().await;
+    assert_eq!(w.db.read(bring::liking).unwrap(), ["streaming-account"]);
+    assert_eq!(w.server.liked.lock().len(), sent);
+    // Later they're all gone from the account. The download's don't come back.
+    w.db.write(|c| Ok(c.execute("DELETE FROM import_likes WHERE source = 'streaming-account'", [])?)).unwrap();
+    w.bring.pass().await;
+    assert_eq!(w.db.read(bring::liking).unwrap(), ["streaming-account"]);
+    assert_eq!((w.server.liked.lock().len(), w.summary().liked.total), (sent, 0));
+}
+
+#[tokio::test]
+async fn a_playlist_the_account_shows_later_isnt_made_a_second_time() {
+    let w = world();
+    read_as(&w, "streaming", EXPORT);
+    read_as(&w, "streaming-account", "Track name,Artist name,Album,Playlist name\nBloom,The Paper Kites,Lights Out,Quiet\n");
+    w.bring.pass().await;
+    assert_eq!(w.server.made.lock().len(), 2);
+    // The account's own read, not brought over again.
+    let input = super::files::read_input(&w.file("account.csv", EXPORT.as_bytes())).unwrap();
+    let (_, parsed) = super::sources::detect(&input).unwrap();
+    let prepared = w.db.read(|c| super::store::prepare(c, "streaming-account", parsed, w.db.source_ranks())).unwrap();
+    w.db.write(|c| super::store::write(c, "streaming-account", None, prepared, false, 4_000_000)).unwrap();
+    w.bring.pass().await;
+    assert_eq!(w.server.made.lock().len(), 2, "{:?}", w.server.made.lock());
+}
+
+fn targets(w: &World) -> Vec<String> {
+    w.db.read(|c| -> AppResult<Vec<String>> {
+        let mut st = c.prepare("SELECT target FROM import_bring_lists ORDER BY target")?;
+        Ok(st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_account_and_its_data_download_are_one_library() {
+    for [first, second] in [["streaming", "streaming-account"], ["streaming-account", "streaming"]] {
+        let w = world();
+        picks(&w);
+        read_as(&w, first, EXPORT);
+        w.bring.pass().await;
+        assert_eq!(w.server.made.lock().len(), 1);
+        let one = w.summary();
+        // The second has the same and a playlist of its own.
+        read_as(&w, second, &format!("{EXPORT}Bloom,The Paper Kites,Lights Out,Quiet\n"));
+        w.bring.pass().await;
+        let names: Vec<String> = w.server.made.lock().iter().map(|m| m.0.clone()).collect();
+        assert_eq!(names, ["Road Trip", "Quiet"], "{first} then {second}: no playlist made twice");
+        let both = w.summary();
+        assert_eq!((both.liked, both.missing_songs, both.missing_albums), (one.liked, one.missing_songs, one.missing_albums), "nothing counts twice");
+        assert_eq!(both.playlists, 2);
+        assert_eq!(album(&w, "Static").await.group, Group::Single, "one song, though two reads want it");
+        assert!(targets(&w).contains(&"pl:streaming-account:road trip".to_string()), "{:?}", targets(&w));
+    }
+}
+
+#[tokio::test]
+async fn an_old_download_doesnt_keep_what_left_the_account() {
+    let w = world();
+    read_as(&w, "streaming", EXPORT);
+    read_as(&w, "streaming-account", EXPORT);
+    assert_eq!(w.db.read(bring::liking).unwrap(), ["streaming-account"]);
+    // Forgetting the account goes back to the download, and makes nothing twice.
+    w.bring.pass().await;
+    w.db.write(|c| super::store::forget(c, "streaming-account")).unwrap();
+    assert_eq!(w.db.read(bring::liking).unwrap(), ["streaming"]);
+    w.bring.pass().await;
+    assert_eq!(w.server.made.lock().len(), 1);
+}
+
+#[tokio::test]
+async fn the_numbers_say_how_much_of_each_kind_is_here() {
+    let w = brought().await;
+    w.db.write(|c| {
+        for (artist, al, found) in [("Nova", "Ember", 0), ("The Paper Kites", "Lights Out", 1)] {
+            c.execute(
+                "INSERT INTO import_albums (source, artist_fold, album_fold, artist, album, found) VALUES ('lists', lower(?1), lower(?2), ?1, ?2, ?3)",
+                rusqlite::params![artist, al, found],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let s = w.summary();
+    assert_eq!((s.liked.found, s.liked.total), (2, 4));
+    assert_eq!((s.listed.found, s.listed.total), (1, 3));
+    assert_eq!((s.saved.found, s.saved.total), (1, 2));
+    assert_eq!((s.plays, s.plays_since), (0, None));
+}

@@ -69,6 +69,7 @@ export function withRemote(local: PlayerState | null, r: RemoteSession | null): 
     abLoop: null,
     // Picking a song up where it was left is this device's own.
     resumedAtMs: null,
+    waiting: false,
   };
 }
 
@@ -126,6 +127,8 @@ export function connectPlayer(b: Backend = backend): () => void {
   // place of the "Skipped" one before it.
   let skipToast: number | undefined;
   b.listen("player://error", (e) => {
+    // Said in the player itself for as long as it lasts (see playbackNote).
+    if (e.kind === "waiting") return;
     if (e.message.startsWith("Stopped")) {
       useToasts.getState().push({ kind: "error", message: e.message }, 6000, skipToast);
       skipToast = undefined;

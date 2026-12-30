@@ -4,11 +4,33 @@
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::probe::{Hint, Probe};
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
+
+/// Every format, but only the tags at the start of a file. The default probe
+/// also reads the end of the file for older kinds of tags, which nothing here
+/// uses and which over a network costs a round trip before the first sound.
+fn probe() -> &'static Probe {
+    use symphonia::default::{formats, meta};
+    static PROBE: std::sync::LazyLock<Probe> = std::sync::LazyLock::new(|| {
+        let mut p = Probe::default();
+        p.register_format::<formats::AdtsReader<'_>>();
+        p.register_format::<formats::CafReader<'_>>();
+        p.register_format::<formats::FlacReader<'_>>();
+        p.register_format::<formats::IsoMp4Reader<'_>>();
+        p.register_format::<formats::MpaReader<'_>>();
+        p.register_format::<formats::AiffReader<'_>>();
+        p.register_format::<formats::WavReader<'_>>();
+        p.register_format::<formats::OggReader<'_>>();
+        p.register_format::<formats::MkvReader<'_>>();
+        p.register_metadata::<meta::Id3v2Reader<'_>>();
+        p
+    });
+    &PROBE
+}
 
 /// Why a track couldn't be decoded.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,7 +108,7 @@ impl TrackDecoder {
         if let Some(ext) = hint {
             h.with_extension(ext);
         }
-        let format = symphonia::default::get_probe()
+        let format = probe()
             .probe(&h, mss, FormatOptions::default(), MetadataOptions::default())
             .map_err(map_err)?;
         let track = format

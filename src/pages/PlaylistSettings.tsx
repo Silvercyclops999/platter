@@ -43,7 +43,7 @@ export function PlaylistNameSetting({ ids }: { ids: { title: string; desc: strin
   );
 }
 
-/** Deleted playlists still kept, each with Bring back (Settings, Library). */
+/** Deleted playlists still kept, each with Bring back (Settings, Library and lyrics). */
 export function DeletedPlaylists() {
   const list = useDeletedPlaylists((s) => s.list) ?? [];
   const [busy, setBusy] = useState<number | null>(null);

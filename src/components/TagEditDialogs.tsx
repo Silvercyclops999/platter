@@ -91,7 +91,7 @@ function Problem({ text, onClose }: { text: string; onClose: () => void }) {
 function goSetUp(onClose: () => void) {
   onClose();
   nav.go({ name: "settings", page: "tags" });
-  toast.info("Set the music folder under Library, Tag editor");
+  toast.info("Set the music folder in Settings, Tags and archive");
 }
 
 /** "This changes 120 files." before a save that big, when Settings asks for it. */

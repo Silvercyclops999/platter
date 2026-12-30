@@ -1,5 +1,5 @@
 /**
- * Settings > Integrations > Lidarr: managed and protected artists (switching
+ * Settings > Accounts and services > Lidarr: managed and protected artists (switching
  * to Managed asks twice), fixes that show the exact change and ask first,
  * albums waiting in staging (preview, add, undo with Plex's trash), the
  * changes log with Put it back, and practice mode.

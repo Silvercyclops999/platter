@@ -43,7 +43,7 @@ Settings, Downloads and devices, Download quality decides what gets saved:
 
 A change applies to new downloads. Songs you already downloaded stay as they are.
 
-Some Jellyfin and Subsonic accounts aren't allowed to download. Settings, Account and servers, Music servers says so under the server, and the server's owner can allow it.
+Some Jellyfin and Subsonic accounts aren't allowed to download. Settings, Accounts and services, Servers and libraries says so under the server, and the server's owner can allow it.
 
 ## Storage and the limit
 
@@ -70,7 +70,7 @@ While it's on, nothing goes to your server, plex.tv, artist info sources, lyrics
 The same happens when your server is down, your internet drops, or you turn on Go offline. An icon in the top bar tells you why.
 
 - Downloaded songs play as usual.
-- Songs Platter saved ahead of time for the queue play too (see Settings, Playback, Songs to load ahead).
+- Songs Platter saved ahead of time for the queue play too (see Settings, Playback and sound, Songs to load ahead).
 - Songs that aren't on this computer are dimmed. If you play a list that has some, Platter skips them and tells you once.
 - Home shows an On this computer shelf with what you can play.
 - You can browse your library and search it, since Platter keeps a copy on your computer.

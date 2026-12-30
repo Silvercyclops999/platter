@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -402,7 +402,17 @@ pub const RELAY_MAX_KBPS: u32 = 128;
 pub struct StreamPrefs {
     home_kbps: AtomicU32,
     away_kbps: AtomicU32,
+    /// Songs keep stopping to load: streams away from home are smaller
+    /// until then.
+    weak_until: Mutex<Option<std::time::Instant>>,
+    /// The setting that turns that off.
+    keep_quality: AtomicBool,
 }
+
+/// The most a stream away from home gets while the signal is weak.
+pub const WEAK_KBPS: u32 = 128;
+/// How long after the last trouble the usual quality comes back.
+const WEAK_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 impl StreamPrefs {
     pub fn new(home: Option<u32>, away: Option<u32>) -> Self {
@@ -421,7 +431,33 @@ impl StreamPrefs {
     }
 
     pub fn away(&self) -> Option<u32> {
-        Some(self.away_kbps.load(Ordering::Relaxed)).filter(|k| *k > 0)
+        let set = Some(self.away_kbps.load(Ordering::Relaxed)).filter(|k| *k > 0);
+        if self.is_weak() { Some(set.map_or(WEAK_KBPS, |k| k.min(WEAK_KBPS))) } else { set }
+    }
+
+    /// The signal can't keep up with the music: the next songs streamed
+    /// away from home are smaller for a while.
+    pub fn weak_signal(&self) {
+        if self.keep_quality.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut until = self.weak_until.lock();
+        if until.is_none_or(|t| t <= std::time::Instant::now()) {
+            tracing::info!("weak signal: streams away from home are at most {WEAK_KBPS} kbps for a while");
+        }
+        *until = Some(std::time::Instant::now() + WEAK_FOR);
+    }
+
+    /// Whether a weak signal lowers the quality (from Settings).
+    pub fn set_eases(&self, on: bool) {
+        self.keep_quality.store(!on, Ordering::Relaxed);
+        if !on {
+            *self.weak_until.lock() = None;
+        }
+    }
+
+    fn is_weak(&self) -> bool {
+        self.weak_until.lock().is_some_and(|t| t > std::time::Instant::now())
     }
 }
 
@@ -523,20 +559,44 @@ fn source_of(req: crate::plex::client::StreamRequest, codec: Option<String>) -> 
             .iter()
             .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_string())))
             .collect(),
-        size: None,
         codec_hint: codec,
+        ..Default::default()
     }
+}
+
+/// `url` at another of the server's addresses; None when it's there already
+/// (or either has a path of its own, so the two can't be told to match).
+/// `path` is the stream's path on a server at the root of its address.
+fn rebased(url: &str, base: &url::Url) -> Option<String> {
+    let mut to = url::Url::parse(url).ok()?;
+    let at_root = ["/library/", "/music/", "/video/", "/audio/"].iter().any(|p| to.path().starts_with(p));
+    if to.origin() == base.origin() || !at_root || !matches!(base.path(), "" | "/") {
+        return None;
+    }
+    to.set_scheme(base.scheme()).ok()?;
+    to.set_host(base.host_str()).ok()?;
+    to.set_port(base.port()).ok()?;
+    Some(to.into())
 }
 
 #[async_trait]
 impl TrackResolver for PlexStreams {
     async fn stream(&self, track: &Track) -> AppResult<StreamSource> {
-        let client = self.0.client_for_when_ready(&track.id, STARTUP_WAIT).await?;
+        let client = match self.0.client_for_when_ready(&track.id, STARTUP_WAIT).await {
+            Ok(c) => c,
+            Err(e) => {
+                // Thought to be out of reach: look now, for the next try.
+                if matches!(e, crate::error::AppError::Network(_)) {
+                    self.0.look_again();
+                }
+                return Err(e);
+            }
+        };
         let prefs = &self.1;
         if let Some(kbps) = stream_cap_kbps(client.connection(), track.bitrate, prefs.home(), prefs.away()) {
             let session = transcode_session(&client, &track.id, false).await;
             let req = client.transcode_request(&track.id, kbps, &session)?;
-            return Ok(source_of(req, Some("mp3".into())));
+            return Ok(StreamSource { reduced: Some(kbps), ..source_of(req, Some("mp3".into())) });
         }
         let req = client.stream_request(&track.part_key)?;
         Ok(source_of(req, track.codec.clone()))
@@ -557,6 +617,19 @@ impl TrackResolver for PlexStreams {
         };
         stream_cap_kbps(client.connection(), track.bitrate, self.1.home(), self.1.away())?;
         Some(client.stream_request(&track.part_key).map(|req| source_of(req, track.codec.clone())))
+    }
+
+    async fn reduced_now(&self, track: &Track) -> Option<Option<u32>> {
+        let client = self.0.client_for(&track.id).await.ok()?;
+        Some(stream_cap_kbps(client.connection(), track.bitrate, self.1.home(), self.1.away()))
+    }
+
+    /// The same path at the address the server answers at now.
+    async fn moved(&self, track: &Track, src: &StreamSource) -> Option<StreamSource> {
+        self.0.look_again();
+        let client = self.0.client_for(&track.id).await.ok()?;
+        let url = rebased(&src.url, client.base_url())?;
+        Some(StreamSource { url, ..src.clone() })
     }
 
     /// Loudness from the cache, or from Plex track detail on first play
@@ -720,6 +793,10 @@ impl TrackLookup for CacheLookup {
     async fn playable_now(&self) -> Option<std::collections::HashSet<String>> {
         let servers = self.1.as_ref()?;
         self.2.playable(servers.cached_only()).await
+    }
+
+    fn offline_by_choice(&self) -> bool {
+        self.1.as_ref().is_some_and(|s| s.offline_by_choice())
     }
 
     fn left_out_offline(&self, n: usize) {
@@ -977,6 +1054,23 @@ mod tests {
     use super::*;
     use crate::model::ReleaseSection;
 
+    #[test]
+    fn a_stream_keeps_its_path_at_the_servers_new_address() {
+        let base = |s: &str| url::Url::parse(s).unwrap();
+        let home = "https://10-0-0-5.abc.plex.direct:32400/library/parts/7/1/file.flac?download=0";
+        assert_eq!(
+            rebased(home, &base("https://203-0-113-9.abc.plex.direct:12345")).as_deref(),
+            Some("https://203-0-113-9.abc.plex.direct:12345/library/parts/7/1/file.flac?download=0")
+        );
+        assert_eq!(
+            rebased(home, &base("http://10.0.0.5:32400/")).as_deref(),
+            Some("http://10.0.0.5:32400/library/parts/7/1/file.flac?download=0")
+        );
+        // Still the same address, or one with a path of its own.
+        assert_eq!(rebased(home, &base("https://10-0-0-5.abc.plex.direct:32400/")), None);
+        assert_eq!(rebased(home, &base("https://example.com/plex/")), None);
+    }
+
     #[tokio::test]
     async fn offline_plays_keep_to_cached_songs_and_say_so_once() {
         let d = tempfile::tempdir().unwrap();
@@ -1076,6 +1170,26 @@ mod tests {
         assert_eq!(stream_cap_kbps(Some(Relay), Some(1411), None, Some(256)), Some(128));
         assert_eq!(stream_cap_kbps(Some(Relay), Some(1411), None, Some(96)), Some(96));
         assert_eq!(stream_cap_kbps(Some(Remote), Some(1411), None, Some(128)), Some(128));
+    }
+
+    #[test]
+    fn a_weak_signal_lowers_only_streams_away_from_home() {
+        let p = StreamPrefs::new(None, None);
+        p.weak_signal();
+        assert_eq!((p.home(), p.away()), (None, Some(WEAK_KBPS)));
+        p.set(None, Some(96));
+        assert_eq!(p.away(), Some(96), "never more than was picked");
+        p.set(None, Some(320));
+        assert_eq!(p.away(), Some(WEAK_KBPS));
+        // Turned off: the picked quality at once, and it stays.
+        p.set_eases(false);
+        p.weak_signal();
+        assert_eq!(p.away(), Some(320));
+        // The time is up.
+        p.set_eases(true);
+        p.weak_signal();
+        *p.weak_until.lock() = Some(std::time::Instant::now());
+        assert_eq!(p.away(), Some(320));
     }
 
     #[test]

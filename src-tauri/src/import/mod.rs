@@ -33,6 +33,8 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod bring_rest_tests;
+#[cfg(test)]
 mod bring_tests;
 #[cfg(test)]
 mod dryrun_tests;

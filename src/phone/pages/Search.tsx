@@ -226,7 +226,7 @@ export function PhoneSearch() {
               </ul>
             </>
           ) : null}
-          <Browse />
+          <Browse alone={recents?.length === 0} />
         </section>
       )}
       {q && res && !offline && (
@@ -385,11 +385,11 @@ function HitRow({
   );
 }
 
-/** With nothing typed: the library's genres to browse, as crates. */
-function Browse() {
-  const { data } = useLoad(() => backend.crates("genre"), []);
+/** With nothing typed: the library's genres to browse, as crates. `alone` when there are no recent searches either, so the page still says what it's for. */
+function Browse({ alone }: { alone: boolean }) {
+  const { data, error } = useLoad(() => backend.crates("genre"), []);
   const genres = (data?.crates ?? []).slice(0, 8);
-  if (!genres.length) return null;
+  if (!genres.length) return (data || error) && alone ? <p className="ph-rows__note">Find any artist, album, song or playlist.</p> : null;
   return (
     <section aria-labelledby="ph-browse">
       <h2 id="ph-browse" className="ph-section-title">

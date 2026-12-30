@@ -26,7 +26,7 @@ pub struct LastfmFeed {
     pub db: DbHandle,
 }
 
-const BAD_KEY: &str = "Last.fm didn't accept your API key. Check it in Settings > Integrations.";
+const BAD_KEY: &str = "Last.fm didn't accept your API key. Check it in Settings > Accounts and services.";
 const UNREACHABLE: &str = "Couldn't reach Last.fm. Platter will try again later.";
 
 #[derive(Deserialize)]

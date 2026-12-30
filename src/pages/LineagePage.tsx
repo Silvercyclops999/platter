@@ -159,7 +159,7 @@ export function LineagePage({ id }: { id: string }) {
             : Array.from({ length: 4 }, (_, i) => (
                 <li key={i} className="lineage__node" aria-hidden="true">
                   <span className="lineage__date">
-                    <Skeleton width={70} height={12} />
+                    <Skeleton width="60%" height={12} />
                   </span>
                   <div className="lineage__card">
                     <Skeleton width={48} height={48} />

@@ -26,13 +26,13 @@ You can also use a Jellyfin server, or Navidrome or another Subsonic server, wit
 
 The first time, Platter reads your whole library and keeps a copy on your computer. Progress shows at the top of the window, and you can start playing straight away. After that, Platter picks up changes on its own, and a new album on a Plex server shows up within seconds (see [New albums](your-library.md#new-albums)).
 
-If something ever looks out of date, use Settings, Library, Resync library.
+If something ever looks out of date, use Settings, Library and lyrics, Resync library.
 
 ## Picking libraries
 
 Your server's main music library is always in. To add more music:
 
-1. Open Settings and go to Library.
+1. Open Settings and go to Accounts and services.
 2. Under Servers and libraries, turn on the music libraries you want, from your other Plex servers or from servers shared with you.
 
 An album that's on two servers shows once and plays from the best copy. [Connecting to your server](connecting.md#switching-servers) has more about using several servers.
@@ -59,7 +59,7 @@ Crates file your library the way a record shop would: by label, producer, studio
 
 Labels come from your files' tags, Plex and the sleeve notes you've opened. Producers come from credit tags and sleeve notes, and studios from sleeve notes looked up online, so crates fill in as you open albums.
 
-Under the songs, an album page shows up to two shelves, such as More from its label and More produced by its producer, from your library only. Other crates it's in are listed under More crates. Turn off Settings, Library, Crate shelves on album pages to leave them out, or Show crates to hide crates everywhere.
+Under the songs, an album page shows up to two shelves, such as More from its label and More produced by its producer, from your library only. Other crates it's in are listed under More crates. Turn off Settings, Library and lyrics, Crate shelves on album pages to leave them out, or Show crates to hide crates everywhere.
 
 ## Record shelf
 
@@ -67,11 +67,11 @@ Expand Your Library from the sidebar and it gets one more view: Shelf, in the so
 
 Point at a spine, or move to it with the arrow keys, and the record comes forward with its cover beside it. Click the spine or press Enter to open the album, use the play button on the cover or press Space to play it, and right-click for the usual album menu. With reduced motion on, the spine lights up instead of moving.
 
-A spine is thicker the more songs the album has, so a double album stands out. Turn off Settings, Library, Spine width follows track count to give every spine the same width. The view you pick and this setting are kept on this computer.
+A spine is thicker the more songs the album has, so a double album stands out. Turn off Settings, Library and lyrics, Spine width follows track count to give every spine the same width. The view you pick and this setting are kept on this computer.
 
 ## Discord
 
-Settings, Integrations, Discord, Show what you're playing on Discord is off until you turn it on, in the Get started guide or in Settings. While it's on, music plays and the Discord app is open on this computer, your Discord profile shows the song, artist, album and cover. A private session hides it. [Privacy](privacy.md#discord) explains what goes to Discord.
+Settings, Accounts and services, Discord, Show what you're playing on Discord is off until you turn it on, in the Get started guide or in Settings. While it's on, music plays and the Discord app is open on this computer, your Discord profile shows the song, artist, album and cover. A private session hides it. [Privacy](privacy.md#discord) explains what goes to Discord.
 
 <!-- TODO: Settings says Discord status isn't available in builds made without a Discord application id. Check whether release builds always have it. -->
 
@@ -85,13 +85,13 @@ Every name is a link. It opens a page with everything in your library that perso
 
 Point at a fact, or move to it with Tab, and small marks show where it came from: **Tags** for your files' own tags, **Plex**, **MB** for MusicBrainz and **Discogs**. A line at the bottom of the tab says what the marks mean. When sources agree, every one is marked. When they disagree, your files' tags win, then Plex, then MusicBrainz, then Discogs.
 
-Settings, Library, Look up credits online asks MusicBrainz (when MusicBrainz is on, Settings, Integrations, Artist info sources) and Discogs (once you've added a Discogs token) when you open the tab. What they say is kept on your computer, so offline you still see it. Unreleased albums are never looked up. Turn off Show sleeve notes to hide the tab and the Credits item.
+Settings, Library and lyrics, Look up credits online asks MusicBrainz (when MusicBrainz is on, Settings, Accounts and services, Artist info sources) and Discogs (once you've added a Discogs token) when you open the tab. What they say is kept on your computer, so offline you still see it. Unreleased albums are never looked up. Turn off Show sleeve notes to hide the tab and the Credits item.
 
 ### Record sides
 
 When an album has a vinyl edition on MusicBrainz or Discogs, its songs are grouped under Side A, Side B and so on (A to D for a double album). Each side's heading has a play button, and the album's menu has Play side A, Play side B, which play just that side. For any other album, Split into sides in the album's menu lets you tick the songs each new side starts on. Your split is kept on every computer you sync, and No sides takes it away. Sides never change the order an album plays in.
 
-Settings, Playback, Pause to flip at the end of a side (off at first) works with the record player in the expanded view: when an album plays from one side into the next, playback stops, the tonearm lifts, and Flip to side B plays on. Turn off Settings, Library, Show vinyl sides to hide sides everywhere.
+Settings, Playback and sound, Pause to flip at the end of a side (off at first) works with the record player in the expanded view: when an album plays from one side into the next, playback stops, the tonearm lifts, and Flip to side B plays on. Turn off Settings, Library and lyrics, Show vinyl sides to hide sides everywhere.
 
 ## First steps
 

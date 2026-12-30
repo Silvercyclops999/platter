@@ -10,10 +10,14 @@ import { TrackList, TrackRow, TrackRowSkeleton } from "../components/TrackRow";
 import { backend } from "../lib/backend";
 import { useFeaturedPhoto } from "../lib/artistPhotos";
 import { isOffline, OFFLINE_SEARCH } from "../lib/offline";
+import { plural } from "../lib/format";
 import { modKey } from "../lib/platform";
+import { useLoad } from "../lib/useLoad";
 import type { SearchFilter, SearchHit, SearchResults } from "../lib/types";
 import { useApp } from "../stores/app";
 import { player, usePlayer } from "../stores/player";
+import { nav } from "../stores/router";
+import { useSettings } from "../stores/settings";
 import { MAX_QUERY } from "../shell/SearchBox";
 import { QueueButton } from "../shell/SearchActions";
 import { hitInfo, hitMenuItems, hitOf, lyricQuote, mixedHits, openHit, playHit, rememberHit, type HitInfo } from "../shell/searchModel";
@@ -42,6 +46,71 @@ export const FILTERS: { id: SearchChip; label: string }[] = [
   { id: "artists", label: "Artists" },
   { id: "playlists", label: "Playlists" },
 ];
+
+/** Recent searches shown on the start page. */
+const START_RECENTS = 8;
+/** Genres shown there. */
+const START_GENRES = 12;
+
+/** With nothing typed: what you looked up lately, then the library's genres to browse. */
+function SearchStart() {
+  const recentsOn = useSettings((s) => s.settings?.searchRecents !== false);
+  const recent = useLoad(() => (recentsOn ? backend.searchRecents() : Promise.resolve([] as SearchHit[])), [recentsOn]);
+  const crates = useLoad(() => backend.crates("genre"), []);
+  const recents = (recent.data ?? []).filter((h) => hitInfo(h)).slice(0, START_RECENTS);
+  const genres = (crates.data?.crates ?? []).slice(0, START_GENRES);
+  const settled = (recent.data || recent.error) && (crates.data || crates.error);
+  if (settled && !recents.length && !genres.length)
+    return (
+      <div className="page-pad sr">
+        <div className="sr-empty">
+          <h1 className="section-title">Search your library</h1>
+          <p>Find artists, albums, songs and playlists. Use the search box at the top, or press {modKey}+L.</p>
+        </div>
+      </div>
+    );
+  return (
+    <div className="page-pad sr sr-start">
+      <h1 className="page-title">Search</h1>
+      {recents.length > 0 && (
+        <section aria-labelledby="sr-recent">
+          <h2 id="sr-recent" className="section-title">
+            Recent searches
+          </h2>
+          <ul className="sr-list sr-start__recents">
+            {recents.map((h) => (
+              <ResultRow key={hitInfo(h)!.key} hit={h} />
+            ))}
+          </ul>
+        </section>
+      )}
+      {genres.length > 0 && (
+        <section aria-labelledby="sr-genres">
+          <h2 id="sr-genres" className="section-title">
+            Browse your genres
+          </h2>
+          <ul className="sr-genres">
+            {genres.map((g) => (
+              <li key={g.key}>
+                <button type="button" className="sr-genre" onClick={() => nav.go({ name: "crate", kind: g.kind, key: g.key })}>
+                  <span className="sr-genre__text">
+                    <span className="sr-genre__name">{g.name}</span>
+                    <span className="sr-genre__count tabular">{plural(g.count, "album")}</span>
+                  </span>
+                  {g.albums[0] && (
+                    <span className="sr-genre__art" aria-hidden="true">
+                      <Art path={g.albums[0].thumb} size={72} sleeve={{ title: g.albums[0].title, artist: g.albums[0].artistTitle }} />
+                    </span>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
 
 /** Help pages and sections matching a search. The pages load on first use, not at startup. */
 function useHelpHits(query: string, limit?: number): HelpHit[] | null {
@@ -344,15 +413,7 @@ export function SearchPage({ query }: { query: string }) {
       return next;
     });
 
-  if (!q)
-    return (
-      <div className="page-pad sr">
-        <div className="sr-empty">
-          <h1 className="section-title">Search your library</h1>
-          <p>Find artists, albums, songs and playlists on your server. Use the search box at the top, or press {modKey}+L.</p>
-        </div>
-      </div>
-    );
+  if (!q) return <SearchStart />;
 
   const catTop = filter === "all" && res ? catalogueTop(q, cat, res.top) : null;
 

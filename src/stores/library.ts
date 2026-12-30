@@ -122,6 +122,23 @@ const persist = (s: LibraryViewState) =>
 
 let loadSeq = 0;
 
+/**
+ * The same items in the same order. The library is read again each time its
+ * page opens; when nothing changed the old list is kept, so nothing has to be
+ * sorted or drawn a second time.
+ */
+export function sameItems(a: LibraryItem[] | null, b: LibraryItem[]): boolean {
+  if (!a || a.length !== b.length) return false;
+  return a.every((x, i) => {
+    const y = b[i];
+    const keys = Object.keys(x) as (keyof LibraryItem)[];
+    return (
+      keys.length === Object.keys(y).length &&
+      keys.every((k) => x[k] === y[k] || (typeof x[k] === "object" && x[k] !== null && JSON.stringify(x[k]) === JSON.stringify(y[k])))
+    );
+  });
+}
+
 export const useLibraryView = create<LibraryViewState>()((set, get) => {
   const update = (patch: Partial<Saved>) => {
     set(patch);
@@ -144,7 +161,9 @@ export const useLibraryView = create<LibraryViewState>()((set, get) => {
             .map((p) => ({ kind: "playlist" as const, id: p.id, title: p.title, sortTitle: p.title, smart: false, addedAt: null, playedAt: null, shared: { owner: p.owner.name, role: p.role, gone: p.gone } })),
           ...(circle?.blends ?? []).map((b) => ({ kind: "playlist" as const, id: b.id, title: b.title, sortTitle: b.title, smart: false, addedAt: null, playedAt: null, blend: true })),
         ];
-        if (seq === loadSeq) set({ items, loadFailed: null });
+        if (seq !== loadSeq) return;
+        if (sameItems(get().items, items)) return get().loadFailed ? set({ loadFailed: null }) : undefined;
+        set({ items, loadFailed: null });
       } catch (e) {
         if (seq === loadSeq && (get().items === null || get().loadFailed)) set({ items: [], loadFailed: e ?? true });
       }

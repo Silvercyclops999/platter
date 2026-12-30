@@ -13,7 +13,7 @@ export function visualizerRows(s: Settings | null, phone: boolean): RowDef[] {
   return [
     {
       key: "visualizerCoverTap",
-      section: "Playback",
+      section: "Playback and sound",
       title: phone ? "Open the visualizer when you tap the cover" : "Open the visualizer when you click the cover",
       description: phone ? "Its colours move to the music. Swipe sideways for another style." : "Its colours move to the music. The arrow keys change the style.",
       more: phone

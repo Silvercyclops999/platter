@@ -419,6 +419,7 @@ export function PlaylistPage({ id }: { id: string }) {
               <DownloadButton kind="playlist" id={id} title={pl?.title ?? "this playlist"} disabled={!pl} />
             </>
           )}
+          {own && pl && !empty && <MixPill mixed={mixed} onToggle={mixSwitch.toggle} />}
           {own && pl && inviting && (
             <IconButton
               label={`Invite collaborators to ${pl.title}`}
@@ -488,11 +489,6 @@ export function PlaylistPage({ id }: { id: string }) {
               </button>
             ))}
         </div>
-        {own && pl && !empty && (
-          <div className="pl-mix-row">
-            <MixPill mixed={mixed} onToggle={mixSwitch.toggle} />
-          </div>
-        )}
         {empty && pl ? (
           !own && (
             <div className="empty-state">

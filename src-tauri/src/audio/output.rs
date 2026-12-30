@@ -277,6 +277,8 @@ struct CaptureShared {
     exclusive: Mutex<Exclusive>,
     /// This many opens fail before they work again (a route still settling).
     fail_opens: AtomicUsize,
+    /// Streams (this one first) that never ask for sound.
+    silent: AtomicUsize,
 }
 
 /// How far a paced capture may fall behind the clock before it stops
@@ -376,6 +378,11 @@ impl CaptureHandle {
     pub fn fail_opens(&self, n: usize) {
         self.0.fail_opens.store(n, Ordering::SeqCst);
     }
+    /// The stream goes dead without a word: it stops asking for sound, and
+    /// so do the next `n` streams opened.
+    pub fn go_silent(&self, n: usize) {
+        self.0.silent.store(n + 1, Ordering::SeqCst);
+    }
     /// Failing opens not used up yet.
     pub fn fail_opens_left(&self) -> usize {
         self.0.fail_opens.load(Ordering::SeqCst)
@@ -420,6 +427,9 @@ impl AudioOutput for CaptureOutput {
             return Err(AppError::Io("audio device did not open in time".into()));
         }
         self.shared.stop.store(false, Ordering::SeqCst);
+        if self.shared.silent.load(Ordering::SeqCst) > 0 {
+            self.shared.silent.fetch_sub(1, Ordering::SeqCst);
+        }
         *self.shared.pending.lock() = None;
         {
             let devices = self.shared.devices.lock();
@@ -457,7 +467,7 @@ impl AudioOutput for CaptureOutput {
                         return;
                     }
                 }
-                if shared.idle.load(Ordering::SeqCst) {
+                if shared.idle.load(Ordering::SeqCst) || shared.silent.load(Ordering::SeqCst) > 0 {
                     std::thread::sleep(Duration::from_millis(1));
                     continue;
                 }
@@ -916,7 +926,7 @@ impl AudioOutput for CpalOutput {
                     }
                 }
                 let ctx = StreamCtx {
-                    on_event,
+                    on_event: on_event.clone(),
                     selected,
                     opened: opened.clone(),
                 };
@@ -972,11 +982,17 @@ impl AudioOutput for CpalOutput {
                 }
                 let _ = ready_tx.send(Ok(fmt));
                 // Keep the stream alive until asked to stop. While idle it is
-                // paused, so the device callback stops firing.
+                // paused, so the device callback stops firing. One that won't
+                // start again is replaced by the player.
                 while let Ok(StreamCtl::Idle(idle)) = stop_rx.recv() {
                     let r = if idle { stream.pause() } else { stream.play() };
                     if let Err(e) = r {
-                        tracing::debug!("audio stream {}: {e}", if idle { "pause" } else { "resume" });
+                        if idle {
+                            tracing::debug!("audio stream pause: {e}");
+                        } else {
+                            tracing::warn!("audio stream didn't start again: {e}");
+                            on_event(OutputEvent::Reset(format!("stream didn't start again: {e}")));
+                        }
                     }
                 }
                 drop(stream);

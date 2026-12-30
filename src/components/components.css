@@ -160,7 +160,10 @@
    already decoded (from cache) shows at once. */
 .art.is-loaded img { opacity: 1; }
 .art.is-loaded.is-fading img { animation: fade-in var(--motion-quick) var(--motion-easing); }
-.art__skeleton { position: absolute; inset: 0; }
+/* A cover further down the page isn't fetched until it is scrolled near, so
+   its skeleton moves for a few seconds and then rests: kept moving, a page of
+   them works the processor for as long as the page is open. */
+.art__skeleton { position: absolute; inset: 0; animation-iteration-count: 3; }
 .art__fallback {
   position: absolute;
   inset: 0;
@@ -287,12 +290,20 @@
   bottom: 0;
   border-radius: var(--radius-pill);
 }
+.slider__fill { width: 100%; }
+.slider__played { position: absolute; inset: 0; overflow: hidden; border-radius: var(--radius-pill); }
+/* As wide as the bar and waiting to its left, with the thumb at its end, so
+   moving it along never reaches past the right end (a page around the bar
+   would scroll sideways). */
+.slider__at { position: absolute; top: 0; bottom: 0; left: -100%; width: 100%; pointer-events: none; }
 .slider__buffer { background: color-mix(in srgb, var(--color-ink) 12%, transparent); }
 /* Hover, focus and drag states switch instantly, with no fade. */
 .slider__fill { background: var(--color-text-primary); }
 .slider__thumb {
   position: absolute;
   top: 50%;
+  left: 100%;
+  pointer-events: auto;
   width: 12px;
   height: 12px;
   margin: -6px 0 0 -6px;

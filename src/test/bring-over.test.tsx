@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { backend } from "../lib/backend";
 import type { MockBackend } from "../lib/mock";
 import { DEFAULT_SETTINGS } from "../lib/types";
+import { paceLine } from "../pages/BringAlbums";
 import { BringPage } from "../pages/BringPage";
 import { BringWaiting } from "../pages/BringWaiting";
 import { HomeExplore } from "../pages/HomeExplore";
@@ -163,7 +164,7 @@ describe("step 1: where from", () => {
 describe("step 2: what you already have", () => {
   it("is one sentence, with what went to your server", async () => {
     const sentence = await bringFile();
-    expect(sentence).toHaveTextContent("812 of 900 liked songs are already in your library. 31 songs from 7 albums aren't.");
+    expect(sentence).toHaveTextContent("812 of 900 liked songs are already in your library. 39 songs from 12 albums aren't.");
     expect(screen.getByText(/Liked 812 songs and made 3 playlists/)).toBeTruthy();
     // Unsure matches go to a short review list, never blocking.
     expect(screen.getByText(/4 songs might be in your library/)).toBeTruthy();
@@ -177,7 +178,7 @@ describe("step 2: what you already have", () => {
     mock.bring.scenario = "none";
     const sentence = await bringFile();
     expect(sentence).toHaveTextContent(/^None of the 900 liked songs are in your library yet/);
-    expect(screen.queryByText(/^Liked/)).toBeNull();
+    expect(screen.queryByText(/^Liked [\d,]+ songs/)).toBeNull();
     expect(screen.getByRole("button", { name: /Road Trip/ })).toHaveTextContent("Made once a song arrives");
   });
 
@@ -268,5 +269,161 @@ describe("step 3: get the rest", () => {
     mock.bring.arrive("low tide\u001fshoreline");
     mock.emit("library://changed", null);
     await waitFor(() => expect(screen.getByTestId("bring-progress")).toHaveTextContent("6 albums on the way, 1 here so far."));
+  });
+});
+
+describe("what's here and what isn't", () => {
+  const kinds = async () => within(await screen.findByRole("list", { name: "What's in your library" }));
+  const line = (l: Awaited<ReturnType<typeof kinds>>, label: string) => l.getByText(label).closest("li")!;
+
+  it("has a line for each kind of music, and leads to the songs that aren't here", async () => {
+    await bringFile();
+    const l = await kinds();
+    expect(line(l, "Liked songs")).toHaveTextContent("812 of 900");
+    expect(line(l, "Songs in 3 playlists")).toHaveTextContent("131 of 140");
+    expect(line(l, "Saved albums")).toHaveTextContent("17 of 24");
+    expect(line(l, "Listening history")).toHaveTextContent("41,200 playsSince March 2016");
+    // The account isn't connected, so its artists are still to come.
+    await waitFor(() => expect(line(l, "Artists you follow")).toHaveTextContent("Not yetThey come from your connected account. Connect it"));
+    await userEvent.click(screen.getByRole("button", { name: "See the songs that aren't here" }));
+    expect(useRouter.getState().entries[useRouter.getState().index].route).toEqual({ name: "import", view: "missing" });
+  });
+
+  it("names the followed artists it couldn't be sure of, and says where the history comes from", async () => {
+    const real = mock.streamingAccountStatus;
+    const status = await mock.streamingAccountStatus();
+    mock.streamingAccountStatus = async () => ({ ...status, state: "connected", lastRead: 1, moreAccess: false, followed: 4, unmatched: ["Paper Lanterns", "The Quiet Hours"] });
+    try {
+      mock.bring.adopt("streaming-account", true);
+      render(<BringPage />);
+      const l = await kinds();
+      await waitFor(() => expect(line(l, "Artists you follow")).toHaveTextContent("4 of 6Couldn't be sure who Paper Lanterns and The Quiet Hours are."));
+      expect(line(l, "Listening history")).toHaveTextContent("Not yetIt only comes in the data file. Open the request page");
+    } finally {
+      mock.streamingAccountStatus = real;
+    }
+  });
+
+  it("asks for another sign-in when the old one can't read the artists", async () => {
+    const real = mock.streamingAccountStatus;
+    const status = await mock.streamingAccountStatus();
+    mock.streamingAccountStatus = async () => ({ ...status, state: "connected", lastRead: 1, moreAccess: true });
+    try {
+      mock.bring.adopt("streaming-account", true);
+      render(<BringPage />);
+      const l = await kinds();
+      await waitFor(() => expect(line(l, "Artists you follow")).toHaveTextContent("They come once you sign in again."));
+    } finally {
+      mock.streamingAccountStatus = real;
+    }
+  });
+
+  it("leaves out what a plain list can never have", async () => {
+    mock.bring.adopt("lists", true);
+    render(<BringPage />);
+    const l = await kinds();
+    expect(l.queryByText("Artists you follow")).toBeNull();
+    expect(l.queryByText("Listening history")).toBeNull();
+  });
+});
+
+describe("what the button gets", () => {
+  async function ready() {
+    mock.lidarr.reset("ready");
+    await settings({ lidarrUrl: "http://10.0.0.5:8686" });
+    await bringFile();
+  }
+
+  it("says how long it takes, and that nothing is asked for yet", async () => {
+    await ready();
+    expect(screen.getByTestId("bring-pace")).toHaveTextContent("They can all be asked for today. Nothing is asked for until you press Get.");
+    expect(paceLine(230, 30)).toBe("About 30 a day, so around 8 days.");
+    expect(paceLine(1529, 30)).toBe("About 30 a day, so around 7 weeks.");
+  });
+
+  it("leaves the one-song albums for their own button", async () => {
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: "Get the 7 albums" }));
+    expect(await screen.findByTestId("bring-progress")).toHaveTextContent("6 albums on the way");
+    const fold = screen.getByRole("button", { name: /^For one song each/ });
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(fold).toHaveTextContent("3");
+    await userEvent.click(fold);
+    expect(within(screen.getByRole("list", { name: "Albums for one song each" })).getAllByRole("listitem")).toHaveLength(3);
+    await userEvent.click(screen.getByRole("button", { name: "Get these 3" }));
+    await waitFor(() => expect(screen.getByTestId("bring-progress")).toHaveTextContent("9 albums on the way"));
+    expect(screen.queryByRole("button", { name: /^For one song each/ })).toBeNull();
+  });
+
+  it("never asks for a left out artist with the rest: a protected one's by hand, a blocked one's not at all", async () => {
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: "Get the 7 albums" }));
+    await screen.findByTestId("bring-progress");
+    await userEvent.click(screen.getByRole("button", { name: /^Left out/ }));
+    const out = within(screen.getByRole("list", { name: "Albums left out" }));
+    const blocked = out.getByRole("listitem", { name: "Undertow by Glass Harbour, Blocked in Lidarr" });
+    expect(within(blocked).queryByRole("button")).toBeNull();
+    await userEvent.click(out.getByRole("button", { name: "Get Second Bloom" }));
+    await waitFor(() => expect(screen.getByTestId("bring-progress")).toHaveTextContent("7 albums on the way"));
+    expect(screen.queryByRole("listitem", { name: /Undertow/ })).toHaveTextContent("Blocked in Lidarr");
+  });
+
+  it("sets Lidarr up first, then gets the ones that were asked for", async () => {
+    mock.lidarr.reset("clear");
+    await bringFile();
+    await userEvent.click(screen.getByRole("button", { name: "Get these 3" }));
+    await userEvent.type(screen.getByLabelText("API key"), "abc123");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByTestId("bring-progress", undefined, SLOW)).toHaveTextContent("3 albums on the way");
+    expect(screen.getByRole("button", { name: "Get the 7 albums" })).toBeTruthy();
+  });
+
+  it("keeps the list as it was when asking fails", async () => {
+    await ready();
+    const real = mock.bringGet;
+    mock.bringGet = () => Promise.reject({ kind: "network", message: "Lidarr isn't reachable" });
+    await userEvent.click(screen.getByRole("button", { name: "Get these 3" }));
+    await waitFor(() => expect(toastText()).toMatch(/Couldn't ask for the albums/));
+    expect(screen.getByRole("button", { name: "Get these 3" })).toBeEnabled();
+    mock.bringGet = real;
+  });
+
+  it("lets you try again when Lidarr is set up but asking failed", async () => {
+    mock.lidarr.reset("clear");
+    await bringFile();
+    await userEvent.click(screen.getByRole("button", { name: "Get these 3" }));
+    expect(screen.getByLabelText("Address")).toHaveFocus();
+    const real = mock.bringGet;
+    mock.bringGet = () => Promise.reject({ kind: "network", message: "Platter couldn't check which artists to leave out, so nothing was asked for. Try again in a moment." });
+    await userEvent.type(screen.getByLabelText("API key"), "abc123");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(toastText()).toMatch(/Try again in a moment/), SLOW);
+    mock.bringGet = real;
+    await waitFor(() => expect(screen.queryByRole("form")).toBeNull());
+    await waitFor(async () => expect((await mock.bringStatus()).lidarr.ready).toBe(true));
+    await userEvent.click(screen.getByRole("button", { name: "Get the 7 albums" }));
+    expect(await screen.findByTestId("bring-progress")).toHaveTextContent("6 albums on the way");
+  });
+
+  it("says nothing about days while Lidarr only practices, or about waiting once asked", async () => {
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: "Get these 3" }));
+    await waitFor(() => expect(screen.getByTestId("bring-pace")).not.toHaveTextContent("until you press Get"));
+    const real = mock.bringStatus;
+    const st = await mock.bringStatus();
+    mock.bringStatus = async () => ({ ...st, lidarr: { ready: true, practiceUntil: 1_900_000_000 } });
+    mock.emit("library://changed", null);
+    await waitFor(() => expect(screen.queryByTestId("bring-pace")).toBeNull());
+    mock.bringStatus = real;
+  });
+
+  it("shows a long list a page at a time", async () => {
+    mock.bring.scenario = "many";
+    await bringFile();
+    const rows = () => within(screen.getByRole("list", { name: "Albums to get" })).getAllByRole("listitem").length;
+    expect(rows()).toBe(50);
+    await userEvent.click(screen.getByRole("button", { name: "Show 50 more of 180" }));
+    expect(rows()).toBe(100);
+    expect(screen.getByTestId("bring-pace")).toHaveTextContent("About 30 a day, so around 8 days.");
   });
 });

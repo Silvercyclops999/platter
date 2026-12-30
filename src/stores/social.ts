@@ -1,5 +1,5 @@
 /**
- * Friend activity, the follow list, the What's New badge and the listening
+ * Friend activity, the follow list, the What's new badge and the listening
  * session, as the UI sees them. Follows and the session follow their core
  * events; friend activity is read when its panel opens and every minute
  * while it's open.
@@ -31,7 +31,7 @@ export const NO_SESSION: ListenView = {
 interface SocialState {
   follows: FollowedArtist[];
   followIds: ReadonlySet<string>;
-  /** Unseen What's New items (0 while announcements are off). */
+  /** Unseen What's new items (0 while announcements are off). */
   unseen: number;
   activity: ActivityPanel | null;
   listen: ListenView;

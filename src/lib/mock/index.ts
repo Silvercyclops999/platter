@@ -469,7 +469,7 @@ export class MockBackend implements Backend {
   readonly archive: MockArchive;
   /** Smooth transitions (player state). */
   private smoothFor: string | null = null;
-  /** Friend activity, follows, What's New, listening sessions (test hooks: access, guestJoins, hostGone, hostEnds, addRelease). */
+  /** Friend activity, follows, What's new, listening sessions (test hooks: access, guestJoins, hostGone, hostEnds, addRelease). */
   readonly social: MockSocial;
   /** Shared playlists and Blends (test hooks: relay, ownerOffline, memberAdds, ownerDeletes, failNextJoin, joinWaits, ring, personJoins, blendJoins). */
   readonly circle: MockCircle;
@@ -1217,7 +1217,7 @@ export class MockBackend implements Backend {
   }
   serverRemove(tag: string) {
     return this.delay(() => {
-      if (tag === "0a1b2c3d") throw { kind: "invalid", message: "Sign out of Plex in Settings, Account." };
+      if (tag === "0a1b2c3d") throw { kind: "invalid", message: "Sign out of Plex in Settings, Accounts and services." };
       if (this.subsonic.owns(tag)) this.subsonic.remove(tag);
       else this.jellyfin.remove(tag);
       if (this.primaryTag === tag) this.primaryTag = null;
@@ -1540,7 +1540,9 @@ export class MockBackend implements Backend {
     const artist: Artist = { id, title, sortTitle: title, thumb: null, art: null, viewCount: plays };
     return { artist, popular, sections: [], plays, about: null, similar: [], appearsOn: this.albumsOf(tracks) };
   }
-  albumPage(id: string) {
+  albumPage(asked: string) {
+    // A repeated album of the large-library demo opens the one it repeats.
+    const id = this.opts.albumCount ? asked.replace(/-\d+$/, "") : asked;
     return this.delay(() => {
       const album = this.fx.albums.find((a) => a.id === id) ?? this.notFound("Album");
       const tracks = this.archive.annotate(this.tags.albumTracks(this.fx.tracksByAlbum.get(id) ?? []));
@@ -4890,8 +4892,8 @@ export class MockBackend implements Backend {
   bringLeaving(target: string, remove: boolean) {
     return this.delay(() => this.bring.settle(target, remove, this.bringReady()));
   }
-  bringGet(keys: string[] | null) {
-    return this.delay(() => this.bring.get(keys, this.bringReady()));
+  bringGet(keys: string[] | null, singles = false) {
+    return this.delay(() => this.bring.get(keys, singles, this.bringReady()));
   }
   bringLidarrGuesses() {
     return this.delay(() => ["http://10.20.30.40:8686", "http://localhost:8686"]);

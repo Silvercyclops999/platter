@@ -7,12 +7,14 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { backend } from "../lib/backend";
 import type { MockBackend } from "../lib/mock";
-import { openStart } from "../lib/useOpenSpeed";
+import { openStart, resetAppOpenForTests, skipAppOpenSpeed } from "../lib/useOpenSpeed";
 import { DEFAULT_SETTINGS } from "../lib/types";
 import { AlbumPage } from "../pages/AlbumPage";
+import { HomePage } from "../pages/HomePage";
 import { SettingsPage } from "../pages/SettingsPage";
-import { seconds, speedText } from "../pages/SpeedSettings";
+import { seconds, slowText, speedText } from "../pages/SpeedSettings";
 import { PhoneAlbum } from "../phone/pages/Album";
+import { PhoneHome } from "../phone/pages/Home";
 import { connectApp } from "../stores/app";
 import { nav } from "../stores/router";
 import { loadSettings } from "../stores/settings";
@@ -45,14 +47,14 @@ describe("the words", () => {
     expect(seconds(12_400)).toBe("12 s");
   });
 
-  it("says both, one, or nothing", () => {
+  it("says all, one, or nothing", () => {
     const line = { typicalMs: 450, slowMs: 1180, count: 20 };
     const quick = { typicalMs: 150, slowMs: 210, count: 8 };
-    expect(speedText({ firstSound: line, albumOpen: quick })).toBe(
-      "Songs start in about 0.5 s (slow ones 1.2 s). Albums open in about 0.2 s (slow ones 0.2 s).",
-    );
-    expect(speedText({ firstSound: null, albumOpen: quick })).toBe("Albums open in about 0.2 s (slow ones 0.2 s).");
-    expect(speedText({ firstSound: null, albumOpen: null })).toBeNull();
+    expect(speedText({ firstSound: line, albumOpen: quick, appOpen: line })).toBe("Platter opens in about 0.5 s, songs start in 0.5 s and albums open in 0.2 s.");
+    expect(slowText({ firstSound: line, albumOpen: quick, appOpen: line })).toBe("One time in ten, Platter opens in over 1.2 s, songs start in 1.2 s and albums open in 0.2 s.");
+    expect(speedText({ firstSound: null, albumOpen: quick, appOpen: null })).toBe("Albums open in about 0.2 s.");
+    expect(slowText({ firstSound: null, albumOpen: quick, appOpen: null })).toBe("One time in ten, albums open in over 0.2 s.");
+    expect(speedText({ firstSound: null, albumOpen: null, appOpen: null })).toBeNull();
     expect(speedText(null)).toBeNull();
   });
 });
@@ -97,15 +99,46 @@ describe("timing an album opening", () => {
   });
 });
 
+describe("timing the app opening", () => {
+  const opens = (mark: { mock: { calls: unknown[][] } }) => mark.mock.calls.filter(([k]) => k === "appOpen");
+
+  it("counts when Home first shows, on both, and only the first time", async () => {
+    for (const Home of [HomePage, PhoneHome]) {
+      resetAppOpenForTests();
+      const mark = vi.spyOn(backend, "speedMark");
+      mark.mockClear();
+      const first = render(<Home />);
+      await waitFor(() => expect(opens(mark)).toHaveLength(1));
+      first.unmount();
+      const again = render(<Home />);
+      await new Promise((r) => setTimeout(r, 80));
+      expect(opens(mark)).toHaveLength(1);
+      again.unmount();
+    }
+  });
+
+  it.each([
+    ["the app opened out of sight", () => resetAppOpenForTests(true)],
+    ["signing in came first", () => (resetAppOpenForTests(), skipAppOpenSpeed())],
+  ])("says nothing when %s", async (_, start) => {
+    start();
+    const mark = vi.spyOn(backend, "speedMark");
+    render(<PhoneHome />);
+    await screen.findByRole("group", { name: "Show" });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(opens(mark)).toHaveLength(0);
+  });
+});
+
 describe("Settings", () => {
   it("shows Speed on this device once there are times", async () => {
     render(<SettingsPage />);
     expect(await screen.findByText("Speed on this device")).toBeInTheDocument();
-    expect(screen.getByText(/^Songs start in about 0\.5 s \(slow ones 1\.2 s\)\./)).toBeInTheDocument();
+    expect(screen.getByText("Platter opens in about 0.8 s, songs start in 0.5 s and albums open in 0.2 s.")).toBeInTheDocument();
   });
 
   it("leaves the row out before there are any", async () => {
-    vi.spyOn(backend, "speedReport").mockResolvedValue({ firstSound: null, albumOpen: null });
+    vi.spyOn(backend, "speedReport").mockResolvedValue({ firstSound: null, albumOpen: null, appOpen: null });
     render(<SettingsPage />);
     await screen.findAllByRole("heading");
     await new Promise((r) => setTimeout(r, 50));

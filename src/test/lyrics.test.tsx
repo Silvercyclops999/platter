@@ -16,12 +16,14 @@ import {
   clearLyricsCache,
   currentLineIndex,
   currentWordIndex,
+  followPlayhead,
   followTarget,
   interpolate,
   lineState,
   loadLyrics,
   loadLyricsInfo,
   lyricsSeen,
+  nextChangeMs,
   timedLines,
   useLyricsAutoShow,
 } from "../shell/lyrics";
@@ -99,6 +101,42 @@ describe("timing rules", () => {
     expect(currentWordIndex(w, 200)).toBe(0);
     expect(currentWordIndex(w, 300)).toBe(1);
     expect(currentWordIndex(undefined, 300)).toBe(-1);
+  });
+
+  it("knows when the next line or word starts", () => {
+    const timed = [
+      { startMs: 1000, text: "a b", words: [{ startMs: 1100, text: "a " }, { startMs: 1600, text: "b" }] },
+      { startMs: 3000, text: "c" },
+    ];
+    expect(nextChangeMs(timed, 0)).toBe(1000);
+    expect(nextChangeMs(timed, 1000)).toBe(1100);
+    expect(nextChangeMs(timed, 1100)).toBe(1600);
+    expect(nextChangeMs(timed, 1600)).toBe(3000);
+    expect(nextChangeMs(timed, 3000)).toBe(Infinity);
+    expect(nextChangeMs([], 0)).toBe(Infinity);
+  });
+
+  it("looks again as each line starts and not in between, and stops on pause", () => {
+    vi.useFakeTimers();
+    const track = mock.fx.tracks.find((t) => t.durationMs > 60_000)!;
+    at(track, 0, "playing");
+    const looks = vi.fn();
+    const stop = followPlayhead([{ startMs: 400, text: "a" }, { startMs: 900, text: "b" }, { startMs: 30_000, text: "c" }], looks);
+    expect(looks).toHaveBeenCalledTimes(1);
+    act(() => void vi.advanceTimersByTime(399));
+    expect(looks).toHaveBeenCalledTimes(1);
+    act(() => void vi.advanceTimersByTime(2));
+    expect(looks).toHaveBeenCalledTimes(2);
+    act(() => void vi.advanceTimersByTime(5000));
+    expect(looks).toHaveBeenCalledTimes(3);
+    at(track, 29_900, "playing");
+    expect(looks).toHaveBeenCalledTimes(4);
+    at(track, 29_900, "paused");
+    act(() => void vi.advanceTimersByTime(5000));
+    expect(looks).toHaveBeenCalledTimes(5);
+    stop();
+    at(track, 0, "playing");
+    expect(looks).toHaveBeenCalledTimes(5);
   });
 
   it("names past, current and future lines", () => {

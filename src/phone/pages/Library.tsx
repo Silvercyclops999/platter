@@ -11,7 +11,7 @@
  * library doctor has something to fix, a quiet row at the end leads to it.
  */
 import { ArrowUpDown, ChevronRight, Disc3, LayoutGrid, List, Plus, ShieldCheck, SlidersHorizontal, X } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { Art } from "../../components/Art";
 import { LikedCover } from "../../components/LikedCover";
 import { KIND_LABEL, SORT_LABEL, useLibraryView, type LibEntry, type LibKind } from "../../stores/library";
@@ -24,7 +24,9 @@ import { useDownloads } from "../../stores/downloads";
 import type { DownloadKind, MixSummary } from "../../lib/types";
 import { MixArt } from "../../pages/MixCard";
 import { RowGlyphs, tap } from "../bits";
-import { letterOf, phoneRows, phoneSubtitle } from "../libraryRows";
+import { letterStarts, phoneRows, phoneSubtitle } from "../libraryRows";
+import { VirtualRows } from "../../components/VirtualRows";
+import { VirtualTiles } from "../VirtualTiles";
 import "./parity.css";
 import { phone, usePhoneUi } from "../phoneUi";
 import { nav } from "../../stores/router";
@@ -165,20 +167,31 @@ function DownloadingStrip() {
 /** A long A to Z list gets the letter index down the right edge. */
 const INDEX_FROM = 30;
 
+/** A library row's height (phone.css .ph-lib-row). */
+export const LIB_ROW_PX = 72;
+/** Longer lists draw only the rows near the screen. */
+export const LIB_ROWS_FROM = 60;
+/** The space between tiles (phone.css .ph-lib-grid, and its round one for artists). */
+const TILE_GAP = { row: 18, column: 14 };
+const ROUND_TILE_GAP = { row: 16, column: 12 };
+
 function LibraryList({ model, view, toggleView }: { model: ReturnType<typeof useLibraryModel>; view: PhoneLibView; toggleView: () => void }) {
   const playlists = useApp((s) => s.playlists);
   const counts = useMemo(() => new Map((playlists ?? []).map((p) => [p.id, p.trackCount])), [playlists]);
   const rows = useMemo(() => phoneRows(model.shown, model.sort, counts), [model.shown, model.sort, counts]);
   const listRef = useRef<HTMLUListElement>(null);
   const indexed = model.sort === "alpha" && rows.length >= INDEX_FROM;
-  const firsts = new Set<string>();
-  const letterFor = (e: LibEntry) => {
-    if (!indexed || e.liked) return undefined;
-    const l = letterOf(e.title);
-    if (firsts.has(l)) return undefined;
-    firsts.add(l);
-    return l;
+  const letters = useMemo(() => (indexed ? letterStarts(rows) : null), [indexed, rows]);
+  // Rows are all one height, so a letter's place is known without its row being drawn.
+  const jump = (l: string) => {
+    const list = listRef.current;
+    const page = list?.closest<HTMLElement>(".ph-page");
+    const at = letters?.get(l);
+    if (!list || !page || at === undefined) return;
+    page.scrollTop += list.getBoundingClientRect().top - page.getBoundingClientRect().top + at * LIB_ROW_PX;
   };
+  const typed = model.filter !== "all";
+  const round = model.filter === "artist";
   return (
     <>
       <div className="ph-library__bar">
@@ -211,42 +224,26 @@ function LibraryList({ model, view, toggleView }: { model: ReturnType<typeof use
       ) : view === "list" ? (
         <div className={`ph-lib-index-wrap ${indexed ? "is-indexed" : ""}`}>
           <ul ref={listRef} className="ph-lib-list" aria-label="Your library">
-            {rows.map((e) => (
-              <LibRow key={rowKey(e)} e={e} typed={model.filter !== "all"} letter={letterFor(e)} />
-            ))}
+            <VirtualRows
+              count={rows.length}
+              rowHeight={LIB_ROW_PX}
+              from={LIB_ROWS_FROM}
+              scroller=".ph-page"
+              renderRow={(i) => <LibRow key={rowKey(rows[i])} e={rows[i]} typed={typed} at={i + 1} of={rows.length} />}
+            />
           </ul>
-          {indexed && <LetterIndex list={listRef} letters={[...firsts]} />}
+          {letters && <LetterIndex letters={[...letters.keys()]} jump={jump} />}
         </div>
       ) : (
-        <ul className={`ph-lib-grid ${model.filter === "artist" ? "ph-lib-grid--round" : ""}`} aria-label="Your library">
-          {rows.map((e) => (
-            <li key={rowKey(e)}>
-              <button type="button" className={`ph-card-tile ph-card-tile--fluid ${e.kind === "artist" ? "is-round" : ""}`} onClick={() => openEntry(e)}>
-                {e.liked || e.bookmarks || e.stats ? (
-                  <LikedCover fluid icon={e.liked ? "heart" : e.bookmarks ? "bookmark" : "stats"} />
-                ) : e.mix ? (
-                  <MixRowSleeve e={e} fluid />
-                ) : (
-                  <Art
-                    path={e.thumb}
-                    fluid
-                    requestSize={200}
-                    tint={e.tint}
-                    round={e.kind === "artist"}
-                    kind={e.kind}
-                    monogram={e.kind === "artist" ? e.title : undefined}
-                    sleeve={e.kind === "album" ? { title: e.title, artist: e.creator ?? "" } : undefined}
-                  />
-                )}
-                <span className="ph-card-tile__title">{e.title}</span>
-                <span className="ph-card-tile__sub">
-                  <RowGlyphs pinned={e.pinned && !e.liked} downloaded={e.downloaded} item={downloadItemOf(e)} albumId={e.kind === "album" ? e.id : undefined} />
-                  {phoneSubtitle(e, model.filter !== "all")}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <VirtualTiles
+          count={rows.length}
+          columns={round ? 3 : 2}
+          gap={round ? ROUND_TILE_GAP : TILE_GAP}
+          className={`ph-lib-grid ${round ? "ph-lib-grid--round" : ""}`}
+          label="Your library"
+          tileKey={(i) => rowKey(rows[i])}
+          renderTile={(i) => <LibTile e={rows[i]} typed={typed} />}
+        />
       )}
       {!model.loading && rows.length > 0 && model.filter === "all" && !model.downloaded.on && (
         <>
@@ -324,16 +321,18 @@ function DoctorRow() {
  * The A to Z index down the list's right edge: touch or drag along it and
  * the list jumps to that letter's first row.
  */
-function LetterIndex({ list, letters }: { list: React.RefObject<HTMLUListElement | null>; letters: string[] }) {
+function LetterIndex({ letters, jump }: { letters: string[]; jump: (letter: string) => void }) {
   const last = useRef("");
   const go = (clientY: number, el: HTMLElement) => {
-    const box = el.getBoundingClientRect();
-    const i = Math.min(letters.length - 1, Math.max(0, Math.floor(((clientY - box.top) / box.height) * letters.length)));
+    // Between the first letter and the last: the strip itself may be taller than they are.
+    const top = el.firstElementChild!.getBoundingClientRect().top;
+    const height = el.lastElementChild!.getBoundingClientRect().bottom - top;
+    const i = height > 0 ? Math.min(letters.length - 1, Math.max(0, Math.floor(((clientY - top) / height) * letters.length))) : -1;
     const l = letters[i];
     if (!l || l === last.current) return;
     last.current = l;
     tap();
-    list.current?.querySelector<HTMLElement>(`[data-letter="${l}"]`)?.scrollIntoView({ block: "start" });
+    jump(l);
   };
   return (
     <div
@@ -353,7 +352,7 @@ function LetterIndex({ list, letters }: { list: React.RefObject<HTMLUListElement
           type="button"
           className="ph-lib-index__letter"
           aria-label={`Jump to ${l}`}
-          onClick={() => list.current?.querySelector<HTMLElement>(`[data-letter="${l}"]`)?.scrollIntoView({ block: "start" })}
+          onClick={() => jump(l)}
         >
           {l}
         </button>
@@ -382,10 +381,39 @@ export function downloadItemOf(e: Pick<LibEntry, "kind" | "id" | "liked" | "mix"
   return e.kind === "album" || e.kind === "playlist" ? { kind: e.kind, id: e.id } : undefined;
 }
 
-function LibRow({ e, typed, letter }: { e: LibEntry; typed: boolean; letter?: string }) {
+/** One tile of the grid. */
+const LibTile = memo(function LibTile({ e, typed }: { e: LibEntry; typed: boolean }) {
+  return (
+    <button type="button" className={`ph-card-tile ph-card-tile--fluid ${e.kind === "artist" ? "is-round" : ""}`} onClick={() => openEntry(e)}>
+      {e.liked || e.bookmarks || e.stats ? (
+        <LikedCover fluid icon={e.liked ? "heart" : e.bookmarks ? "bookmark" : "stats"} />
+      ) : e.mix ? (
+        <MixRowSleeve e={e} fluid />
+      ) : (
+        <Art
+          path={e.thumb}
+          fluid
+          requestSize={200}
+          tint={e.tint}
+          round={e.kind === "artist"}
+          kind={e.kind}
+          monogram={e.kind === "artist" ? e.title : undefined}
+          sleeve={e.kind === "album" ? { title: e.title, artist: e.creator ?? "" } : undefined}
+        />
+      )}
+      <span className="ph-card-tile__title">{e.title}</span>
+      <span className="ph-card-tile__sub">
+        <RowGlyphs pinned={e.pinned && !e.liked} downloaded={e.downloaded} item={downloadItemOf(e)} albumId={e.kind === "album" ? e.id : undefined} />
+        {phoneSubtitle(e, typed)}
+      </span>
+    </button>
+  );
+});
+
+const LibRow = memo(function LibRow({ e, typed, at, of }: { e: LibEntry; typed: boolean; at: number; of: number }) {
   const round = e.kind === "artist";
   return (
-    <li data-letter={letter}>
+    <li aria-posinset={at} aria-setsize={of}>
       <button type="button" className="ph-lib-row" onClick={() => openEntry(e)} disabled={e.unavailable}>
         {e.liked || e.bookmarks || e.stats ? (
           <LikedCover size={56} icon={e.liked ? "heart" : e.bookmarks ? "bookmark" : "stats"} />
@@ -404,4 +432,4 @@ function LibRow({ e, typed, letter }: { e: LibEntry; typed: boolean; letter?: st
       </button>
     </li>
   );
-}
+});

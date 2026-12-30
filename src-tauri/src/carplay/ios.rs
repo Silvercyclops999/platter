@@ -6,8 +6,12 @@
 //! the library, which exists once the app has set up; a car that connects
 //! sooner sees "Loading" until [`attach`] fills the tabs.
 //!
+//! The tabs are kept once built and changed in place as the library, the
+//! signal or the playing song changes, so whoever is looking at one, or is
+//! a few lists in, stays where they are.
+//!
 //! Now Playing gets shuffle, repeat and a heart, and its Up next button
-//! lists the queue.
+//! lists the queue. Cars on iOS 27 get a search in the Library tab.
 
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
@@ -18,18 +22,24 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, ProtocolObject, Sel};
 use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_car_play::{
-    CPInterfaceController, CPListImageRowItem, CPListImageRowItemRowElement, CPListItem, CPListItemAccessoryType, CPListSection, CPListTemplate, CPListTemplateItem,
+    CPAlertAction, CPAlertActionStyle, CPAlertTemplate, CPInterfaceController, CPLimitableUserInterface, CPListImageRowItem, CPListImageRowItemRowElement, CPListItem, CPListItemAccessoryType, CPListSection, CPListTemplate, CPListTemplateItem,
     CPNowPlayingButton, CPNowPlayingImageButton, CPNowPlayingRepeatButton, CPNowPlayingShuffleButton,
-    CPNowPlayingTemplate, CPNowPlayingTemplateObserver, CPSelectableListItem, CPTabBarTemplate, CPTemplate,
+    CPNowPlayingTemplate, CPNowPlayingTemplateObserver, CPSearchTemplate, CPSearchTemplateDelegate, CPSelectableListItem,
+    CPSessionConfiguration, CPSessionConfigurationDelegate, CPTabBarTemplate, CPTemplate,
     CPTemplateApplicationScene, CPTemplateApplicationSceneDelegate, CPTemplateApplicationSceneSessionRoleApplication,
 };
 use objc2_foundation::{NSArray, NSData, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_ui_kit::{UIScene, UISceneConnectionOptions, UISceneDelegate, UISceneSession};
 use tauri::{AppHandle, Listener, Manager, Wry};
 
-use super::{CarAction, CarItem, CarList, CarRow, CarSection, Connect, ExplicitRows, Kept, NowKey, OnConnect, Reach, Tab};
+use super::{
+    CarAction, CarItem, CarList, CarRow, CarSection, Connect, ExplicitRows, Kept, NowKey, Offline, OnConnect, Playing, RadioPicks, Reach, Tab,
+    View,
+};
+use crate::audio::events::PlayerStatus;
 use crate::audio::player::PlayerHandle;
 use crate::audio::queue::Repeat;
+use crate::audio::source::{ContextKind, PlayContext};
 use crate::backend::Backends;
 use crate::backend::registry::BackendKind;
 use crate::db::DbHandle;
@@ -47,8 +57,39 @@ thread_local! {
     static CAR: RefCell<Option<Retained<CPInterfaceController>>> = const { RefCell::new(None) };
     /// What the tabs were last built for, so a change rebuilds them.
     static REACH: Cell<Option<Reach>> = const { Cell::new(None) };
+    /// The tabs showing, and what's in them.
+    static TABS: RefCell<Option<Tabs>> = const { RefCell::new(None) };
+    /// What the car limits while driving, once a car connected.
+    static LIMITS: RefCell<Option<Limits>> = const { RefCell::new(None) };
+    /// The search, once opened.
+    static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
     /// Now Playing's buttons and Up next observer, once set up.
     static NOW: RefCell<Option<NowButtons>> = const { RefCell::new(None) };
+}
+
+/// The four tabs' lists, and what they were last filled with.
+struct Tabs {
+    home: Retained<CPListTemplate>,
+    library: Retained<CPListTemplate>,
+    downloaded: Retained<CPListTemplate>,
+    radio: Retained<CPListTemplate>,
+    data: TabData,
+    marks: ExplicitRows,
+}
+
+/// The car's limits, and who hears about their changes (kept alive here:
+/// the configuration doesn't own its delegate).
+struct Limits {
+    session: Retained<CPSessionConfiguration>,
+    _delegate: Retained<LimitsDelegate>,
+}
+
+/// The search showing: its rows, for the one picked.
+struct Search {
+    /// Kept alive here: the template doesn't own its delegate.
+    _delegate: Retained<SearchDelegate>,
+    query: String,
+    rows: Vec<(Retained<CPListItem>, CarItem)>,
 }
 
 struct NowButtons {
@@ -70,6 +111,11 @@ struct Shown {
 }
 
 static SHOWN: parking_lot::Mutex<Option<Shown>> = parking_lot::const_mutex(None);
+/// The playing song, for the Radio tab.
+static PLAYING: parking_lot::Mutex<Option<Playing>> = parking_lot::const_mutex(None);
+/// This drive's albums on the Radio tab, and whether they were picked with
+/// no signal.
+static PICKS: parking_lot::Mutex<Option<(RadioPicks, bool)>> = parking_lot::const_mutex(None);
 
 /// When the car last left during this run, on both clocks, to tell a blink
 /// from a new drive ([`super::since_left`]).
@@ -112,7 +158,11 @@ define_class!(
             controller: &CPInterfaceController,
         ) {
             tracing::info!("CarPlay connected");
+            // A new car screen: nothing from the last one is on it.
+            left_the_car();
             CAR.with(|c| *c.borrow_mut() = Some(controller.retain()));
+            watch_limits();
+            *PICKS.lock() = None;
             show_tabs();
             resume_on_connect();
         }
@@ -125,6 +175,7 @@ define_class!(
         ) {
             tracing::info!("CarPlay disconnected");
             CAR.with(|c| *c.borrow_mut() = None);
+            left_the_car();
             *LAST_LEFT.lock() = Some((std::time::Instant::now(), std::time::SystemTime::now()));
             RESUMED.store(false, std::sync::atomic::Ordering::SeqCst);
         }
@@ -149,6 +200,73 @@ define_class!(
         #[unsafe(method(nowPlayingTemplateAlbumArtistButtonTapped:))]
         fn nowPlayingTemplateAlbumArtistButtonTapped(&self, _template: &CPNowPlayingTemplate) {
             show_now_album();
+        }
+    }
+);
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "PlatterCarPlayLimits"]
+    #[thread_kind = MainThreadOnly]
+    struct LimitsDelegate;
+
+    unsafe impl NSObjectProtocol for LimitsDelegate {}
+
+    #[allow(non_snake_case)]
+    unsafe impl CPSessionConfigurationDelegate for LimitsDelegate {
+        // Driving off or stopping: the tabs are laid out again for the rows
+        // the car shows now.
+        #[unsafe(method(sessionConfiguration:limitedUserInterfacesChanged:))]
+        fn sessionConfiguration_limitedUserInterfacesChanged(&self, _session: &CPSessionConfiguration, limits: CPLimitableUserInterface) {
+            tracing::info!(?limits, "CarPlay limits changed");
+            show_tabs();
+        }
+    }
+);
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "PlatterCarPlaySearch"]
+    #[thread_kind = MainThreadOnly]
+    struct SearchDelegate;
+
+    unsafe impl NSObjectProtocol for SearchDelegate {}
+
+    #[allow(non_snake_case)]
+    unsafe impl CPSearchTemplateDelegate for SearchDelegate {
+        #[unsafe(method(searchTemplate:updatedSearchText:completionHandler:))]
+        fn searchTemplate_updatedSearchText_completionHandler(
+            &self,
+            _template: &CPSearchTemplate,
+            text: &NSString,
+            done: &block2::DynBlock<dyn Fn(NonNull<NSArray<CPListItem>>)>,
+        ) {
+            search_for(text.to_string(), done);
+        }
+
+        #[unsafe(method(searchTemplate:selectedResult:completionHandler:))]
+        fn searchTemplate_selectedResult_completionHandler(
+            &self,
+            _template: &CPSearchTemplate,
+            item: &CPListItem,
+            done: &block2::DynBlock<dyn Fn()>,
+        ) {
+            let action = SEARCH.with(|s| {
+                let s = s.borrow();
+                let rows = &s.as_ref()?.rows;
+                rows.iter().find(|(r, _)| std::ptr::eq(&**r, item)).map(|(_, i)| i.action.clone())
+            });
+            done.call(());
+            if let Some(a) = action {
+                picked(&a);
+            }
+        }
+
+        // The keyboard's search button: the results as a list, without the
+        // keyboard over them.
+        #[unsafe(method(searchTemplateSearchButtonPressed:))]
+        fn searchTemplateSearchButtonPressed(&self, _template: &CPSearchTemplate) {
+            show_found();
         }
     }
 );
@@ -236,6 +354,11 @@ pub fn attach(app: &AppHandle<Wry>) {
             });
         });
     }
+    // New music, playlists, mixes or downloads.
+    for event in ["library://changed", "mixes://changed", crate::downloads::commands::EV_CHANGED] {
+        let a = app.clone();
+        app.listen_any(event, move |_| refresh_soon(&a));
+    }
     let a = app.clone();
     app.listen_any(crate::audio::events::EV_STATE, move |e| {
         let Ok(s) = serde_json::from_str::<Brief>(e.payload()) else { return };
@@ -248,10 +371,59 @@ pub fn attach(app: &AppHandle<Wry>) {
     });
 }
 
+/// Whether a car is connected (main thread).
+pub(super) fn connected() -> bool {
+    CAR.with(|c| c.borrow().is_some())
+}
+
+/// Forgets what was on a car's screen (main thread).
+fn left_the_car() {
+    TABS.with(|t| *t.borrow_mut() = None);
+    SEARCH.with(|s| *s.borrow_mut() = None);
+    REACH.with(|r| r.set(None));
+    COVER_ROWS.with(|m| m.borrow_mut().clear());
+    MARKABLE.with(|m| m.borrow_mut().clear());
+}
+
+/// The tabs are read again a moment from now; changes meanwhile are in that
+/// same read. Changes come in bursts (a scan, songs downloading).
+fn refresh_soon(app: &AppHandle<Wry>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    if WAITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        WAITING.store(false, Ordering::SeqCst);
+        // Does nothing with no car connected.
+        let _ = app.run_on_main_thread(show_tabs);
+    });
+}
+
+/// Starts listening to what the car limits while driving (main thread).
+fn watch_limits() {
+    if LIMITS.with(|l| l.borrow().is_some()) {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let delegate: Retained<LimitsDelegate> = {
+        let this = LimitsDelegate::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject's init on our own subclass.
+        unsafe { msg_send![super(this), init] }
+    };
+    // SAFETY: the documented initialiser, on the main thread; the delegate
+    // is kept with it.
+    let session = unsafe { CPSessionConfiguration::initWithDelegate(CPSessionConfiguration::alloc(), ProtocolObject::from_ref(&*delegate)) };
+    LIMITS.with(|l| *l.borrow_mut() = Some(Limits { session, _delegate: delegate }));
+}
+
 /// The parts of the player's state the buttons and the playing marks show.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Brief {
+    status: PlayerStatus,
     track: Option<BriefTrack>,
     shuffle: bool,
     repeat: Repeat,
@@ -264,7 +436,13 @@ struct Brief {
 struct BriefTrack {
     id: String,
     #[serde(default)]
+    title: String,
+    #[serde(default)]
     album_id: String,
+    #[serde(default)]
+    artist_id: String,
+    #[serde(default)]
+    artist_title: String,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -275,7 +453,7 @@ struct BriefQueue {
 
 #[derive(serde::Deserialize)]
 struct BriefContext {
-    kind: crate::audio::source::ContextKind,
+    kind: ContextKind,
     id: Option<String>,
 }
 
@@ -283,9 +461,18 @@ struct BriefContext {
 /// Capped: lists opened long ago drop off the front.
 const MARKED_MAX: usize = 800;
 
+/// A row that could be playing, and the tab it's on (None: a list opened
+/// from one).
+struct Markable {
+    tab: Option<Tab>,
+    row: Retained<CPListItem>,
+    item: CarItem,
+}
+
 thread_local! {
-    static MARKABLE: RefCell<std::collections::VecDeque<(Retained<CPListItem>, CarItem)>> =
-        const { RefCell::new(std::collections::VecDeque::new()) };
+    /// The tab whose rows are being built; None for an opened list.
+    static BUILDING: Cell<Option<Tab>> = const { Cell::new(None) };
+    static MARKABLE: RefCell<std::collections::VecDeque<Markable>> = const { RefCell::new(std::collections::VecDeque::new()) };
     static NOW_KEY: RefCell<NowKey> = RefCell::new(NowKey::default());
     /// Rows to give the explicit mark as the next list is built (read off
     /// the main thread with it; rows already shown keep theirs).
@@ -297,7 +484,7 @@ fn mark_rows() {
     NOW_KEY.with(|k| {
         let now = k.borrow();
         MARKABLE.with(|m| {
-            for (row, item) in m.borrow().iter() {
+            for Markable { row, item, .. } in m.borrow().iter() {
                 // SAFETY: a setter on our own row, on the main thread.
                 unsafe { row.setPlaying(super::is_playing(item, &now)) };
             }
@@ -311,6 +498,7 @@ fn playing_changed(app: &AppHandle<Wry>, s: Brief) {
         album_id: s.track.as_ref().map(|t| t.album_id.clone()).filter(|a| !a.is_empty()),
         track_id: s.track.as_ref().map(|t| t.id.clone()),
     };
+    let key_context = key.context.clone();
     let _ = app.run_on_main_thread(move || {
         let changed = NOW_KEY.with(|k| {
             let mut k = k.borrow_mut();
@@ -321,6 +509,15 @@ fn playing_changed(app: &AppHandle<Wry>, s: Brief) {
         if changed {
             mark_rows();
         }
+    });
+    if s.status == PlayerStatus::Playing {
+        super::siri_tell::playing(app, key_context.as_ref(), s.shuffle);
+    }
+    let playing = s.track.as_ref().map(|t| Playing {
+        track_id: t.id.clone(),
+        title: t.title.clone(),
+        artist_id: t.artist_id.clone(),
+        artist: t.artist_title.clone(),
     });
     let track = s.track.map(|t| t.id);
     let new_track = {
@@ -340,6 +537,9 @@ fn playing_changed(app: &AppHandle<Wry>, s: Brief) {
     };
     let _ = app.run_on_main_thread(show_buttons);
     if new_track {
+        *PLAYING.lock() = playing;
+        // The Radio tab's first stations, and what Home says you played.
+        refresh_soon(app);
         refresh_like(app, track);
     }
 }
@@ -367,11 +567,17 @@ pub(super) fn reach(app: &AppHandle<Wry>) -> Reach {
     super::reach(&plex.health(), plex.saved_sign_in(), others)
 }
 
+/// Signed out of Plex, whatever other servers are set up.
+pub(super) fn signed_out(app: &AppHandle<Wry>) -> bool {
+    app.try_state::<PlexState>().is_some_and(|plex| super::reach(&plex.health(), plex.saved_sign_in(), false) == Reach::SignedOut)
+}
+
 fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
 
 /// What the tabs show, read off the main thread.
+#[derive(Clone, PartialEq)]
 struct TabData {
     reach: Reach,
     /// The app isn't set up yet: every tab says "Loading".
@@ -382,7 +588,7 @@ struct TabData {
     radio: Vec<CarItem>,
 }
 
-fn read_tabs(app: Option<&AppHandle<Wry>>) -> TabData {
+fn read_tabs(app: Option<&AppHandle<Wry>>, room: usize) -> TabData {
     let Some(app) = app else {
         return TabData {
             reach: Reach::Online,
@@ -402,7 +608,7 @@ fn read_tabs(app: Option<&AppHandle<Wry>>) -> TabData {
     };
     let reach = reach(app);
     let sections = || {
-        db.read(super::home_sections).unwrap_or_else(|e| {
+        db.read(|c| super::home_sections(c, room)).unwrap_or_else(|e| {
             tracing::warn!("CarPlay home not read: {e}");
             Vec::new()
         })
@@ -412,6 +618,18 @@ fn read_tabs(app: Option<&AppHandle<Wry>>) -> TabData {
             header: None,
             rows: super::tab_rows(tab, reach, Vec::new).into_iter().map(CarRow::Item).collect(),
         }]
+    };
+    // The picks stay for the drive; made again when the signal comes or goes.
+    let radio = |kept: Option<&Kept>| {
+        let playing = PLAYING.lock().clone();
+        read("radio", &|c| {
+            let mut picks = PICKS.lock();
+            if picks.as_ref().is_none_or(|(p, offline)| p.is_empty() || *offline != kept.is_some()) {
+                *picks = Some((RadioPicks::draw(c, kept)?, kept.is_some()));
+            }
+            let p = picks.as_ref().map(|(p, _)| p.clone()).unwrap_or_default();
+            super::radio(c, playing.as_ref(), &p)
+        })
     };
     // Out of reach, the lists keep what plays from the phone (and, with the
     // setting off, say what needs a connection).
@@ -423,9 +641,9 @@ fn read_tabs(app: Option<&AppHandle<Wry>>) -> TabData {
             reach,
             loading: false,
             home: if home.is_empty() { message(Tab::Home) } else { home },
-            library: super::offline_tab(super::library(), &kept, only),
-            downloaded: read("downloads", &super::downloaded),
-            radio: super::offline_tab(read("radio", &|c| super::radio(c, None)), &kept, only),
+            library: super::offline_tab(super::library(can_search()), &kept, only),
+            downloaded: read("downloads", &|c| super::downloaded(c, room)),
+            radio: super::offline_tab(radio(Some(&kept)), &kept, only),
         };
     }
     // Home keeps its sections and its row of covers; a message (signed
@@ -438,9 +656,9 @@ fn read_tabs(app: Option<&AppHandle<Wry>>) -> TabData {
         reach,
         loading: false,
         home,
-        library: super::tab_rows(Tab::Library, reach, super::library),
-        downloaded: super::tab_rows(Tab::Downloaded, reach, || read("downloads", &super::downloaded)),
-        radio: super::tab_rows(Tab::Radio, reach, || read("radio", &|c| super::radio(c, None))),
+        library: super::tab_rows(Tab::Library, reach, || super::library(can_search())),
+        downloaded: super::tab_rows(Tab::Downloaded, reach, || read("downloads", &|c| super::downloaded(c, room))),
+        radio: super::tab_rows(Tab::Radio, reach, || radio(None)),
     }
 }
 
@@ -502,17 +720,15 @@ fn show_tabs() {
         return;
     }
     let asked = TABS_ASKED.fetch_add(1, Ordering::SeqCst) + 1;
+    let room = MainThreadMarker::new().map_or(super::LIST_SHORT, room);
     let Some(app) = APP.get().cloned() else {
-        build_tabs(read_tabs(None), asked);
+        build_tabs(read_tabs(None, room), ExplicitRows::default(), asked);
         return;
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let data = read_tabs(Some(&app));
+        let data = read_tabs(Some(&app), room);
         let marks = tab_marks(&app, &data);
-        let _ = app.run_on_main_thread(move || {
-            EXPLICIT.with(|e| *e.borrow_mut() = marks);
-            build_tabs(data, asked)
-        });
+        let _ = app.run_on_main_thread(move || build_tabs(data, marks, asked));
     });
 }
 
@@ -530,45 +746,115 @@ fn tab_marks(app: &AppHandle<Wry>, data: &TabData) -> ExplicitRows {
     })
 }
 
-/// Builds and shows the tab bar (main thread), unless a newer rebuild was
-/// asked for meanwhile.
-fn build_tabs(data: TabData, asked: u64) {
+/// Rows the car shows now; some cut lists short while driving.
+fn room(mtm: MainThreadMarker) -> usize {
+    // SAFETY: a class property, read on the main thread.
+    unsafe { CPListTemplate::maximumItemCount(mtm) }
+}
+
+fn plain_section(items: &[CarItem]) -> Vec<CarSection> {
+    vec![CarSection { header: None, rows: items.iter().cloned().map(CarRow::Item).collect() }]
+}
+
+/// Shows the tabs (main thread), unless a newer read was asked for
+/// meanwhile. The first time for a car they're built; after that, only the
+/// tabs that changed get their new rows, in place.
+fn build_tabs(data: TabData, marks: ExplicitRows, asked: u64) {
     if TABS_ASKED.load(std::sync::atomic::Ordering::SeqCst) != asked {
         return;
     }
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(controller) = CAR.with(|c| c.borrow().clone()) else { return };
     REACH.with(|r| r.set((!data.loading).then_some(data.reach)));
-    // The old tabs' rows are gone with them.
-    COVER_ROWS.with(|m| m.borrow_mut().clear());
-    MARKABLE.with(|m| m.borrow_mut().clear());
-    let home = sections_template(mtm, "Home", &data.home, data.loading);
-    // SAFETY: plain setters on a template we own.
-    unsafe {
-        home.setTabTitle(Some(&ns("Home")));
-        home.setTabImage(symbol_image("house").as_deref());
+    EXPLICIT.with(|e| *e.borrow_mut() = marks.clone());
+    let shown = TABS.with(|t| {
+        let mut t = t.borrow_mut();
+        let Some(tabs) = t.as_mut() else { return false };
+        update_tabs(mtm, tabs, data.clone(), marks.clone());
+        true
+    });
+    if shown {
+        return;
     }
-    let lists = [
-        ("Library", "books.vertical", data.library),
-        ("Downloaded", "arrow.down.circle", data.downloaded),
-        ("Radio", "dot.radiowaves.left.and.right", data.radio),
-    ];
-    let mut tabs: Vec<Retained<CPTemplate>> = vec![Retained::into_super(home)];
-    for (title, symbol, items) in lists {
-        let t = list_template(mtm, title, &items, data.loading);
+    let make = |tab: Tab, title: &str, symbol: &str, sections: &[CarSection]| {
+        let t = on_tab(tab, || sections_template(mtm, title, sections, data.loading));
         // SAFETY: plain setters on a template we own.
         unsafe {
             t.setTabTitle(Some(&ns(title)));
             t.setTabImage(symbol_image(symbol).as_deref());
         }
-        tabs.push(Retained::into_super(t));
-    }
+        t
+    };
+    let tabs = Tabs {
+        home: make(Tab::Home, "Home", "house", &data.home),
+        library: make(Tab::Library, "Library", "books.vertical", &plain_section(&data.library)),
+        downloaded: make(Tab::Downloaded, "Downloaded", "arrow.down.circle", &plain_section(&data.downloaded)),
+        radio: make(Tab::Radio, "Radio", "dot.radiowaves.left.and.right", &plain_section(&data.radio)),
+        data,
+        marks,
+    };
+    let bar: Vec<Retained<CPTemplate>> =
+        [&tabs.home, &tabs.library, &tabs.downloaded, &tabs.radio].into_iter().map(|t| Retained::into_super(t.clone())).collect();
     // SAFETY: CarPlay calls on the main thread with templates we built.
     unsafe {
-        let bar = CPTabBarTemplate::initWithTemplates(CPTabBarTemplate::alloc(mtm), &NSArray::from_retained_slice(&tabs));
-        controller.setRootTemplate_animated_completion(&bar, false, None);
+        let bar = CPTabBarTemplate::initWithTemplates(CPTabBarTemplate::alloc(mtm), &NSArray::from_retained_slice(&bar));
+        controller.setRootTemplate_animated_completion(&bar, false, Some(&logged("showing the tabs")));
     }
+    TABS.with(|t| *t.borrow_mut() = Some(tabs));
     set_up_now_playing(mtm);
+}
+
+/// Builds a tab's rows, so they're known as that tab's.
+fn on_tab<T>(tab: Tab, build: impl FnOnce() -> T) -> T {
+    BUILDING.with(|b| b.set(Some(tab)));
+    let out = build();
+    BUILDING.with(|b| b.set(None));
+    out
+}
+
+/// Gives the tabs that changed their new rows (main thread).
+fn update_tabs(mtm: MainThreadMarker, tabs: &mut Tabs, data: TabData, marks: ExplicitRows) {
+    let all = tabs.marks != marks || tabs.data.loading != data.loading;
+    let was = &tabs.data;
+    let changed = [
+        (Tab::Home, &tabs.home, all || was.home != data.home),
+        (Tab::Library, &tabs.library, all || was.library != data.library),
+        (Tab::Downloaded, &tabs.downloaded, all || was.downloaded != data.downloaded),
+        (Tab::Radio, &tabs.radio, all || was.radio != data.radio),
+    ];
+    for (tab, template, changed) in changed {
+        if !changed {
+            continue;
+        }
+        // The old rows go.
+        MARKABLE.with(|m| m.borrow_mut().retain(|r| r.tab != Some(tab)));
+        let plain;
+        let sections = match tab {
+            Tab::Home => {
+                // Only Home has rows of covers.
+                COVER_ROWS.with(|m| m.borrow_mut().clear());
+                &data.home
+            }
+            Tab::Library => {
+                plain = plain_section(&data.library);
+                &plain
+            }
+            Tab::Downloaded => {
+                plain = plain_section(&data.downloaded);
+                &plain
+            }
+            Tab::Radio => {
+                plain = plain_section(&data.radio);
+                &plain
+            }
+        };
+        let built = on_tab(tab, || list_sections(mtm, sections, data.loading));
+        // SAFETY: main thread, sections we own.
+        unsafe { template.updateSections(&NSArray::from_retained_slice(&built)) };
+        say_empty(template, built.is_empty());
+    }
+    tabs.data = data;
+    tabs.marks = marks;
 }
 
 /// Gives the shared Now Playing its buttons (shuffle, repeat, a heart) and
@@ -770,25 +1056,24 @@ fn symbol_image(name: &str) -> Option<Retained<objc2_ui_kit::UIImage>> {
 }
 
 fn list_template(mtm: MainThreadMarker, title: &str, items: &[CarItem], loading: bool) -> Retained<CPListTemplate> {
-    let section = CarSection { header: None, rows: items.iter().cloned().map(CarRow::Item).collect() };
-    sections_template(mtm, title, &[section], loading)
+    sections_template(mtm, title, &plain_section(items), loading)
 }
 
 fn sections_template(mtm: MainThreadMarker, title: &str, sections: &[CarSection], loading: bool) -> Retained<CPListTemplate> {
-    let empty = sections.iter().all(|s| s.rows.is_empty());
     let built = list_sections(mtm, sections, loading);
     // SAFETY: a template made from sections we own.
-    unsafe {
-        let t = CPListTemplate::initWithTitle_sections(
-            CPListTemplate::alloc(mtm),
-            Some(&ns(title)),
-            &NSArray::from_retained_slice(&built),
-        );
-        if !loading && empty {
-            t.setEmptyViewTitleVariants(&NSArray::from_retained_slice(&[ns("Nothing here yet")]));
-        }
-        t
-    }
+    let t = unsafe {
+        CPListTemplate::initWithTitle_sections(CPListTemplate::alloc(mtm), Some(&ns(title)), &NSArray::from_retained_slice(&built))
+    };
+    say_empty(&t, built.is_empty());
+    t
+}
+
+/// What a list with no rows says.
+fn say_empty(t: &CPListTemplate, empty: bool) {
+    let said: &[Retained<NSString>] = if empty { &[ns("Nothing here yet")] } else { &[] };
+    // SAFETY: a setter on our own template, on the main thread.
+    unsafe { t.setEmptyViewTitleVariants(&NSArray::from_retained_slice(said)) };
 }
 
 fn list_sections(mtm: MainThreadMarker, sections: &[CarSection], loading: bool) -> Vec<Retained<CPListSection>> {
@@ -962,7 +1247,8 @@ fn text_row(mtm: MainThreadMarker, text: &str, detail: Option<&str>) -> Retained
     }
 }
 
-fn row(mtm: MainThreadMarker, item: &CarItem) -> Retained<CPListItem> {
+/// A row's text, cover and explicit mark, with nothing to pick yet.
+fn plain_row(mtm: MainThreadMarker, item: &CarItem) -> Retained<CPListItem> {
     let r = text_row(mtm, &item.title, item.subtitle.as_deref());
     if EXPLICIT.with(|e| e.borrow().marks(item)) {
         // SAFETY: CPListItem's explicitContent setter (iOS 14), on our own
@@ -972,8 +1258,16 @@ fn row(mtm: MainThreadMarker, item: &CarItem) -> Retained<CPListItem> {
     if let (Some(thumb), Some(app)) = (&item.thumb, APP.get()) {
         load_art(app, thumb.clone(), OnMain(r.clone()));
     }
+    if matches!(item.action, CarAction::Open(_)) {
+        // SAFETY: a setter on our own row, on the main thread.
+        unsafe { r.setAccessoryType(CPListItemAccessoryType::DisclosureIndicator) };
+    }
+    r
+}
+
+fn row(mtm: MainThreadMarker, item: &CarItem) -> Retained<CPListItem> {
+    let r = plain_row(mtm, item);
     let action = item.action.clone();
-    let opens = matches!(action, CarAction::Open(_));
     if matches!(
         action,
         CarAction::Play(_) | CarAction::Shuffle(_) | CarAction::Open(CarList::Songs { .. }) | CarAction::PlayFrom { .. }
@@ -985,7 +1279,7 @@ fn row(mtm: MainThreadMarker, item: &CarItem) -> Retained<CPListItem> {
             if m.len() >= MARKED_MAX {
                 m.pop_front();
             }
-            m.push_back((r.clone(), item.clone()));
+            m.push_back(Markable { tab: BUILDING.with(Cell::get), row: r.clone(), item: item.clone() });
         });
     }
     if action == CarAction::Info {
@@ -1000,13 +1294,8 @@ fn row(mtm: MainThreadMarker, item: &CarItem) -> Retained<CPListItem> {
             }
         },
     );
-    // SAFETY: setters on our own row; the handler is copied by CarPlay.
-    unsafe {
-        if opens {
-            r.setAccessoryType(CPListItemAccessoryType::DisclosureIndicator);
-        }
-        r.setHandler(Some(&handler));
-    }
+    // SAFETY: a setter on our own row; the handler is copied by CarPlay.
+    unsafe { r.setHandler(Some(&handler)) };
     r
 }
 
@@ -1107,18 +1396,19 @@ fn picked(action: &CarAction) {
             }
         }
         CarAction::Info => {}
+        CarAction::Search => open_search(),
         CarAction::ShuffleLibrary => {
             let offline = REACH.with(Cell::get) == Some(Reach::Unreachable);
             let player = app.state::<PlayerHandle>().inner().clone();
             let db = app.state::<DbHandle>().inner().clone();
             tauri::async_runtime::spawn(async move {
                 let read = if offline { super::shuffle_downloads_context } else { super::shuffle_library_context };
-                let ctx = match db.read_async(read).await {
-                    Ok(c) => c,
-                    Err(e) => return tracing::warn!("CarPlay shuffle not read: {e}"),
+                let played = match db.read_async(read).await {
+                    Ok(ctx) => player.play_context_from(ctx, None, None, Some(true)).await,
+                    Err(e) => Err(e),
                 };
-                if let Err(e) = player.play_context_from(ctx, None, None, Some(true)).await {
-                    tracing::warn!("CarPlay play failed: {e}");
+                if let Err(e) = played {
+                    wouldnt_play(&e);
                 }
             });
             show_now_playing();
@@ -1136,12 +1426,172 @@ fn picked(action: &CarAction) {
             };
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = player.play_context_from(ctx, start, index, shuffle).await {
-                    tracing::warn!("CarPlay play failed: {e}");
+                    wouldnt_play(&e);
+                }
+            });
+            show_now_playing();
+        }
+        CarAction::PlaySong { album_id, track_id } => {
+            let player = app.state::<PlayerHandle>().inner().clone();
+            let ctx = PlayContext { kind: ContextKind::Album, id: Some(album_id.clone()), track_ids: None };
+            let start = Some(track_id.clone());
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = player.play_context_from(ctx, start, None, Some(false)).await {
+                    wouldnt_play(&e);
                 }
             });
             show_now_playing();
         }
     }
+}
+
+/// A picked row didn't play: says so on the car's screen, where otherwise
+/// nothing would happen.
+fn wouldnt_play(e: &crate::error::AppError) {
+    tracing::warn!("CarPlay play failed: {e}");
+    let Some(app) = APP.get() else { return };
+    let _ = app.run_on_main_thread(|| {
+        let offline = REACH.with(Cell::get) == Some(Reach::Unreachable);
+        say(super::wont_play(offline));
+    });
+}
+
+/// A message over what's showing, with an OK (main thread). The car picks
+/// the longest of the two that fits.
+fn say(said: [&str; 2]) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(controller) = CAR.with(|c| c.borrow().clone()) else { return };
+    let c = controller.clone();
+    let ok = RcBlock::new(move |_: NonNull<CPAlertAction>| {
+        // SAFETY: CarPlay calls the handler on the main thread.
+        unsafe { c.dismissTemplateAnimated_completion(true, Some(&logged("closing a message"))) };
+    });
+    // SAFETY: an alert made on the main thread from strings and an action we
+    // own; a refusal (another message is up) comes to the completion.
+    unsafe {
+        let action = CPAlertAction::initWithTitle_style_handler(CPAlertAction::alloc(), &ns("OK"), CPAlertActionStyle::Default, RcBlock::as_ptr(&ok));
+        let alert = CPAlertTemplate::initWithTitleVariants_actions(
+            CPAlertTemplate::alloc(mtm),
+            &NSArray::from_retained_slice(&said.map(ns)),
+            &NSArray::from_retained_slice(&[action]),
+        );
+        controller.presentTemplate_animated_completion(&alert, true, Some(&logged("showing a message")));
+    }
+}
+
+/// Whether this iPhone lets a music app search in the car: from iOS 27.
+/// Showing a search before that ends the app.
+fn can_search() -> bool {
+    objc2::available!(ios = 27.0)
+}
+
+/// Opens the search, or says to ask Siri while the car hides the keyboard
+/// (main thread).
+fn open_search() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(controller) = CAR.with(|c| c.borrow().clone()) else { return };
+    if !can_search() {
+        return;
+    }
+    let no_keyboard = LIMITS.with(|l| {
+        // SAFETY: a property of the session, on the main thread.
+        l.borrow().as_ref().is_some_and(|l| unsafe { l.session.limitedUserInterfaces() }.contains(CPLimitableUserInterface::Keyboard))
+    });
+    if no_keyboard {
+        say(super::NO_KEYBOARD);
+        return;
+    }
+    let delegate: Retained<SearchDelegate> = {
+        let this = SearchDelegate::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject's init on our own subclass.
+        unsafe { msg_send![super(this), init] }
+    };
+    // SAFETY: a template made on the main thread; its delegate is kept with
+    // it in SEARCH.
+    let template = unsafe {
+        let t = CPSearchTemplate::new(mtm);
+        t.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        t
+    };
+    SEARCH.with(|s| {
+        *s.borrow_mut() = Some(Search { _delegate: delegate, query: String::new(), rows: Vec::new() });
+    });
+    // CarPlay throws at a screen it doesn't allow an app; the car stays as
+    // it is then.
+    let shown = objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: main thread, our template.
+        unsafe { push(&controller, &template) }
+    }));
+    if let Err(e) = shown {
+        tracing::warn!("CarPlay search refused: {e:?}");
+        say(super::NO_KEYBOARD);
+    }
+}
+
+/// CarPlay's block for a search's results, handed to a background task and
+/// back.
+struct Results(RcBlock<dyn Fn(NonNull<NSArray<CPListItem>>)>);
+// SAFETY: taken on the main thread and only called there again (inside
+// `run_on_main_thread`); the task in between just carries it.
+unsafe impl Send for Results {}
+
+impl Results {
+    fn give(self, rows: &[Retained<CPListItem>]) {
+        self.0.call((NonNull::from(&*NSArray::from_retained_slice(rows)),));
+    }
+}
+
+/// Looks up what's typed off the main thread and gives CarPlay the rows.
+/// Every search asked for is answered; one typed past already with the rows
+/// showing.
+fn search_for(query: String, done: &block2::DynBlock<dyn Fn(NonNull<NSArray<CPListItem>>)>) {
+    let done = Results(done.copy());
+    let Some(app) = APP.get().cloned() else { return done.give(&[]) };
+    SEARCH.with(|s| {
+        if let Some(s) = s.borrow_mut().as_mut() {
+            s.query = query.clone();
+        }
+    });
+    let offline = REACH.with(Cell::get) == Some(Reach::Unreachable);
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = app.state::<DbHandle>().inner().clone();
+        let offline = offline.then(|| offline_view(&app, &db));
+        let items = super::search_rows(&db, &query, offline.as_ref()).unwrap_or_else(|e| {
+            tracing::warn!("CarPlay search failed: {e}");
+            Vec::new()
+        });
+        let marks = db.read(|c| super::explicit_rows(c, &items)).unwrap_or_default();
+        let _ = app.run_on_main_thread(move || {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            let rows = SEARCH.with(|s| {
+                let mut s = s.borrow_mut();
+                let s = s.as_mut()?;
+                if s.query == query {
+                    EXPLICIT.with(|e| *e.borrow_mut() = marks);
+                    s.rows = items.into_iter().map(|i| (plain_row(mtm, &i), i)).collect();
+                }
+                Some(s.rows.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>())
+            });
+            done.give(&rows.unwrap_or_default());
+        });
+    });
+}
+
+/// The search's results as a list (main thread).
+fn show_found() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(controller) = CAR.with(|c| c.borrow().clone()) else { return };
+    let found = SEARCH.with(|s| s.borrow().as_ref().map(|s| (s.query.clone(), s.rows.iter().map(|(_, i)| i.clone()).collect::<Vec<_>>())));
+    let Some((query, items)) = found.filter(|(_, i)| !i.is_empty()) else { return };
+    let t = list_template(mtm, query.trim(), &items, false);
+    // SAFETY: main thread, our template.
+    unsafe { push(&controller, &t) };
+}
+
+/// What plays with no signal, and whether the rest shows (blocking: off the
+/// main thread).
+fn offline_view(app: &AppHandle<Wry>, db: &DbHandle) -> Offline {
+    Offline { kept: db.read(Kept::read).unwrap_or_default(), only: offline_only(app) }
 }
 
 /// A list showing in the car, handed to a background task and back; it is
@@ -1160,14 +1610,9 @@ fn open_list(app: &AppHandle<Wry>, which: &CarList, page: usize, turn: Option<us
     let which = which.clone();
     let offline = REACH.with(Cell::get) == Some(Reach::Unreachable);
     let mtm = MainThreadMarker::new();
-    // Rows the car shows now; some cut lists short while driving. A class
-    // property, read on the main thread (list handlers run there).
-    let room = match (turn, mtm) {
-        (Some(room), _) => room,
-        // SAFETY: main thread.
-        (None, Some(mtm)) => unsafe { CPListTemplate::maximumItemCount(mtm) },
-        (None, None) => super::LIST_SHORT,
-    };
+    // Read on the main thread (list handlers run there).
+    let now = mtm.map_or(super::LIST_SHORT, room);
+    let (page, room) = turn.map_or((page, now), |laid_out| super::turned_to(page, laid_out, now));
     // The list whose Older, Newer, More or letter row was picked: the one
     // showing now. Only it gets the new page.
     let showing = match (turn, mtm) {
@@ -1181,15 +1626,15 @@ fn open_list(app: &AppHandle<Wry>, which: &CarList, page: usize, turn: Option<us
     };
     tauri::async_runtime::spawn_blocking(move || {
         let db = app.state::<DbHandle>();
-        let liked_min = crate::settings::load(&db).liked_min_rating();
-        let mut items = db.read(|c| super::page(c, &which, liked_min, page, room)).unwrap_or_else(|e| {
+        let view = View {
+            liked_min: crate::settings::load(&db).liked_min_rating(),
+            room,
+            offline: offline.then(|| offline_view(&app, &db)),
+        };
+        let items = db.read(|c| super::page(c, &which, &view, page)).unwrap_or_else(|e| {
             tracing::warn!("CarPlay list not read: {e}");
             Vec::new()
         });
-        if offline {
-            let kept = db.read(Kept::read).unwrap_or_default();
-            items = super::offline_rows(items, &kept, offline_only(&app));
-        }
         let marks = db.read(|c| super::explicit_rows(c, &items)).unwrap_or_default();
         let _ = app.run_on_main_thread(move || {
             EXPLICIT.with(|e| *e.borrow_mut() = marks);
@@ -1205,8 +1650,7 @@ fn open_list(app: &AppHandle<Wry>, which: &CarList, page: usize, turn: Option<us
                 if !top.is_some_and(|t| std::ptr::eq(&*t, list_t)) {
                     return;
                 }
-                let section = CarSection { header: None, rows: items.into_iter().map(CarRow::Item).collect() };
-                let sections = list_sections(mtm, &[section], false);
+                let sections = list_sections(mtm, &plain_section(&items), false);
                 // SAFETY: main thread, sections we own.
                 unsafe { list.updateSections(&NSArray::from_retained_slice(&sections)) };
                 return;

@@ -100,9 +100,11 @@ pub fn now_playing_for(state: &PlayerState) -> Option<NowPlaying> {
     })
 }
 
-fn playback_for(status: PlayerStatus, has_track: bool, pos: u64) -> Playback {
+fn playback_for(status: PlayerStatus, waiting: bool, has_track: bool, pos: u64) -> Playback {
     match status {
         _ if !has_track => Playback::Stopped,
+        // Out of reach: the time stands still, and Play tries again.
+        _ if waiting => Playback::Paused(pos),
         PlayerStatus::Playing | PlayerStatus::Loading | PlayerStatus::Buffering => Playback::Playing(pos),
         PlayerStatus::Paused => Playback::Paused(pos),
         PlayerStatus::Idle | PlayerStatus::Error => Playback::Stopped,
@@ -203,13 +205,13 @@ impl Controller {
             self.track_id = state.track.as_ref().map(|t| t.id.clone());
             self.thumb = state.track.as_ref().and_then(|t| t.thumb.clone());
             self.now = now_playing_for(state);
-            self.playback = playback_for(state.status, self.track_id.is_some(), state.position_ms);
+            self.playback = playback_for(state.status, state.waiting, self.track_id.is_some(), state.position_ms);
             if self.attach(at) {
                 return;
             }
         }
         let id = state.track.as_ref().map(|t| t.id.clone());
-        let playback = playback_for(state.status, id.is_some(), state.position_ms);
+        let playback = playback_for(state.status, state.waiting, id.is_some(), state.position_ms);
         if id != self.track_id {
             self.track_id = id;
             self.thumb = state.track.as_ref().and_then(|t| t.thumb.clone());
@@ -405,6 +407,7 @@ pub(crate) mod tests {
             smart_contexts: vec![],
             smooth_transitions: false,
             resumed_at_ms: None,
+            waiting: false,
         }
     }
 

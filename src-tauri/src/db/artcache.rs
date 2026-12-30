@@ -47,6 +47,12 @@ const BLANK_MAX_BYTES_PER_PIXEL: f64 = 0.15;
 const BLANK_WHITE: u8 = 235;
 /// What's kept for a blank image: a few bytes, so eviction and Clear count it.
 const BLANK_BYTES: &[u8] = b"blank";
+/// Covers shown are noted in memory and written to the index this many at a
+/// time: a library scrolled past shows hundreds, and a write for each one
+/// keeps the disk (and a phone's battery) busy for nothing.
+const TOUCHES_KEPT: usize = 64;
+/// Fewer than that are written after this long.
+const TOUCHES_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// How far a pixel may stray from the first (JPEG noise) and still be the same colour.
 const BLANK_TOLERANCE: i16 = 12;
 
@@ -90,6 +96,8 @@ struct Inner {
     clock: AtomicI64,
     fetcher: Arc<dyn ArtFetcher>,
     inflight: Mutex<HashMap<String, SharedFetch>>,
+    /// Covers shown since the index was last told (key → access stamp).
+    touched: Mutex<HashMap<String, i64>>,
     #[cfg(test)]
     fail_writes: std::sync::atomic::AtomicU32,
 }
@@ -177,6 +185,7 @@ impl ArtCache {
                 clock: AtomicI64::new(clock + 1),
                 fetcher,
                 inflight: Mutex::new(HashMap::new()),
+                touched: Mutex::new(HashMap::new()),
                 #[cfg(test)]
                 fail_writes: std::sync::atomic::AtomicU32::new(0),
             }),
@@ -219,15 +228,13 @@ impl ArtCache {
             .inner
             .index
             .lock()
-            .query_row("SELECT file, content_type FROM art WHERE key = ?1", [key], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .prepare_cached("SELECT file, content_type FROM art WHERE key = ?1")?
+            .query_row([key], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         let Some((file, content_type)) = row else { return Ok(None) };
         match std::fs::read(self.inner.dir.join(&file)) {
             Ok(bytes) => {
-                let t = self.tick();
-                self.inner.index.lock().execute("UPDATE art SET last_access = ?2 WHERE key = ?1", params![key, t])?;
+                self.touch(key);
                 Ok(Some(ArtBytes { bytes: Bytes::from(bytes), content_type }))
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -236,6 +243,51 @@ impl ArtCache {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Note that a cover was shown.
+    fn touch(&self, key: &str) {
+        let t = self.tick();
+        let (first, full) = {
+            let mut touched = self.inner.touched.lock();
+            let first = touched.is_empty();
+            touched.insert(key.to_owned(), t);
+            (first, touched.len() >= TOUCHES_KEPT)
+        };
+        if full {
+            self.write_touches();
+        } else if first && let Ok(rt) = tokio::runtime::Handle::try_current() {
+            // A few covers (a Home that always shows the same ones) are written too, a little later.
+            let me = self.clone();
+            rt.spawn(async move {
+                tokio::time::sleep(TOUCHES_WAIT).await;
+                let _ = tokio::task::spawn_blocking(move || me.write_touches()).await;
+            });
+        }
+    }
+
+    /// Tell the index what was shown, in one write. When it can't be written
+    /// only the order covers are dropped in suffers, so nothing fails for it.
+    fn write_touches(&self) {
+        let touched = std::mem::take(&mut *self.inner.touched.lock());
+        if !touched.is_empty()
+            && let Err(e) = self.save_touches(&touched)
+        {
+            tracing::warn!("art cache: what was shown wasn't saved: {e}");
+        }
+    }
+
+    fn save_touches(&self, touched: &HashMap<String, i64>) -> AppResult<()> {
+        let mut idx = self.inner.index.lock();
+        let tx = idx.transaction()?;
+        {
+            let mut st = tx.prepare_cached("UPDATE art SET last_access = max(last_access, ?2) WHERE key = ?1")?;
+            for (key, t) in touched {
+                st.execute(params![key, t])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     fn forget(&self, key: &str) -> AppResult<()> {
@@ -288,6 +340,9 @@ impl ArtCache {
 
     /// Evict least recently used entries until the total is ≤ `target`.
     fn evict_to(&self, target: u64) -> AppResult<()> {
+        if self.size() > target {
+            self.write_touches();
+        }
         while self.size() > target {
             let victims: Vec<(String, String, i64)> = {
                 let idx = self.inner.index.lock();
@@ -509,7 +564,8 @@ pub fn respond(cache: ArtCache, uri: String, responder: tauri::UriSchemeResponde
                     .header(header::CONTENT_TYPE, art.content_type)
                     .header(header::CACHE_CONTROL, "max-age=31536000, immutable")
                     .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                    .body(art.bytes.to_vec()),
+                    // The bytes were just read for this answer: handed over, not copied.
+                    .body(Vec::from(art.bytes)),
                 Err(e) => {
                     let status = match e {
                         AppError::NotFound(_) => StatusCode::NOT_FOUND,
@@ -677,6 +733,43 @@ mod tests {
         let big = ArtCache::open(dir.path().join("big"), 10, f.clone()).unwrap();
         assert_eq!(big.get_or_fetch("/x", 1, 1).await.unwrap().bytes.len(), 1000);
         assert_eq!(big.size(), 0);
+    }
+
+    #[tokio::test]
+    async fn what_was_shown_is_written_a_batch_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = fetcher(10, 0);
+        let c = ArtCache::open(dir.path(), DEFAULT_CAP_BYTES, f.clone()).unwrap();
+        let path = |i: usize| format!("/{i}");
+        for i in 0..=TOUCHES_KEPT {
+            c.get_or_fetch(&path(i), 10, 10).await.unwrap();
+        }
+        let stamp = |i: usize| -> i64 {
+            let k = cache_key(&path(i), 10, 10);
+            c.inner.index.lock().query_row("SELECT last_access FROM art WHERE key = ?1", [k], |r| r.get(0)).unwrap()
+        };
+        let before = stamp(0);
+        for i in 0..TOUCHES_KEPT - 1 {
+            c.get_or_fetch(&path(i), 10, 10).await.unwrap();
+        }
+        assert_eq!(stamp(0), before, "only noted so far");
+        c.get_or_fetch(&path(TOUCHES_KEPT - 1), 10, 10).await.unwrap();
+        assert!(stamp(0) > before, "the batch was written");
+        assert!(stamp(TOUCHES_KEPT) < stamp(0), "the one not shown again is now the oldest");
+    }
+
+    #[tokio::test]
+    async fn a_cover_still_shows_when_its_access_cannot_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ArtCache::open(dir.path(), DEFAULT_CAP_BYTES, fetcher(10, 0)).unwrap();
+        for i in 0..TOUCHES_KEPT {
+            c.get_or_fetch(&format!("/{i}"), 10, 10).await.unwrap();
+        }
+        c.inner.index.lock().pragma_update(None, "query_only", true).unwrap();
+        for i in 0..TOUCHES_KEPT {
+            assert!(c.lookup(&format!("/{i}"), 10, 10).unwrap().is_some());
+        }
+        assert!(c.inner.touched.lock().is_empty(), "the batch was tried and dropped");
     }
 
     #[tokio::test]

@@ -24,7 +24,8 @@ type Ids = { title: string; desc: string };
 /** Same shape as the Settings page's rows. */
 export interface HifiRow {
   key: string;
-  section: "Sound";
+  section: "Playback and sound";
+  group: "Sound";
   more?: string;
   title: string;
   description: string;
@@ -299,7 +300,8 @@ export function hifiRows(): HifiRow[] {
   return [
     {
       key: "tuneHeadphones",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Tune for my headphones",
       description: "Known headphones get their measured correction when they start playing. This device only.",
       more:
@@ -308,7 +310,8 @@ export function hifiRows(): HifiRow[] {
     },
     {
       key: "headphoneCorrection",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Headphone correction",
       description: "Evens out your headphones' sound with a measured profile. This device only.",
       more:
@@ -319,7 +322,8 @@ export function hifiRows(): HifiRow[] {
     },
     {
       key: "bitPerfectOutputs",
-      section: "Sound",
+      section: "Playback and sound",
+      group: "Sound",
       title: "Bit-perfect output",
       description: "Sends music to this output exactly as it is in the file. This device only.",
       more:

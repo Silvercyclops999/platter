@@ -139,11 +139,13 @@
   border-radius: 50%;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
 }
+.detail-header .detail-header__art.mix-circles .mix-circles__item .art { border-radius: 50%; }
 .mix-circles__item + .mix-circles__item { margin-left: -24px; }
 .mix-circles__item--seed { width: 140px; position: relative; z-index: 1; }
 .detail-header--compact .mix-circles { width: 190px; }
 .detail-header--compact .mix-circles__item { width: 70px; }
 .detail-header--compact .mix-circles__item--seed { width: 90px; }
+.detail-header--compact .mix-circles .mix-circles__item .art { width: 100% !important; height: 100% !important; }
 
 /* Top songs: a grid of four covers. */
 .mix-cover {

@@ -11,11 +11,17 @@
 //! Every body transfer goes through the player's [`TransferGate`] (one
 //! transfer at a time). A preempted fetch drops its connection and resumes
 //! by `Range` once it gets the gate back; that is not counted as a failure.
+//!
+//! A lost connection is only given up on once the reader has run out of
+//! bytes: with minutes still buffered, a dead spot shorter than that is never
+//! heard. When the server is reached another way now (home Wi-Fi to mobile
+//! data), [`Follow`] says where, and the rest of the file comes from there.
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures::future::BoxFuture;
 use parking_lot::{Condvar, Mutex};
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_RANGE, HeaderMap, HeaderName, HeaderValue, RANGE};
@@ -35,7 +41,7 @@ pub struct HttpConfig {
     pub max_ahead: usize,
     /// Keep at most this many bytes behind the reader (for cheap back-seeks).
     pub keep_behind: usize,
-    /// Give up after failing this long without receiving a byte.
+    /// Give up after failing this long with nothing left for the reader.
     pub retry_window: Duration,
     /// First retry delay; doubles up to `max_backoff`.
     pub min_backoff: Duration,
@@ -71,6 +77,17 @@ impl Default for HttpConfig {
 /// A server that answers 500 this many times before any sound came won't
 /// send this file: it's reachable, so the song has to come another way.
 const REFUSALS: u32 = 3;
+
+/// Failing this long, tries come further apart ([`SLOW_BACKOFF`] times the
+/// usual longest wait): the song is still playing from what's buffered.
+const SLOW_AFTER: Duration = Duration::from_secs(60);
+const SLOW_BACKOFF: u32 = 5;
+/// The longest a failed transfer waits to hear where the server is now.
+const FOLLOW_WAIT: Duration = Duration::from_secs(4);
+
+/// Asked after each failed transfer: where the same bytes are now, when the
+/// server is reached at another address than the one given (None: no change).
+pub type Follow = Arc<dyn Fn(StreamSource) -> BoxFuture<'static, Option<StreamSource>> + Send + Sync>;
 
 /// Builds the HTTP client used for streaming and pre-caching.
 pub fn http_client() -> reqwest::Client {
@@ -108,6 +125,8 @@ struct State {
     base: u64,
     data: Vec<u8>,
     read_pos: u64,
+    /// Where the reader is, or the place past the fetched bytes it waits for.
+    wanted: u64,
     total: Option<u64>,
     /// The fetch for the current generation reached the end of the file.
     eof: bool,
@@ -132,6 +151,11 @@ struct State {
 }
 
 impl State {
+    /// The file's end was asked for and hasn't come (or failed) yet.
+    fn tail_pending(&self) -> bool {
+        self.tail_requested && self.tail.is_none() && !self.tail_failed
+    }
+
     fn end(&self) -> u64 {
         self.base + self.data.len() as u64
     }
@@ -142,6 +166,8 @@ impl State {
 
 struct Shared {
     st: Mutex<State>,
+    /// Where the bytes come from now ([`Follow`] can move it).
+    src: Mutex<Arc<StreamSource>>,
     cv: Condvar,
     /// Wakes the fetch task (reader progressed, restart, close).
     wake: Notify,
@@ -170,7 +196,6 @@ pub struct HttpSource {
     pos: u64,
     handle: Handle,
     client: reqwest::Client,
-    src: Arc<StreamSource>,
     cfg: HttpConfig,
     gate: Arc<TransferGate>,
     prio: PriorityCell,
@@ -201,23 +226,37 @@ impl HttpSource {
         gate: Arc<TransferGate>,
         prio: PriorityCell,
     ) -> AppResult<Self> {
+        Self::open_following(handle, client, src, cfg, gate, prio, None)
+    }
+
+    /// Like [`Self::open`], moving to the server's new address when `follow`
+    /// names one.
+    pub fn open_following(
+        handle: Handle,
+        client: reqwest::Client,
+        src: StreamSource,
+        cfg: HttpConfig,
+        gate: Arc<TransferGate>,
+        prio: PriorityCell,
+        follow: Option<Follow>,
+    ) -> AppResult<Self> {
         let shared = Arc::new(Shared {
             st: Mutex::new(State {
                 total: src.size,
                 ..Default::default()
             }),
+            src: Mutex::new(Arc::new(src)),
             cv: Condvar::new(),
             wake: Notify::new(),
             abort: Notify::new(),
         });
-        let src = Arc::new(src);
         handle.spawn(fetch_task(
             shared.clone(),
             client.clone(),
-            src.clone(),
             cfg.clone(),
             gate.clone(),
             prio.clone(),
+            follow,
         ));
         let mut deadline = Instant::now() + cfg.open_timeout;
         {
@@ -259,7 +298,6 @@ impl HttpSource {
             pos: 0,
             handle,
             client,
-            src,
             cfg,
             gate,
             prio,
@@ -286,10 +324,12 @@ impl HttpSource {
             return;
         }
         st.tail_requested = true;
+        // Only one transfer runs at a time, so the stream steps aside:
+        // waiting for it would mean waiting for the whole file.
+        self.shared.abort.notify_one();
         let start = total.saturating_sub(self.cfg.tail_bytes);
         let shared = self.shared.clone();
         let client = self.client.clone();
-        let src = self.src.clone();
         let gate = self.gate.clone();
         let prio = self.prio.clone();
         self.handle.spawn(async move {
@@ -299,6 +339,7 @@ impl HttpSource {
                     return;
                 }
                 let permit = gate.acquire(&prio).await;
+                let src = shared.src.lock().clone();
                 tokio::select! {
                     r = fetch_range(&client, &src, start, Some(total - 1)) => {
                         attempts += 1;
@@ -323,6 +364,8 @@ impl HttpSource {
                 _ => st.tail_failed = true,
             }
             shared.cv.notify_all();
+            drop(st);
+            shared.wake.notify_one();
         });
     }
 }
@@ -371,6 +414,7 @@ impl Read for HttpSource {
                 buf[..n].copy_from_slice(&st.data[off..off + n]);
                 self.pos += n as u64;
                 st.read_pos = self.pos;
+                st.wanted = self.pos;
                 drop(st);
                 self.shared.wake.notify_one();
                 return Ok(n);
@@ -409,6 +453,7 @@ impl Read for HttpSource {
                 st.idle = false;
                 self.shared.abort.notify_one();
             }
+            st.wanted = pos;
             // The reader is waiting: make sure the fetcher knows.
             self.shared.wake.notify_one();
             self.shared.cv.wait_for(&mut st, Duration::from_millis(100));
@@ -561,14 +606,16 @@ enum Stop {
 async fn fetch_task(
     shared: Arc<Shared>,
     client: reqwest::Client,
-    src: Arc<StreamSource>,
     cfg: HttpConfig,
     gate: Arc<TransferGate>,
     prio: PriorityCell,
+    follow: Option<Follow>,
 ) {
     let mut backoff = cfg.min_backoff;
     // Set while requests keep failing; cleared by any received byte.
     let mut failing_since: Option<Instant> = None;
+    // Since when the reader has also had nothing left to read.
+    let mut starved_since: Option<Instant> = None;
     let resume_below = cfg.max_ahead - cfg.max_ahead / 4;
     loop {
         // 1. Wait until bytes are needed. Holds no gate permit.
@@ -581,8 +628,10 @@ async fn fetch_task(
                 }
                 let complete = st.eof || st.total.is_some_and(|t| st.end() >= t);
                 let ahead = st.end().saturating_sub(st.read_pos) as usize;
-                let need = st.fatal.is_none() && !complete && ahead < resume_below;
-                st.idle = !need;
+                let wanted = st.fatal.is_none() && !complete && ahead < resume_below;
+                // The reader waits for the file's end: that goes first.
+                let need = wanted && !st.tail_pending();
+                st.idle = !wanted;
                 if need {
                     break st.generation;
                 }
@@ -611,6 +660,7 @@ async fn fetch_task(
         let Some(permit) = permit else { continue };
 
         // 3. One request, until it stops for any reason.
+        let src = shared.src.lock().clone();
         let stop = tokio::select! {
             s = transfer(&shared, &client, &src, &cfg, generation, from, &mut failing_since, &mut backoff) => s,
             _ = permit.preempted() => Stop::Again,
@@ -621,19 +671,33 @@ async fn fetch_task(
             Stop::Again => {}
             Stop::Exit => return,
             Stop::Failed => {
+                let first = failing_since.is_none();
                 let since = *failing_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= cfg.retry_window {
-                    break;
-                }
                 {
                     let mut st = shared.st.lock();
                     if st.closed {
                         return;
                     }
+                    // Still something to play: a dead spot isn't the end of
+                    // the song until it's heard.
+                    if first || (st.opened && st.end() > st.wanted) {
+                        starved_since = None;
+                    }
                     st.resumes += 1;
                 }
+                if starved_since.get_or_insert_with(Instant::now).elapsed() >= cfg.retry_window {
+                    break;
+                }
+                if let Some(follow) = &follow
+                    && let Ok(Some(to)) = tokio::time::timeout(FOLLOW_WAIT, follow((*src).clone())).await
+                {
+                    tracing::info!("stream: the server is reached another way now; carrying on from there");
+                    *shared.src.lock() = Arc::new(to);
+                    backoff = cfg.min_backoff;
+                }
                 tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(cfg.max_backoff);
+                let longest = if since.elapsed() >= SLOW_AFTER { cfg.max_backoff * SLOW_BACKOFF } else { cfg.max_backoff };
+                backoff = (backoff * 2).min(longest);
             }
         }
     }

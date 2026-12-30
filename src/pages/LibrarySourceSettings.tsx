@@ -1,5 +1,5 @@
 import { Server } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../components/Button";
 import { Skeleton } from "../components/Skeleton";
 import { Switch } from "../components/Switch";
@@ -21,52 +21,41 @@ export function serverLine(s: SourceServer): string {
 /** The saved entry for a library: `<machine id>/<section id>`. */
 const entryOf = (s: SourceServer, id: string) => `${s.machineId}/${id}`;
 
-/** How many libraries are in, for the row's control. */
-export function LibraryCount({ settings }: { settings: Settings | null }) {
-  if (!settings) return <Skeleton width={80} height={20} />;
-  const n = settings.libraries.length + 1;
-  return <span className="library-count">{n === 1 ? "1 library" : `${n} libraries`}</span>;
+export interface Sources {
+  sources: LibrarySources | null;
+  error: string | null;
+  load: () => void;
+  toggle: (s: SourceServer, id: string, on: boolean) => void;
 }
 
 /**
  * Every server and music library the account can reach, owned and shared,
- * with a switch for each library. The connected server's main library is
- * always in. Asks each server, so it loads when Settings opens.
+ * and the switch for each library. Asks each server, so it loads when
+ * Settings opens; `on` false asks nothing (no Plex account).
  */
-export function LibrarySourceList({ settings }: { settings: Settings | null }) {
+export function useLibrarySources(settings: Settings | null, on = true): Sources {
   const [sources, setSources] = useState<LibrarySources | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Only the latest ask counts: an answer that comes after signing out, or after a newer ask, is dropped.
+  const ask = useRef(0);
   const load = useCallback(() => {
+    const n = ++ask.current;
     setError(null);
-    backend.librarySources().then(setSources, (e: AppError) => setError(e.message || "Couldn't list your servers."));
-  }, []);
+    if (!on) return setSources(null);
+    backend.librarySources().then(
+      (s) => n === ask.current && setSources(s),
+      (e: AppError) => n === ask.current && setError(e.message || "Couldn't list your servers."),
+    );
+  }, [on]);
   useEffect(load, [load]);
-
-  if (error) {
-    return (
-      <p className="integration-state is-error" role="alert">
-        {error}{" "}
-        <Button size="sm" variant="ghost" onClick={load}>
-          Try again
-        </Button>
-      </p>
-    );
-  }
-  if (!sources || !settings) {
-    return (
-      <div className="library-sources" aria-busy="true">
-        <Skeleton width="100%" height={56} />
-        <Skeleton width="100%" height={56} />
-      </div>
-    );
-  }
-  const included = settings.libraries;
-  const toggle = (s: SourceServer, id: string, on: boolean) => {
+  const toggle = (s: SourceServer, id: string, included: boolean) => {
+    if (!sources || !settings) return;
     const e = entryOf(s, id);
-    const next = on ? [...included.filter((x) => x !== e), e] : included.filter((x) => x !== e);
+    const others = settings.libraries.filter((x) => x !== e);
+    const next = included ? [...others, e] : others;
     setSources({
       servers: sources.servers.map((x) =>
-        x.machineId === s.machineId ? { ...x, libraries: x.libraries.map((l) => (l.id === id ? { ...l, included: on } : l)) } : x,
+        x.machineId === s.machineId ? { ...x, libraries: x.libraries.map((l) => (l.id === id ? { ...l, included } : l)) } : x,
       ),
     });
     // A refused change shows what's really included again (updateSettings says why).
@@ -75,36 +64,68 @@ export function LibrarySourceList({ settings }: { settings: Settings | null }) {
       if (now.length !== next.length || now.some((x, i) => x !== next[i])) load();
     });
   };
+  return { sources, error, load, toggle };
+}
 
+/** Why the libraries can't be listed, with Try again. */
+export function SourcesError({ error, load }: Pick<Sources, "load"> & { error: string }) {
+  return (
+    <p className="integration-state is-error" role="alert">
+      {error}{" "}
+      <Button size="sm" variant="ghost" onClick={load}>
+        Try again
+      </Button>
+    </p>
+  );
+}
+
+/** A server's music libraries, each with its switch; the main one is always in. */
+export function SourceLibs({ server: s, toggle }: { server: SourceServer; toggle: Sources["toggle"] }) {
+  if (s.libraries.length === 0) return <p className="library-source__empty">{s.online ? "No music libraries." : "Its libraries show when it's back online."}</p>;
+  return (
+    <ul className="library-source__libs">
+      {s.libraries.map((l) => (
+        <li key={l.id} className="library-lib">
+          <span className="library-lib__title truncate">{l.title}</span>
+          {l.main && <span className="library-lib__note">Main library</span>}
+          <Switch checked={l.included} disabled={l.main} label={`Include ${l.title} on ${s.name}`} onChange={(on) => toggle(s, l.id, on)} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** One of the account's servers and its libraries. */
+export function SourceItem({ server: s, toggle }: { server: SourceServer; toggle: Sources["toggle"] }) {
+  return (
+    <li className="library-source" data-server={s.tag}>
+      <div className="library-source__head">
+        <Server size={20} aria-hidden="true" />
+        <span className="library-source__name truncate">{s.name}</span>
+        {s.current && <span className="library-source__badge">Connected</span>}
+        <span className={`library-source__state ${s.online ? "is-online" : ""}`}>{serverLine(s)}</span>
+      </div>
+      <SourceLibs server={s} toggle={toggle} />
+    </li>
+  );
+}
+
+/** The account's servers with their libraries, for the first-run guide. Settings lists them with every other server (ServerList). */
+export function LibrarySourceList({ settings }: { settings: Settings | null }) {
+  const { sources, error, load, toggle } = useLibrarySources(settings);
+  if (error) return <SourcesError error={error} load={load} />;
+  if (!sources || !settings) {
+    return (
+      <div className="library-sources" aria-busy="true">
+        <Skeleton width="100%" height={56} />
+        <Skeleton width="100%" height={56} />
+      </div>
+    );
+  }
   return (
     <ul className="library-sources" aria-label="Servers and libraries">
       {sources.servers.map((s) => (
-        <li key={s.machineId} className="library-source" data-server={s.tag}>
-          <div className="library-source__head">
-            <Server size={20} aria-hidden="true" />
-            <span className="library-source__name truncate">{s.name}</span>
-            {s.current && <span className="library-source__badge">Connected</span>}
-            <span className={`library-source__state ${s.online ? "is-online" : ""}`}>{serverLine(s)}</span>
-          </div>
-          {s.libraries.length === 0 ? (
-            <p className="library-source__empty">{s.online ? "No music libraries." : "Its libraries show when it's back online."}</p>
-          ) : (
-            <ul className="library-source__libs">
-              {s.libraries.map((l) => (
-                <li key={l.id} className="library-lib">
-                  <span className="library-lib__title truncate">{l.title}</span>
-                  {l.main && <span className="library-lib__note">Main library</span>}
-                  <Switch
-                    checked={l.included}
-                    disabled={l.main}
-                    label={`Include ${l.title} on ${s.name}`}
-                    onChange={(on) => toggle(s, l.id, on)}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
-        </li>
+        <SourceItem key={s.machineId} server={s} toggle={toggle} />
       ))}
     </ul>
   );

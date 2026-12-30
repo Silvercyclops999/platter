@@ -339,7 +339,7 @@ describe("settings rows", () => {
     expect(save).toHaveBeenCalledWith({ volumePercent: false });
     // Sections: loop under Playback, the two looks under Appearance, notify under App.
     const section = (el: HTMLElement) => el.closest("section")!.querySelector("h2")!.textContent;
-    expect(section(sw("Loop part of a song from the seek bar"))).toBe("Playback");
+    expect(section(sw("Loop part of a song from the seek bar"))).toBe("Playback and sound");
     expect(section(sw("Show volume percentage"))).toBe("Appearance");
     expect(section(notify())).toBe("App");
     await mock.settingsSet({ ...DEFAULT_SETTINGS });

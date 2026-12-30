@@ -137,6 +137,11 @@ export function useStreamLabel(): string | null {
   const track = usePlayer((s) => s.state?.track ?? null);
   const settings = useSettings((s) => s.settings);
   const connection = useApp((s) => s.health?.connection ?? s.auth?.server?.connection ?? null);
+  // What the player really opened, when it says: a weak signal lowers the
+  // quality below the setting for a while.
+  const kbps = useSignal((s) => (s.path?.source?.transcoded ? s.path.source.bitrate : null));
+  const remote = usePlayer((s) => !!s.remote);
+  if (track && kbps && !remote) return `MP3 ${kbps}`;
   return track ? streamQuality(track, connection, settings) : null;
 }
 

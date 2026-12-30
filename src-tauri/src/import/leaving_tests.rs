@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 use rusqlite::params;
 
-use super::bring::{Bring, BringDeps, Getter, Picked, Server, mark_brought};
+use super::bring::{Bring, BringDeps, Getter, LeftOut, Picked, Server, Stray, mark_brought};
 use super::{Parsed, PlaylistIn, SongIn, leaving, store};
 use crate::db::DbHandle;
 use crate::error::{AppError, AppResult};
@@ -86,7 +86,19 @@ impl Getter for NoLidarr {
     fn practice_until(&self) -> Option<i64> {
         None
     }
-    async fn pick(&self, _: &str, _: &str) -> AppResult<Picked> {
+    async fn left_out(&self) -> AppResult<LeftOut> {
+        Ok(LeftOut::default())
+    }
+    fn unqueue(&self, _: &str) -> AppResult<bool> {
+        Ok(false)
+    }
+    fn unqueue_left_out(&self, _: &LeftOut) -> AppResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+    fn strays(&self, _: &[String]) -> HashMap<String, Stray> {
+        HashMap::new()
+    }
+    async fn pick(&self, _: &str, _: &str, _: &LeftOut) -> AppResult<Picked> {
         Ok(Picked::None(String::new()))
     }
     fn enqueue(&self, _: Vec<QueuedGet>) -> AppResult<()> {
@@ -249,10 +261,10 @@ async fn a_song_another_source_still_likes_stays() {
     let w = world();
     w.account(0..20, 20..22).await;
     let parsed = Parsed { liked: Some(vec![one(0)]), ..Default::default() };
-    let p = w.db.read(|c| store::prepare(c, "streaming", parsed, w.db.source_ranks())).unwrap();
+    let p = w.db.read(|c| store::prepare(c, "lists", parsed, w.db.source_ranks())).unwrap();
     w.db.write(|c| {
-        store::write(c, "streaming", None, p, true, 1_000)?;
-        mark_brought(c, "streaming", 1)
+        store::write(c, "lists", None, p, true, 1_000)?;
+        mark_brought(c, "lists", 1)
     })
     .unwrap();
     w.account(1..20, 20..22).await;

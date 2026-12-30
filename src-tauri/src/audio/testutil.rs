@@ -376,6 +376,10 @@ pub struct FakeResolver {
     /// Track ids whose stream is a transcode capped to a quality limit:
     /// `original` gives `/o/{id}` for them.
     pub capped: Mutex<std::collections::HashSet<String>>,
+    /// Go offline is on.
+    pub chose_offline: std::sync::atomic::AtomicBool,
+    /// How long `playable_now` takes to answer.
+    pub slow_playable: Mutex<std::time::Duration>,
 }
 
 impl FakeResolver {
@@ -393,6 +397,8 @@ impl FakeResolver {
             slow_context: Mutex::new(None),
             slow_more: Mutex::new(None),
             more_fails: AtomicUsize::new(0),
+            chose_offline: Default::default(),
+            slow_playable: Default::default(),
             capped: Mutex::new(std::collections::HashSet::new()),
         })
     }
@@ -412,7 +418,14 @@ impl TrackResolver for FakeResolver {
             headers: vec![("X-Plex-Token".into(), "test-token".into())],
             size: None,
             codec_hint: capped.then(|| "wav".into()),
+            reduced: capped.then_some(128),
         })
+    }
+    async fn reduced_now(&self, track: &Track) -> Option<Option<u32>> {
+        if self.unreachable.lock().contains(&track.id) {
+            return None;
+        }
+        Some(self.capped.lock().contains(&track.id).then_some(128))
     }
     async fn transcode(&self, track: &Track) -> AppResult<StreamSource> {
         self.transcode_calls.fetch_add(1, Ordering::SeqCst);
@@ -422,8 +435,8 @@ impl TrackResolver for FakeResolver {
         Ok(StreamSource {
             url: format!("{}/x/{}", self.base, track.id),
             headers: vec![],
-            size: None,
             codec_hint: Some("wav".into()),
+            ..Default::default()
         })
     }
     async fn original(&self, track: &Track) -> Option<AppResult<StreamSource>> {
@@ -431,8 +444,8 @@ impl TrackResolver for FakeResolver {
             Ok(StreamSource {
                 url: format!("{}/o/{}", self.base, track.id),
                 headers: vec![],
-                size: None,
                 codec_hint: Some("wav".into()),
+                ..Default::default()
             })
         })
     }
@@ -461,7 +474,12 @@ impl TrackLookup for FakeResolver {
         })
     }
     async fn playable_now(&self) -> Option<std::collections::HashSet<String>> {
+        let wait = *self.slow_playable.lock();
+        tokio::time::sleep(wait).await;
         self.playable.lock().clone()
+    }
+    fn offline_by_choice(&self) -> bool {
+        self.chose_offline.load(Ordering::SeqCst)
     }
     fn left_out_offline(&self, n: usize) {
         self.left_out.lock().push(n);

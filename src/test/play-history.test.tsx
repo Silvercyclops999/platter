@@ -1,5 +1,5 @@
 /**
- * Settings > Library > Stats: play history from before Platter and other
+ * Settings > Library and lyrics > Stats: play history from before Platter and other
  * apps. The Plex row with how its import stands, Tautulli's rows once its
  * address and key are saved in Integrations, Last.fm's once it's connected,
  * removing one source's plays, and a failed update said plainly with a way

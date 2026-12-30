@@ -139,6 +139,10 @@ impl TrackLookup for ArrivingLookup {
         Some(ok)
     }
 
+    fn offline_by_choice(&self) -> bool {
+        self.inner.offline_by_choice()
+    }
+
     fn left_out_offline(&self, n: usize) {
         self.inner.left_out_offline(n)
     }

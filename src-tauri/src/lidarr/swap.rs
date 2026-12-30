@@ -316,7 +316,7 @@ impl Failure {
     pub fn message(&self) -> String {
         match self {
             Failure::NoMapping => {
-                "Platter doesn't know where this computer reaches your music share. Set it in Settings > Integrations > Lidarr, then try again. Nothing was changed.".into()
+                "Platter doesn't know where this computer reaches your music share. Set it in Settings > Accounts and services > Lidarr, then try again. Nothing was changed.".into()
             }
             Failure::ShareUnreachable { path } => format!("Platter can't reach {path}. Check the share is connected, then try again. Nothing was changed."),
             Failure::Changed { name } => format!("{name} isn't where it was. Nothing was changed; look at the album again."),

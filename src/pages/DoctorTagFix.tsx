@@ -110,7 +110,7 @@ function FixForm({ finding, data, onClose }: { finding: DoctorFinding; data: Tag
     if (data.needsMusicFolder) {
       onClose();
       nav.go({ name: "settings", page: "tags" });
-      toast.info("Set the music folder under Library, Tag editor");
+      toast.info("Set the music folder in Settings, Tags and archive");
       return;
     }
     if (problems.length) return;

@@ -37,7 +37,7 @@ impl Fake {
 }
 
 fn src(url: &str) -> StreamSource {
-    StreamSource { url: url.into(), headers: Vec::new(), size: None, codec_hint: None }
+    StreamSource { url: url.into(), headers: Vec::new(), ..Default::default() }
 }
 
 #[async_trait]

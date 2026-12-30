@@ -354,7 +354,7 @@ export interface Backend {
   homeSwitch(uuid: string, pin?: string): Promise<void>;
   /** Settings: remember the last Home user on this device. */
   homeRememberSet(on: boolean): Promise<void>;
-  /** Settings, Library: every server and music library the account can reach. Asks each server. */
+  /** Settings, Library and lyrics: every server and music library the account can reach. Asks each server. */
   librarySources(): Promise<LibrarySources>;
   /** The servers the library has music from (the sidebar switcher). Doesn't ask the servers. */
   libraryServers(): Promise<LibraryServers>;
@@ -500,7 +500,7 @@ export interface Backend {
   tagEditHistory(): Promise<TagUndoInfo[]>;
   /** How fast songs start and albums open on this device (Settings). */
   speedReport(): Promise<SpeedReport>;
-  /** An album page took `ms` to show its songs. */
+  /** An album page took `ms` to show its songs, or Home showed for the first time (the core counts from when the app started). */
   speedMark(kind: SpeedKind, ms: number): Promise<void>;
   tagEditCheck(scope: TagCheckScope): Promise<TagCheckReport>;
   /** "This is fine" on a finding (false brings it back). */
@@ -949,7 +949,7 @@ export interface Backend {
   /** Get a followed artist's new albums through Lidarr, or just show them; resolves to the whole list. */
   followJustShow(id: string, justShow: boolean): Promise<FollowedArtist[]>;
   whatsNew(): Promise<WhatsNew>;
-  /** What's New was seen: its items stop being new. */
+  /** What's new was seen: its items stop being new. */
   whatsNewSeen(): Promise<void>;
   listenState(): Promise<ListenView>;
   /** Host a listening session; the view carries the first invite. */
@@ -1317,7 +1317,8 @@ export interface Backend {
   /** Bring over a source imported another way (the connected account). */
   bringAdopt(source: ImportSourceId): Promise<BringStatus>;
   /** Get the albums through Lidarr: every one not asked for yet, or those named. */
-  bringGet(keys: string[] | null): Promise<BringStatus>;
+  /** The albums named, or every one that goes first; with `singles`, the ones wanted for one song. */
+  bringGet(keys: string[] | null, singles?: boolean): Promise<BringStatus>;
   /** Songs that left one of the account's lists: take them off here, or keep them for good. */
   bringLeaving(target: string, remove: boolean): Promise<BringStatus>;
   /** Where Lidarr probably is, best first. */
@@ -1902,7 +1903,7 @@ export function createTauriBackend(): Backend {
     bringRead: (path) => call("bring_read", { path }),
     bringReadDropped: (bytes, name) => invokeRaw("bring_read_dropped", bytes, { "x-file-name": encodeURIComponent(name) }),
     bringAdopt: (source) => call("bring_adopt", { source }),
-    bringGet: (keys) => call("bring_get", { keys }),
+    bringGet: (keys, singles) => call("bring_get", { keys, singles: singles ?? false }),
     bringLeaving: (target, remove) => call("bring_leaving", { target, remove }),
     bringLidarrGuesses: () => call("bring_lidarr_guesses"),
     bringWaitingRows: (playlistId) => call("bring_waiting_rows", { playlistId }),

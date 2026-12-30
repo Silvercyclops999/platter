@@ -3,7 +3,7 @@
  * search, or one page. The same bundled pages as the computer's help panel,
  * so it works offline, less the pages about things only the computer has.
  */
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { HelpView } from "../../help/HelpView";
 import { COMPUTER_ONLY_HELP } from "../../help/order";
@@ -36,6 +36,7 @@ export function PhoneHelp({ slug, anchor }: { slug?: string; anchor?: string }) 
   return (
     <PageFrame name="help" title="Help" lede="Short pages on every part of Platter. They work offline.">
       <label className="ph-field ph-set-search">
+        <Search size={18} aria-hidden="true" />
         <span className="sr-only">Search help</span>
         <input
           type="search"

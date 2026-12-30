@@ -386,7 +386,7 @@ impl Jellyfin {
         let record = self.inner.backends.records().get(tag).cloned();
         match record.as_ref().map(|r| r.kind) {
             Some(BackendKind::Jellyfin) => {}
-            Some(_) => return Err(AppError::Invalid("Sign out of Plex in Settings, Account.".into())),
+            Some(_) => return Err(AppError::Invalid("Sign out of Plex in Settings, Accounts and services.".into())),
             None => return Err(AppError::NotFound("That server isn't in Platter any more.".into())),
         }
         if let Some(stop) = self.inner.stops.lock().remove(tag) {

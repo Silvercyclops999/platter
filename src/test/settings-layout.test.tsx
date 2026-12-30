@@ -1,5 +1,5 @@
 /**
- * The Settings layout: ten groups with a side nav (a dropdown when narrow),
+ * The Settings layout: seven groups with a side nav (a dropdown when narrow),
  * the common rows with one More per group (remembered open), integrations
  * set up as cards and the rest under More, tools moved out behind a Manage row, rows that wait for their
  * service, search across all of it, Reset in each group's menu, and the
@@ -42,9 +42,9 @@ afterEach(() => {
 const rowKeys = () => [...document.querySelectorAll<HTMLElement>("[data-setting]")].map((r) => r.dataset.setting!);
 
 describe("groups and nav", () => {
-  it("shows the ten groups in order, each in the side nav and the narrow dropdown", async () => {
+  it("shows the seven groups in order, each in the side nav and the narrow dropdown", async () => {
     render(<SettingsPage />);
-    await screen.findByRole("region", { name: "Playback" });
+    await screen.findByRole("region", { name: "Playback and sound" });
     const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
     expect(headings).toEqual([...GROUPS]);
     const navEl = screen.getByRole("navigation", { name: "Settings sections" });
@@ -82,23 +82,23 @@ describe("groups and nav", () => {
       render(<SettingsPage />);
       const navEl = await screen.findByRole("navigation", { name: "Settings sections" });
       const link = (g: string) => within(navEl).getByRole("button", { name: g });
-      expect(link("Account and servers")).toHaveAttribute("aria-current", "true");
+      expect(link("Accounts and services")).toHaveAttribute("aria-current", "true");
       // Scrolling: the first group in view lights up.
       const section = (g: string) => screen.getByRole("region", { name: g });
       act(() =>
         seen!([
-          { target: section("Account and servers"), isIntersecting: false },
-          { target: section("Sound"), isIntersecting: true },
-          { target: section("Library"), isIntersecting: true },
+          { target: section("Accounts and services"), isIntersecting: false },
+          { target: section("Playback and sound"), isIntersecting: true },
+          { target: section("Library and lyrics"), isIntersecting: true },
         ]),
       );
-      expect(link("Sound")).toHaveAttribute("aria-current", "true");
-      expect(link("Account and servers")).not.toHaveAttribute("aria-current");
+      expect(link("Playback and sound")).toHaveAttribute("aria-current", "true");
+      expect(link("Accounts and services")).not.toHaveAttribute("aria-current");
       // A click jumps there and lights it at once.
-      await user.click(link("Lyrics"));
-      expect(link("Lyrics")).toHaveAttribute("aria-current", "true");
+      await user.click(link("Library and lyrics"));
+      expect(link("Library and lyrics")).toHaveAttribute("aria-current", "true");
       expect(scrolled).toHaveBeenCalled();
-      expect(screen.getByRole("heading", { level: 2, name: "Lyrics" })).toHaveFocus();
+      expect(screen.getByRole("heading", { level: 2, name: "Library and lyrics" })).toHaveFocus();
       // The narrow window's dropdown does the same.
       await user.selectOptions(within(navEl).getByRole("combobox", { name: "Go to a section" }), "App");
       expect(link("App")).toHaveAttribute("aria-current", "true");
@@ -117,7 +117,7 @@ const shownRows = (region: HTMLElement) =>
 describe("More", () => {
   it("each group shows its common rows, about a third, with one More for the rest", async () => {
     render(<SettingsPage />);
-    await screen.findByRole("region", { name: "Playback" });
+    await screen.findByRole("region", { name: "Playback and sound" });
     const visible: Record<string, string[]> = {};
     for (const g of GROUPS) {
       const region = screen.getByRole("region", { name: g });
@@ -126,14 +126,11 @@ describe("More", () => {
       for (const k of visible[g]) expect(COMMON.has(k), `${k} is common`).toBe(true);
     }
     expect(Object.fromEntries(GROUPS.map((g) => [g, visible[g].length]))).toEqual({
-      "Account and servers": 3,
-      Playback: 5,
-      Sound: 5,
-      Library: 6,
+      "Accounts and services": 2,
+      "Playback and sound": 10,
+      "Library and lyrics": 9,
       "Downloads and devices": 4,
       Appearance: 5,
-      Lyrics: 3,
-      Integrations: 0,
       "Sharing and friends": 6,
       App: 5,
     });
@@ -142,7 +139,7 @@ describe("More", () => {
   it("the visible share is about a third of every row", async () => {
     advancedView.startOpen = true;
     render(<SettingsPage />);
-    await screen.findByRole("region", { name: "Playback" });
+    await screen.findByRole("region", { name: "Playback and sound" });
     const all = GROUPS.flatMap((g) => shownRows(screen.getByRole("region", { name: g })));
     const common = all.filter((k) => !inMore({ key: k }));
     expect(all.length).toBeGreaterThan(150);
@@ -154,20 +151,20 @@ describe("More", () => {
     const user = userEvent.setup();
     localStorage.removeItem(MORE_OPEN_KEY);
     const first = render(<SettingsPage />);
-    const playback = await screen.findByRole("region", { name: "Playback" });
+    const playback = await screen.findByRole("region", { name: "Playback and sound" });
     expect(within(playback).queryByRole("combobox", { name: "Shuffle style" })).toBeNull();
-    const more = within(playback).getByRole("button", { name: /^More in Playback, \d+ settings$/ });
+    const more = within(playback).getByRole("button", { name: /^More in Playback and sound, \d+ settings$/ });
     expect(more).toHaveAttribute("aria-expanded", "false");
     await user.click(more);
     expect(more).toHaveAttribute("aria-expanded", "true");
     expect(within(playback).getByRole("combobox", { name: "Shuffle style" })).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem(MORE_OPEN_KEY) ?? "[]")).toEqual(["Playback"]);
+    expect(JSON.parse(localStorage.getItem(MORE_OPEN_KEY) ?? "[]")).toEqual(["Playback and sound"]);
     first.unmount();
     render(<SettingsPage />);
-    const again = await screen.findByRole("region", { name: "Playback" });
-    expect(within(again).getByRole("button", { name: /^More in Playback/ })).toHaveAttribute("aria-expanded", "true");
+    const again = await screen.findByRole("region", { name: "Playback and sound" });
+    expect(within(again).getByRole("button", { name: /^More in Playback and sound/ })).toHaveAttribute("aria-expanded", "true");
     // Other sections stay as they were.
-    expect(within(screen.getByRole("region", { name: "Sound" })).getByRole("button", { name: /^More in Sound/ })).toHaveAttribute("aria-expanded", "false");
+    expect(within(screen.getByRole("region", { name: "Library and lyrics" })).getByRole("button", { name: /^More in Library and lyrics/ })).toHaveAttribute("aria-expanded", "false");
     localStorage.removeItem(MORE_OPEN_KEY);
   });
 
@@ -188,14 +185,14 @@ describe("pages", () => {
     const user = userEvent.setup();
     await settings({ nowPlayingFeed: true });
     render(<SettingsPage />);
-    const group = await screen.findByRole("region", { name: "Integrations" });
+    const group = await screen.findByRole("region", { name: "Accounts and services" });
     // Only what's set up shows; the rest wait under More.
     const shownCards = () => [...group.querySelectorAll<HTMLElement>(".settings-card")].filter((c) => !c.closest("[hidden]")).map((c) => c.dataset.page);
     expect(shownCards()).toEqual(["widgetFeed"]);
-    await user.click(within(group).getByRole("button", { name: /^More in Integrations/ }));
+    await user.click(within(group).getByRole("button", { name: /^More in Accounts and services/ }));
     expect(shownCards()).toEqual(["widgetFeed", ...PAGES.filter((p) => p.kind === "integration" && p.id !== "widgetFeed").map((p) => p.id)]);
-    // No integration rows on the main page.
-    expect(within(group).queryAllByRole("switch")).toHaveLength(0);
+    // No integration rows on the main page, only their cards.
+    expect(group.querySelector('[data-setting="nowPlayingFeed"]')).toBeNull();
     const feed = group.querySelector<HTMLElement>('[data-page="widgetFeed"]')!;
     expect(feed).toHaveTextContent("Connected");
     const lidarr = group.querySelector<HTMLElement>('[data-page="lidarr"]')!;
@@ -205,17 +202,17 @@ describe("pages", () => {
     const page = await screen.findByRole("region", { name: "Lidarr" });
     expect(within(page).getByRole("textbox", { name: "Lidarr address at home" })).toBeInTheDocument();
     // The nav shows where the page belongs.
-    expect(within(screen.getByRole("navigation", { name: "Settings sections" })).getByRole("button", { name: "Integrations" })).toHaveAttribute("aria-current", "true");
-    await user.click(within(page).getByRole("button", { name: "Integrations" }));
+    expect(within(screen.getByRole("navigation", { name: "Settings sections" })).getByRole("button", { name: "Accounts and services" })).toHaveAttribute("aria-current", "true");
+    await user.click(within(page).getByRole("button", { name: "Accounts and services" }));
     expect(route()).toEqual({ name: "settings" });
-    expect(await screen.findByRole("region", { name: "Integrations" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Accounts and services" })).toBeInTheDocument();
   });
 
   it("tools moved out of a group leave a Manage row that opens their page", async () => {
     const user = userEvent.setup();
     await settings({ transcribeLyrics: true });
     render(<SettingsPage />);
-    await screen.findByRole("region", { name: "Library" });
+    await screen.findByRole("region", { name: "Library and lyrics" });
     const pages = PAGES.filter((p) => p.kind === "manage");
     for (const p of pages) {
       const region = screen.getByRole("region", { name: p.group });
@@ -243,10 +240,17 @@ describe("pages", () => {
     }
   });
 
+  it("opened at a section, it goes there and lights it in the nav", async () => {
+    render(<SettingsPage section="Downloads and devices" />);
+    expect(await screen.findByRole("heading", { level: 2, name: "Downloads and devices" })).toHaveFocus();
+    const navEl = screen.getByRole("navigation", { name: "Settings sections" });
+    expect(within(navEl).getByRole("button", { name: "Downloads and devices" })).toHaveAttribute("aria-current", "true");
+  });
+
   it("a link to a row opens its page, with its More open", async () => {
     act(() => useRouter.getState().navigate({ name: "settings", row: "showSoundMap" }));
     const { unmount } = render(<SettingsPage />);
-    const library = await screen.findByRole("region", { name: "Library" });
+    const library = await screen.findByRole("region", { name: "Library and lyrics" });
     expect(within(library).getByRole("switch", { name: "Show the sound map" })).toBeInTheDocument();
     unmount();
     act(() => useRouter.getState().navigate({ name: "settings", row: "releaseStatusTag" }));
@@ -258,7 +262,7 @@ describe("pages", () => {
   it("Lyrics transcription has a Manage row only while transcription is on", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    const lyrics = await screen.findByRole("region", { name: "Lyrics" });
+    const lyrics = await screen.findByRole("region", { name: "Library and lyrics" });
     // On by default on a computer.
     expect(await within(lyrics).findByRole("button", { name: "Manage Lyrics transcription" })).toBeInTheDocument();
     await user.click(within(lyrics).getByRole("switch", { name: "Write down lyrics for songs without them" }));
@@ -329,7 +333,7 @@ describe("search", () => {
     // "Litterbox" is only in the cover art row's longer text, and Discord isn't on.
     fireEvent.change(box, { target: { value: "litterbox" } });
     const discord = await screen.findByRole("button", { name: "Manage Discord" });
-    expect(discord.closest("section")?.querySelector("h2")).toHaveTextContent("Integrations");
+    expect(discord.closest("section")?.querySelector("h2")).toHaveTextContent("Accounts and services");
     fireEvent.change(box, { target: { value: "ntfy" } });
     expect(await screen.findByRole("textbox", { name: "Relay for listening sessions" })).toBeInTheDocument();
     // A row on a page shows under its page's name, with a way there.
@@ -357,25 +361,25 @@ describe("search", () => {
 describe("Reset this section", () => {
   it("is in each group's ⋯ menu and on a page's, and resets only that", async () => {
     const user = userEvent.setup();
-    await settings({ leveling: "off", shuffleStyle: "standard", discordStatus: true, discordClearOnPause: false });
+    await settings({ leveling: "off", showSoundMap: false, discordStatus: true, discordClearOnPause: false });
     render(
       <>
         <SettingsPage />
         <ContextMenuHost />
       </>,
     );
-    await user.click(await screen.findByRole("button", { name: "More options for Sound" }));
+    await user.click(await screen.findByRole("button", { name: "More options for Playback and sound" }));
     await user.click(await screen.findByRole("menuitem", { name: "Reset this section" }));
-    await user.click(within(screen.getByRole("dialog", { name: "Reset Sound settings?" })).getByRole("button", { name: "Reset" }));
+    await user.click(within(screen.getByRole("dialog", { name: "Reset Playback and sound settings?" })).getByRole("button", { name: "Reset" }));
     await waitFor(() => expect(useSettings.getState().settings?.leveling).toBe(DEFAULT_SETTINGS.leveling));
-    expect(useSettings.getState().settings?.shuffleStyle).toBe("standard");
+    expect(useSettings.getState().settings?.showSoundMap).toBe(false);
     // A page's menu resets its own rows.
     act(() => useRouter.getState().navigate({ name: "settings", page: "discord" }));
     await user.click(await screen.findByRole("button", { name: "More options for Discord" }));
     await user.click(await screen.findByRole("menuitem", { name: "Reset this section" }));
     await user.click(within(screen.getByRole("dialog", { name: "Reset Discord settings?" })).getByRole("button", { name: "Reset" }));
     await waitFor(() => expect(useSettings.getState().settings?.discordClearOnPause).toBe(DEFAULT_SETTINGS.discordClearOnPause));
-    expect(useSettings.getState().settings?.shuffleStyle).toBe("standard");
+    expect(useSettings.getState().settings?.showSoundMap).toBe(false);
   });
 });
 

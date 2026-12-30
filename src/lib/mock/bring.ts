@@ -4,25 +4,33 @@
  * Music app's XML library or a CSV/M3U list come in; anything else is
  * refused in the core's words. `scenario` picks what the file holds.
  */
-import type { BringAlbum, BringStatus, ImportSourceId, ImportedRow } from "../importTypes";
+import type { BringAlbum, BringGroup, BringStatus, ImportSourceId, ImportedRow } from "../importTypes";
 import type { AppError } from "../types";
 
-export type BringScenario = "some" | "none" | "all" | "empty";
+export type BringScenario = "some" | "none" | "all" | "empty" | "many";
 
 const UNKNOWN_FILE =
   "Platter doesn't know that file. It reads a streaming service's data download (the zip), the Music app's library file, and CSV or M3U lists.";
 
 const invalid = (message: string): AppError => ({ kind: "invalid", message });
 
-const ALBUMS: [string, string, number, number][] = [
-  ["Low Tide", "Shoreline", 9, 7],
-  ["Echo Field", "Static", 6, 5],
-  ["The Paper Kites", "Twelvefour", 5, 4],
-  ["Hollow Coves", "Moments", 4, 3],
-  ["Novo Amor", "Birthplace", 3, 2],
-  ["Bon Iver", "22, A Million", 2, 1],
-  ["Phoebe Bridgers", "Punisher", 2, 0],
+const ALBUMS: [string, string, number, number, BringGroup][] = [
+  ["Low Tide", "Shoreline", 9, 7, "main"],
+  ["Echo Field", "Static", 6, 5, "main"],
+  ["The Paper Kites", "Twelvefour", 5, 4, "main"],
+  ["Hollow Coves", "Moments", 4, 3, "main"],
+  ["Novo Amor", "Birthplace", 3, 2, "main"],
+  ["Bon Iver", "22, A Million", 2, 1, "main"],
+  ["Phoebe Bridgers", "Punisher", 2, 0, "main"],
+  ["Mira Vale", "Second Bloom", 3, 3, "protected"],
+  ["Glass Harbour", "Undertow", 2, 1, "blocked"],
+  ["Night Ferry", "Lanterns", 1, 1, "single"],
+  ["Pale Coast", "Drift", 1, 1, "single"],
+  ["Sunday Post", "Letters", 1, 0, "single"],
 ];
+
+/** With more to get than fits on a screen (screenshots and the long-list test). */
+const MANY: typeof ALBUMS = Array.from({ length: 230 }, (_, i) => [`Artist ${i + 1}`, `Album ${i + 1}`, 2 + (i % 5), i % 4, "main"]);
 
 function sourceOf(name: string): ImportSourceId | null {
   const ext = name.toLowerCase().split(".").pop() ?? "";
@@ -45,6 +53,10 @@ export class MockBring {
         liked: { total: 0, found: 0 },
         songs: { total: 0, found: 0 },
         playlists: 0,
+        listed: { total: 0, found: 0 },
+        saved: { total: 0, found: 0 },
+        plays: 0,
+        playsSince: null,
         missingSongs: 0,
         missingAlbums: 0,
         unsure: 0,
@@ -52,7 +64,7 @@ export class MockBring {
       },
       lists: [],
       albums: [],
-      progress: { toGet: 0, onTheWay: 0, here: 0, notFound: 0 },
+      progress: { toGet: 0, singles: 0, leftOut: 0, onTheWay: 0, here: 0, notFound: 0 },
       lidarr: { ready: false, practiceUntil: null },
       sent: { liked: 0, playlistsMade: 0, songsAdded: 0, removed: 0 },
       leaving: [],
@@ -89,12 +101,14 @@ export class MockBring {
     const albums: BringAlbum[] =
       this.scenario === "all"
         ? []
-        : ALBUMS.map(([artist, album, songs, liked]) => ({
+        : (this.scenario === "many" ? MANY : ALBUMS).map(([artist, album, songs, liked, group]) => ({
             key: `${artist.toLowerCase()}\u001f${album.toLowerCase()}`,
             artist,
             album,
             songs,
             liked: this.scenario === "none" ? songs : liked,
+            saved: album === "Punisher",
+            group,
             state: "missing",
             reason: null,
             releaseGroupId: null,
@@ -120,6 +134,11 @@ export class MockBring {
           found: this.scenario === "all" ? 1040 : this.scenario === "none" ? 0 : 1009,
         },
         playlists: 3,
+        listed: { total: 140, found: this.scenario === "all" ? 140 : this.scenario === "none" ? 0 : 131 },
+        saved: { total: 24, found: this.scenario === "all" ? 24 : this.scenario === "none" ? 0 : 17 },
+        // Only the data file has the listening history.
+        plays: sources.includes("streaming") ? 41_200 : 0,
+        playsSince: sources.includes("streaming") ? Date.UTC(2016, 2, 14, 12) : null,
         missingSongs: this.scenario === "all" ? 0 : missingSongs,
         missingAlbums: albums.length,
         unsure: this.scenario === "some" ? 4 : 0,
@@ -159,10 +178,10 @@ export class MockBring {
     };
   }
 
-  get(keys: string[] | null, lidarrReady: boolean): BringStatus {
+  get(keys: string[] | null, singles: boolean, lidarrReady: boolean): BringStatus {
     if (!lidarrReady) throw invalid("Set up Lidarr first.");
     for (const a of this.st.albums) {
-      const pick = keys ? keys.includes(a.key) && a.state !== "here" : a.state === "missing";
+      const pick = keys ? keys.includes(a.key) && a.state !== "here" && a.group !== "blocked" : a.state === "missing" && a.group === (singles ? "single" : "main");
       if (!pick) continue;
       if (this.notFound.has(a.key)) {
         a.state = "notFound";
@@ -215,9 +234,11 @@ export class MockBring {
 }
 
 function progress(albums: BringAlbum[]) {
-  const p = { toGet: 0, onTheWay: 0, here: 0, notFound: 0 };
+  const p = { toGet: 0, singles: 0, leftOut: 0, onTheWay: 0, here: 0, notFound: 0 };
   for (const a of albums) {
-    if (a.state === "missing") p.toGet++;
+    if (a.state === "missing" && a.group === "main") p.toGet++;
+    else if (a.state === "missing" && a.group === "single") p.singles++;
+    else if (a.state === "missing") p.leftOut++;
     else if (a.state === "picking" || a.state === "asked") p.onTheWay++;
     else if (a.state === "here") {
       p.onTheWay++;

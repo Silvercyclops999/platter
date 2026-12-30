@@ -23,6 +23,9 @@ pub struct StreamSource {
     /// Container / extension hint for the probe, e.g. "flac", "mp3", "m4a",
     /// "ogg", "wav". `None` lets the probe sniff.
     pub codec_hint: Option<String>,
+    /// Not the file itself but a smaller version of it, made because of a
+    /// quality limit: that limit, in kbps.
+    pub reduced: Option<u32>,
 }
 
 impl fmt::Debug for StreamSource {
@@ -51,6 +54,18 @@ pub trait TrackResolver: Send + Sync {
     /// a quality limit (away from home) and the server refused both it and
     /// [`Self::transcode`]. None when the stream already was the original.
     async fn original(&self, _track: &Track) -> Option<AppResult<StreamSource>> {
+        None
+    }
+    /// A transfer from `src` failed: the same bytes at the address the
+    /// server answers at now, when that's another one (the phone left the
+    /// home Wi-Fi). Also has the server looked for again if it's gone quiet.
+    async fn moved(&self, _track: &Track, _src: &StreamSource) -> Option<StreamSource> {
+        None
+    }
+    /// The quality limit (kbps) [`Self::stream`] would give this song a
+    /// smaller version for now, or `Some(None)` for the file itself. None:
+    /// the server is out of reach.
+    async fn reduced_now(&self, _track: &Track) -> Option<Option<u32>> {
         None
     }
     /// Loudness data (Plex gain and peak) and silence measured on an earlier
@@ -141,6 +156,10 @@ pub trait TrackLookup: Send + Sync {
     async fn playable_now(&self) -> Option<HashSet<String>> {
         None
     }
+    /// The person chose to go offline: the server isn't waited for.
+    fn offline_by_choice(&self) -> bool {
+        false
+    }
     /// `n` songs were left out of a play because they need the server.
     fn left_out_offline(&self, _n: usize) {}
     /// More songs for a context that's running out: the next radio batch,
@@ -182,6 +201,7 @@ mod tests {
             headers: vec![("X-Plex-Token".into(), "secret".into())],
             size: Some(10),
             codec_hint: Some("flac".into()),
+            reduced: None,
         };
         let d = format!("{s:?}");
         assert!(!d.contains("secret"), "{d}");

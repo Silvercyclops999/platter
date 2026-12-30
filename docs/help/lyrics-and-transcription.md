@@ -13,7 +13,7 @@ Press the lyrics button and the words are there. Platter looks in this order:
 3. LRCLIB, a free lyrics library.
 4. Lyrics Platter wrote down from the song itself, when nothing else has them.
 
-The quiet line under the lyrics says which one you're seeing. To show your own lyrics first, turn on Prefer my own lyrics over your server's (Settings, Lyrics, More).
+The quiet line under the lyrics says which one you're seeing. To show your own lyrics first, turn on Prefer my own lyrics over your server's (Settings, Library and lyrics, More).
 
 ### When there are none
 
@@ -21,7 +21,7 @@ If a lyrics source couldn't be reached, the view says Couldn't get lyrics right 
 
 ### LRCLIB
 
-Settings, Lyrics, Lyrics from LRCLIB when your server has none is on. Platter sends the song's artist, title, album and length, and keeps answers for 30 days. Turn it off and nothing is sent.
+Settings, Library and lyrics, Lyrics from LRCLIB when your server has none is on. Platter sends the song's artist, title, album and length, and keeps answers for 30 days. Turn it off and nothing is sent.
 
 ## Writing down songs without lyrics
 
@@ -29,13 +29,13 @@ On a computer, a song with no lyrics anywhere gets them written down as it plays
 
 The first time, Platter downloads its speech model, which takes a minute or two. The view says Getting ready to write down lyrics, first time only.
 
-Lyrics written this way can have mistakes. Fix them with Edit lyrics in the options menu. To stop it, turn off Settings, Lyrics, Write down lyrics for songs without them.
+Lyrics written this way can have mistakes. Fix them with Edit lyrics in the options menu. To stop it, turn off Settings, Library and lyrics, Write down lyrics for songs without them.
 
 A Platter Bridge on your server can do every song in your library overnight instead, so your computers and phone already have them.
 
 ### Unreleased songs
 
-Settings, Lyrics, Lyrics transcription has Transcribe all unreleased music without lyrics, which works through them in the background, resting between songs. It pauses on battery power and gives way to playback.
+Settings, Library and lyrics, Lyrics transcription has Transcribe all unreleased music without lyrics, which works through them in the background, resting between songs. It pauses on battery power and gives way to playback.
 
 ## Behind the scenes
 
@@ -47,7 +47,7 @@ The options button under the lyrics (or a song's menu) has Wrong lyrics?. It lis
 
 If the timing is off, choose Timing is off. Use the minus and plus buttons (or the `-` and `+` keys) to move the lyrics half a second at a time, or Tap to sync and click a line as it's sung.
 
-Your picks and timing win over everything automatic. Settings, Lyrics, Lyrics choices and timing has Reset.
+Your picks and timing win over everything automatic. Settings, Library and lyrics, Lyrics choices and timing has Reset.
 
 ## Writing your own
 

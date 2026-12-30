@@ -89,6 +89,8 @@ describe("a downloaded mix is in Library", () => {
 
   it("shows with the playlists and under Downloaded, and leaves when its download is removed", async () => {
     act(() => useDownloads.setState({ status: status([mix()]) }));
+    // Played last, so its row is among the first: only rows near the screen are drawn.
+    act(() => useLibraryView.getState().touch("playlist", "mix:moonlit-hours"));
     render(<PhoneLibrary />);
     const list = await screen.findByRole("list", { name: "Your library" }, SLOW);
     const row = await within(list).findByRole("button", { name: /Moonlit Hours/ }, SLOW);

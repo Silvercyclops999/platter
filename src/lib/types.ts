@@ -208,7 +208,7 @@ export interface ServerInfo {
   connection?: ConnectionKind | null;
 }
 
-/** A music library on one of the account's servers (Settings, Library). */
+/** A music library on one of the account's servers (Settings, Library and lyrics). */
 export interface SourceLibrary {
   id: string;
   title: string;
@@ -844,6 +844,8 @@ export interface PlayerState {
   smoothTransitions?: boolean;
   /** A long song (20 min or more) picked up where it was left, at this position. Gone once it is moved. */
   resumedAtMs?: number | null;
+  /** The server is out of reach; the song plays on by itself once it's back. */
+  waiting?: boolean;
 }
 
 /** An A-B loop: playback that reaches B goes back to A (ms, A before B). */
@@ -973,6 +975,8 @@ export interface Settings {
   shuffleStyle: ShuffleStyle;
   qualityHome: StreamQuality;
   qualityAway: StreamQuality;
+  /** Smaller streams for a while when songs keep stopping to load away from home. */
+  easeOnWeakSignal: boolean;
   showFormatBadge: boolean;
   /** The player bar's badge that opens the signal path. */
   signalPathBadge: boolean;
@@ -1257,7 +1261,7 @@ export interface Settings {
   showFriendActivity: boolean;
   /** Tell Plex what's playing now, so friends on the server see it live. */
   shareActivity: boolean;
-  /** The bell's dot for unseen releases on What's New. */
+  /** The bell's dot for unseen releases on What's new. */
   whatsNewAnnouncements: boolean;
   /** A desktop notification when a followed artist gets new music. */
   notifyNewReleases: boolean;
@@ -1799,6 +1803,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shuffleStyle: "spread",
   qualityHome: "original",
   qualityAway: "320",
+  easeOnWeakSignal: true,
   showFormatBadge: true,
   signalPathBadge: true,
   resumeContexts: true,
@@ -2725,7 +2730,7 @@ export interface FollowedArtist {
 
 export interface NewRelease {
   album: Album;
-  /** Added since What's New was last seen. */
+  /** Added since What's new was last seen. */
   new: boolean;
 }
 
@@ -4859,7 +4864,7 @@ export interface EventMap {
   "mixes://changed": null;
   /** The follow list changed. */
   "follows://changed": FollowedArtist[];
-  /** How many What's New items are unseen. */
+  /** How many What's new items are unseen. */
   "whatsnew://changed": { unseen: number };
   /** The release radar found something, or a look started or ended. */
   "radar://changed": null;
@@ -5396,7 +5401,7 @@ export interface TagSaveResult {
 }
 
 /** What's measured for Settings > Speed on this device. */
-export type SpeedKind = "firstSound" | "albumOpen";
+export type SpeedKind = "firstSound" | "albumOpen" | "appOpen";
 
 /** One kind's last times on this device, summed up. */
 export interface SpeedLine {
@@ -5411,6 +5416,7 @@ export interface SpeedLine {
 export interface SpeedReport {
   firstSound: SpeedLine | null;
   albumOpen: SpeedLine | null;
+  appOpen: SpeedLine | null;
 }
 
 export interface TagUndoInfo {

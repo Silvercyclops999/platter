@@ -1,5 +1,5 @@
 /**
- * Requests on What's New. The owner sees what people asked for, with No
+ * Requests on What's new. The owner sees what people asked for, with No
  * thanks and Get it; someone the server is shared with sees their own
  * requests and where each one stands.
  */
@@ -167,7 +167,7 @@ export function MyAskRow({ a }: { a: MyAsk }) {
 /** Settled requests a while back aren't news any more. */
 const RECENT_MS = 14 * 24 * 3600 * 1000;
 
-/** What What's New lists: open requests, and settled ones from the last two weeks. */
+/** What What's new lists: open requests, and settled ones from the last two weeks. */
 export function useRequestLists() {
   const incoming = useAsks((s) => s.incoming);
   const view = useAsks((s) => s.view);

@@ -1,5 +1,5 @@
 //! Tautulli: its play history for the signed-in user's music plays
-//! (`get_history`). Tautulli is set up in Settings > Integrations: its
+//! (`get_history`). Tautulli is set up in Settings > Accounts and services: its
 //! address in Settings, its API key in the OS keychain.
 //!
 //! Tautulli knows how long each play lasted, so a play too short to count
@@ -148,7 +148,7 @@ fn non_empty(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
-const BAD_KEY: &str = "Tautulli didn't accept the API key. Check it in Settings > Integrations.";
+const BAD_KEY: &str = "Tautulli didn't accept the API key. Check it in Settings > Accounts and services.";
 const UNREACHABLE: &str = "Couldn't reach Tautulli. Platter will try again later.";
 
 /// A `get_history` answer: `user`'s song plays long enough to count, how

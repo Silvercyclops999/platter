@@ -7,7 +7,7 @@
  */
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { LyricLine } from "../lib/types";
-import { currentLineIndex, currentPositionMs, currentWordIndex, onSeek, setPlayhead } from "../shell/lyrics";
+import { currentLineIndex, currentPositionMs, currentWordIndex, followPlayhead, onSeek, setPlayhead } from "../shell/lyrics";
 import { player, usePlayer } from "../stores/player";
 
 /** Where the current line sits, as a share of the view's height. */
@@ -27,7 +27,7 @@ export function anchorTarget(lineTop: number, lineHeight: number, viewHeight: nu
 export const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
 
 /**
- * The current line for `lines`, kept up to date while playing (each frame)
+ * The current line for `lines`, kept up to date while playing
  * and at once on any seek. Scrolls `view` to keep it at the anchor.
  */
 export function useLyricFollow(lines: LyricLine[] | null, view: RefObject<HTMLElement | null>) {
@@ -87,16 +87,10 @@ export function useLyricFollow(lines: LyricLine[] | null, view: RefObject<HTMLEl
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lines]);
 
-  // Each frame while playing.
+  // While playing, as each line and word starts.
   useEffect(() => {
     if (!playing || !lines) return;
-    let frame = 0;
-    const tick = () => {
-      update(true);
-      frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    return followPlayhead(lines, () => update(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, lines]);
 

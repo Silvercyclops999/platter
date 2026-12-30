@@ -6,12 +6,13 @@
  * or choose it. The streaming app's playlists can come over at once through
  * a connected account while its data file is on the way.
  * After: liked songs found are liked and playlists made at once (missing
- * songs show greyed in those playlists until their album arrives), and the
- * albums to get are listed like an album's songs, most loved first, with
- * one button to get them. Without Lidarr that button opens a two-field
- * setup inline; the safety check runs on its own and only red stops it.
+ * songs show greyed in those playlists until their album arrives), a line
+ * for each kind of music says what's here and what isn't, and the albums to
+ * get are listed like an album's songs, most loved first, with one button to
+ * get them. Without Lidarr that button opens a two-field setup inline; the
+ * safety check runs on its own and only red stops it.
  */
-import { AlertCircle, FileUp, Heart, RotateCw } from "lucide-react";
+import { AlertCircle, FileUp } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { Art } from "../components/Art";
 import { Button } from "../components/Button";
@@ -21,7 +22,7 @@ import { ChipRow } from "../components/Tabs";
 import { backend } from "../lib/backend";
 import { failText } from "../lib/errorText";
 import { BRING_CHOICES, type BringChoice } from "../lib/importStrings";
-import type { BringAlbum, BringLeaving, BringStatus, ImportSourceId } from "../lib/importTypes";
+import type { BringLeaving, BringStatus, ImportSourceId } from "../lib/importTypes";
 import type { LidarrReport } from "../lib/types";
 import { useDomId } from "../lib/domId";
 import { usePhoneForm } from "../phone/form";
@@ -29,6 +30,8 @@ import { nav } from "../stores/router";
 import { updateSettings, useSettings } from "../stores/settings";
 import { toast } from "../stores/toasts";
 import { ACCOUNT_SOURCE, AccountSetup, useAccount } from "./AccountConnect";
+import { BringAlbums, Pace } from "./BringAlbums";
+import { BringOverview } from "./BringOverview";
 import { useTitleStep } from "./detail";
 import { errText, importChanged } from "./importShared";
 import "./bring.css";
@@ -235,6 +238,12 @@ function LidarrInline({ onReady }: { onReady: () => void }) {
   const [busy, setBusy] = useState(false);
   const [red, setRed] = useState<LidarrReport["findings"]>([]);
   const [error, setError] = useState<string | null>(null);
+  // The button that opened it may be far down the page.
+  const first = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    first.current?.focus({ preventScroll: true });
+    first.current?.scrollIntoView?.({ block: "center" });
+  }, []);
   useEffect(() => {
     if (saved) return;
     backend.bringLidarrGuesses().then(
@@ -279,6 +288,7 @@ function LidarrInline({ onReady }: { onReady: () => void }) {
       <label className="bring-field">
         <span className="bring-field__label">Address</span>
         <input
+          ref={first}
           type="url"
           className="setting-text"
           value={url}
@@ -332,81 +342,6 @@ function LidarrInline({ onReady }: { onReady: () => void }) {
   );
 }
 
-const STATE_WORDS: Record<BringAlbum["state"], string> = {
-  missing: "Not asked for yet",
-  picking: "Finding it",
-  asked: "On the way",
-  notFound: "Lidarr couldn't find it",
-  here: "Here",
-};
-
-function AlbumRow({ a, i, onRetry }: { a: BringAlbum; i: number; onRetry: (key: string) => void }) {
-  return (
-    <li className={`bring-row bring-album is-${a.state}`} aria-label={`${a.album} by ${a.artist}, ${STATE_WORDS[a.state]}`}>
-      <span className="bring-row__num tabular" aria-hidden="true">
-        {i + 1}
-      </span>
-      <Art path={a.thumb} size={40} kind="album" monogram={a.album} className="bring-row__art" />
-      <span className="bring-row__text">
-        <span className="bring-row__title truncate">{a.album}</span>
-        <span className="bring-row__sub truncate">{a.artist}</span>
-      </span>
-      <span className="bring-album__liked tabular">
-        {a.liked > 0 ? (
-          <>
-            <Heart size={12} aria-hidden="true" fill="currentColor" /> {plural(a.liked, "liked song")}
-          </>
-        ) : (
-          plural(a.songs, "song")
-        )}
-      </span>
-      <span className="bring-album__state">
-        <span className="bring-album__word">{STATE_WORDS[a.state]}</span>
-        {a.state === "notFound" && a.reason && <span className="bring-album__reason">{a.reason.replace(/^Lidarr couldn't find it\.\s*/, "")}</span>}
-      </span>
-      {a.state === "notFound" ? (
-        <Button size="sm" variant="ghost" icon={<RotateCw size={14} />} onClick={() => onRetry(a.key)}>
-          Try again
-        </Button>
-      ) : (
-        <span className="bring-album__end" />
-      )}
-    </li>
-  );
-}
-
-function Albums({ st, onRetry }: { st: BringStatus; onRetry: (key: string) => void }) {
-  const p = st.progress;
-  return (
-    <section className="detail-section bring-section" aria-labelledby="bring-albums">
-      <h2 id="bring-albums" className="shelf__title bring-section__title">
-        Albums to get
-      </h2>
-      {p.onTheWay > 0 ? (
-        <p className="bring-text bring-text--muted">
-          <span className="bring-progress" role="status" data-testid="bring-progress">
-            {plural(p.onTheWay, "album")} on the way, {n(p.here)} here so far.
-          </span>{" "}
-          A few come each day so Lidarr isn't flooded, most loved first. Their liked songs are liked and slotted into your playlists as they arrive.
-        </p>
-      ) : (
-        <p className="bring-text bring-text--muted">Most loved first. Their songs are liked and added to your playlists as they arrive.</p>
-      )}
-      {st.lidarr.practiceUntil && (
-        <p className="bring-text bring-text--muted">
-          Lidarr is in its practice week until {new Date(st.lidarr.practiceUntil * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" })}:
-          Platter lists what it would get, then starts getting it.
-        </p>
-      )}
-      <ul className="bring-rows bring-rows--albums" aria-label="Albums to get">
-        {st.albums.map((a, i) => (
-          <AlbumRow key={a.key} a={a} i={i} onRetry={onRetry} />
-        ))}
-      </ul>
-    </section>
-  );
-}
-
 // ------------------------------------------------------------------ page
 
 const TITLE = "Bring music over";
@@ -417,7 +352,8 @@ export function BringPage() {
   const phone = usePhoneForm((x) => x.phone);
   const [dragging, setDragging] = useState(false);
   const [reading, setReading] = useState(false);
-  const [setup, setSetup] = useState(false);
+  /** What to get once Lidarr is set up, while its two fields are open. */
+  const [setup, setSetup] = useState<"main" | "singles" | null>(null);
   const [asking, setAsking] = useState(false);
   const depth = useRef(0);
   const brought = (s: BringStatus) => {
@@ -460,17 +396,20 @@ export function BringPage() {
     const f = files[0];
     await take(async () => backend.bringReadDropped(new Uint8Array(await f.arrayBuffer()), f.name), `Couldn't bring ${f.name} in`);
   };
-  const get = (keys: string[] | null) => {
+  const get = (keys: string[] | null, singles = false) => {
     setAsking(true);
-    backend.bringGet(keys).then(
+    backend.bringGet(keys, singles).then(
       (s) => {
         setAsking(false);
-        setSetup(false);
+        setSetup(null);
         setSt(s);
       },
       (e) => {
         setAsking(false);
-        toast.error(failText("Couldn't ask for the albums", e));
+        // Lidarr may be set up now even so: the buttons are back to try again.
+        setSetup(null);
+        load();
+        toast.error(failText("Couldn't ask for the albums", e, 400));
       },
     );
   };
@@ -482,6 +421,8 @@ export function BringPage() {
   if (sent?.songsAdded && !sent.playlistsMade) done.push(`added ${plural(sent.songsAdded, "song")} to your playlists`);
   if (sent?.removed) done.push(`${done.length ? "took" : "Took"} off ${plural(sent.removed, "song")}`);
   const toGet = st?.progress.toGet ?? 0;
+  /** Get was pressed before: new albums may come by themselves from then on. */
+  const asked = !!st && st.progress.onTheWay + st.progress.notFound > 0;
   const unsure = st?.summary.unsure ?? 0;
   const headLines = (
     <>
@@ -546,7 +487,7 @@ export function BringPage() {
       <div className={phone ? "bring-phone-body" : "detail-body"}>
         <div className="action-row bring-actions">
           {some && toGet > 0 && !setup && (
-            <Button variant="primary" size="lg" disabled={asking} onClick={() => (st!.lidarr.ready ? get(null) : setSetup(true))}>
+            <Button variant="primary" size="lg" disabled={asking} onClick={() => (st!.lidarr.ready ? get(null) : setSetup("main"))}>
               {asking ? "Asking…" : `Get the ${plural(toGet, "album")}`}
             </Button>
           )}
@@ -563,7 +504,12 @@ export function BringPage() {
             or drop it anywhere on this page
           </span>
         </div>
-        {setup && <LidarrInline onReady={() => get(null)} />}
+        {some && toGet > 0 && !setup && (!st!.lidarr.practiceUntil || !asked) && (
+          <p className="bring-text bring-text--muted bring-pace" data-testid="bring-pace">
+            {!st!.lidarr.practiceUntil && <Pace albums={toGet} />} {!asked && "Nothing is asked for until you press Get."}
+          </p>
+        )}
+        {setup && <LidarrInline onReady={() => get(null, setup === "singles")} />}
         {err && (
           <p className="bring-problem" role="alert">
             <AlertCircle size={16} aria-hidden="true" /> {err}
@@ -579,7 +525,10 @@ export function BringPage() {
         )}
         {st?.leaving.map((l) => <Leaving key={l.target} l={l} onSettled={setSt} />)}
         {st && !some && <WhereFrom onBrought={brought} title="Where's your music now?" />}
-        {some && st.albums.length > 0 && <Albums st={st} onRetry={(k) => get([k])} />}
+        {some && <BringOverview st={st} />}
+        {some && st.albums.length > 0 && (
+          <BringAlbums st={st} asking={asking} onGet={(k) => get([k])} onGetSingles={() => (st.lidarr.ready ? get(null, true) : setSetup("singles"))} />
+        )}
         {some && st.lists.length > 0 && <Playlists st={st} />}
         {some && <WhereFrom onBrought={brought} title="Bring in another file" />}
       </div>

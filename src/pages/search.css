@@ -3,6 +3,37 @@
 
 .sr { text-align: left; }
 .sr-chips { margin: 0 var(--space-3) var(--space-6); }
+/* Nothing typed yet: recent searches in two columns, then genres as sleeves half out of a crate. */
+.sr-start > section { margin-top: var(--space-8); }
+.sr-start .page-title { margin: 0 var(--space-3); }
+.sr-start .section-title { margin: 0 var(--space-3) var(--space-3); }
+.sr-start__recents { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); column-gap: var(--space-4); }
+.sr-genres { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--space-3); margin: 0 var(--space-3); padding: 0; list-style: none; }
+.sr-genre {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  height: 96px;
+  padding: var(--space-3) var(--space-4);
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--color-bg-overlay);
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--motion-easing);
+}
+.sr-genre:hover { background: var(--color-state-pressed); }
+.sr-genre:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.sr-genre__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-right: 72px; }
+.sr-genre__name { font-family: var(--font-headings, var(--font-family)); font-size: var(--font-size-lg); font-weight: 600; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.sr-genre__count { font-size: var(--font-size-sm); color: var(--color-text-secondary); }
+.sr-genre__art { position: absolute; right: var(--space-4); top: var(--space-4); box-shadow: 0 6px 16px -6px rgba(0, 0, 0, 0.45); transition: transform var(--motion-quick) var(--motion-easing); }
+.sr-genre:hover .sr-genre__art { transform: translateY(-4px); }
+:root[data-reduced-motion="true"] .sr-genre:hover .sr-genre__art { transform: none; }
+
 .sr-meta { margin: var(--space-6) var(--space-3) 0; font-size: var(--font-size-xs); color: var(--color-text-muted); }
 .sr-empty { padding: var(--space-12) var(--space-3); color: var(--color-text-secondary); text-align: center; }
 .sr-empty .section-title { margin-bottom: 0; font-size: var(--font-size-3xl); line-height: 1.2; color: var(--color-text-primary); }

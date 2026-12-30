@@ -124,7 +124,7 @@ struct Ctx {
     playlists: Option<Option<String>>,
 }
 
-/// A library besides the connected server's main one (Settings, Library).
+/// A library besides the connected server's main one (Settings, Library and lyrics).
 #[derive(Clone)]
 pub struct ExtraLibrary {
     /// `store::src_of(tag, section)`.

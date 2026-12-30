@@ -48,7 +48,7 @@ export function entryLines(e: RecentsEntry): { title: string | null; sub: string
       const i = e.item;
       if (i?.kind === "album") return { title: i.album.title, sub: `Album · ${i.album.artistTitle} · ${played}` };
       if (i?.kind === "artist") return { title: i.artist.title, sub: `Artist · ${played}` };
-      if (i?.kind === "playlist") return { title: i.playlist.title, sub: `${played} · Playlist` };
+      if (i?.kind === "playlist") return { title: i.playlist.title, sub: `Playlist · ${played}` };
       return { title: null, sub: played };
     }
   }

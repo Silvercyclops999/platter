@@ -52,7 +52,7 @@ Only the server's owner can share it. Plex's own rules still decide whether frie
 
 Before you share, Platter counts the unreleased albums in what you picked, using the same release status as everywhere else ([how Platter decides](archive-and-release-status.md#how-platter-decides)). With Hide my unreleased music from people I share with on (it starts on), Platter labels those albums in Plex and the share leaves that label out, so friends never see them.
 
-Leaving labelled albums out is one of Plex's sharing restrictions, which need Plex Pass on your account. Without it, Platter shares nothing until you choose: share the libraries that hold nothing unreleased, or cancel. A library Platter hasn't read yet can't be checked, so include it in Settings, Account and servers, Servers and libraries first.
+Leaving labelled albums out is one of Plex's sharing restrictions, which need Plex Pass on your account. Without it, Platter shares nothing until you choose: share the libraries that hold nothing unreleased, or cancel. A library Platter hasn't read yet can't be checked, so include it in Settings, Accounts and services, Servers and libraries first.
 
 ## People with access
 
@@ -74,7 +74,7 @@ Everyone connects only to a relay, never to each other, so nobody learns anyone 
 
 ## Discord
 
-While you host, Settings, Integrations, Discord, Show the Listen along button on Discord makes your Discord status show the session and how many are listening. Joining from Discord isn't there yet, so send the invite link. How unreleased songs show on Discord is on [Archive and release status](archive-and-release-status.md#how-unreleased-music-is-treated).
+While you host, Settings, Accounts and services, Discord, Show the Listen along button on Discord makes your Discord status show the session and how many are listening. Joining from Discord isn't there yet, so send the invite link. How unreleased songs show on Discord is on [Archive and release status](archive-and-release-status.md#how-unreleased-music-is-treated).
 
 ## Friend activity
 

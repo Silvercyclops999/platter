@@ -7,14 +7,11 @@ import type { Settings } from "../lib/types";
 
 /** The Settings page's groups, in the order the side nav lists them. */
 export const GROUPS = [
-  "Account and servers",
-  "Playback",
-  "Sound",
-  "Library",
+  "Accounts and services",
+  "Playback and sound",
+  "Library and lyrics",
   "Downloads and devices",
   "Appearance",
-  "Lyrics",
-  "Integrations",
   "Sharing and friends",
   "App",
 ] as const;
@@ -60,24 +57,24 @@ export interface PageMeta {
 }
 
 export const PAGES: readonly PageMeta[] = [
-  { id: "lidarr", title: "Lidarr", group: "Integrations", kind: "integration", blurb: "Request albums, catch up on imports and swap in better copies." },
-  { id: "discord", title: "Discord", group: "Integrations", kind: "integration", blurb: "Show what you're playing on your Discord profile." },
-  { id: "scrobbling", title: "Last.fm and ListenBrainz", group: "Integrations", kind: "integration", blurb: "Send your plays to your profiles there." },
-  { id: "artistInfo", title: "Artist info sources", group: "Integrations", kind: "integration", blurb: "Bios, photos, credits and listener numbers for artist pages." },
-  { id: "discogs", title: "Discogs", group: "Integrations", kind: "integration", blurb: "Mark the records you own from your Discogs collection." },
-  { id: "tautulli", title: "Tautulli", group: "Integrations", kind: "integration", blurb: "Count your plays in Tautulli in Stats and mixes." },
-  { id: "ai", title: "AI", group: "Integrations", kind: "integration", blurb: "Turn a description into a prompted playlist." },
-  { id: "streamDeck", title: "Stream Deck", group: "Integrations", kind: "integration", blurb: "Control Platter from Stream Deck keys and scripts." },
-  { id: "widgetFeed", title: "Desktop widget feed", group: "Integrations", kind: "integration", blurb: "What's playing, for OBS, Rainmeter and other widgets." },
-  { id: "bridge", title: "Bridge", group: "Integrations", kind: "integration", blurb: "A helper on your server: lyrics for every song at night, and Lidarr from anywhere." },
-  { id: "libraryImport", title: "Library import", group: "Integrations", kind: "integration", blurb: "Bring in playlists, likes and history from other services." },
-  { id: "tags", title: "Tags and archive", group: "Library", kind: "manage", blurb: "Music folder, tag checks, release status and archive rules." },
-  { id: "doctor", title: "Library doctor", group: "Library", kind: "manage", blurb: "Finds duplicates, small covers and tags worth fixing." },
-  { id: "soundId", title: "Identify by sound", group: "Library", kind: "manage", blurb: "Names songs by their audio when tags don't." },
-  { id: "hidden", title: "Hidden and not interested", group: "Library", kind: "manage", blurb: "Songs, artists and suggestions you've hidden." },
+  { id: "lidarr", title: "Lidarr", group: "Accounts and services", kind: "integration", blurb: "Request albums, catch up on imports and swap in better copies." },
+  { id: "discord", title: "Discord", group: "Accounts and services", kind: "integration", blurb: "Show what you're playing on your Discord profile." },
+  { id: "scrobbling", title: "Last.fm and ListenBrainz", group: "Accounts and services", kind: "integration", blurb: "Send your plays to your profiles there." },
+  { id: "artistInfo", title: "Artist info sources", group: "Accounts and services", kind: "integration", blurb: "Bios, photos, credits and listener numbers for artist pages." },
+  { id: "discogs", title: "Discogs", group: "Accounts and services", kind: "integration", blurb: "Mark the records you own from your Discogs collection." },
+  { id: "tautulli", title: "Tautulli", group: "Accounts and services", kind: "integration", blurb: "Count your plays in Tautulli in Stats and mixes." },
+  { id: "ai", title: "AI", group: "Accounts and services", kind: "integration", blurb: "Turn a description into a prompted playlist." },
+  { id: "streamDeck", title: "Stream Deck", group: "Accounts and services", kind: "integration", blurb: "Control Platter from Stream Deck keys and scripts." },
+  { id: "widgetFeed", title: "Desktop widget feed", group: "Accounts and services", kind: "integration", blurb: "What's playing, for OBS, Rainmeter and other widgets." },
+  { id: "bridge", title: "Bridge", group: "Accounts and services", kind: "integration", blurb: "A helper on your server: lyrics for every song at night, and Lidarr from anywhere." },
+  { id: "libraryImport", title: "Library import", group: "Accounts and services", kind: "integration", blurb: "Bring in playlists, likes and history from other services." },
+  { id: "tags", title: "Tags and archive", group: "Library and lyrics", kind: "manage", blurb: "Music folder, tag checks, release status and archive rules." },
+  { id: "doctor", title: "Library doctor", group: "Library and lyrics", kind: "manage", blurb: "Finds duplicates, small covers and tags worth fixing." },
+  { id: "soundId", title: "Identify by sound", group: "Library and lyrics", kind: "manage", blurb: "Names songs by their audio when tags don't." },
+  { id: "hidden", title: "Hidden and not interested", group: "Library and lyrics", kind: "manage", blurb: "Songs, artists and suggestions you've hidden." },
   { id: "devices", title: "Devices", group: "Downloads and devices", kind: "manage", blurb: "USB drives and players you copy music to." },
   { id: "looks", title: "Looks", group: "Appearance", kind: "manage", blurb: "Ready-made looks, your own, and theme files." },
-  { id: "transcription", title: "Lyrics transcription", group: "Lyrics", kind: "manage", blurb: "The speech model and how hard it may work." },
+  { id: "transcription", title: "Lyrics transcription", group: "Library and lyrics", kind: "manage", blurb: "The speech model and how hard it may work." },
   { id: "sync", title: "Sync", group: "App", kind: "manage", blurb: "Keep your devices in sync, sync with a folder, and copy keys." },
   { id: "guides", title: "Setup guides", group: "App", kind: "manage", blurb: "Short walk-throughs for features that need setting up." },
 ];
@@ -105,7 +102,6 @@ export const COMMON: ReadonlySet<string> = new Set([
   // Account and servers: who you are and which server.
   "account",
   "servers",
-  "libraries",
   // Playback: the switches people actually change.
   "queueEnd",
   "smartShuffle",
@@ -399,10 +395,10 @@ export type HelpRef = readonly [page: string, anchor?: string];
 /** "Learn more" for a row, by its key. */
 const BY_KEY: Record<string, HelpRef> = {
   account: ["getting-started", "signing-in-with-plex"],
-  libraries: ["getting-started", "picking-libraries"],
-  servers: ["connecting", "switching-servers"],
+  servers: ["getting-started", "picking-libraries"],
   qualityHome: ["connecting", "home-and-away-from-home"],
   qualityAway: ["connecting", "home-and-away-from-home"],
+  easeOnWeakSignal: ["connecting", "home-and-away-from-home"],
   downloadQuality: ["downloads-and-offline", "download-quality"],
   privateSession: ["privacy", "private-session-and-go-offline"],
   reportPlays: ["privacy", "private-session-and-go-offline"],
@@ -632,14 +628,11 @@ export function phoneWords<T extends { title: string; description: string; more?
 
 /** One line under each group on the phone's list of sections. */
 export const GROUP_BLURB: Readonly<Record<GroupName, string>> = {
-  "Account and servers": "Your sign-in, servers and libraries",
-  Playback: "Shuffle, crossfade, Automix and the queue",
-  Sound: "Quality, loudness and the equalizer",
-  Library: "Search, mixes and what pages show",
+  "Accounts and services": "Your sign-in, servers, Last.fm and more",
+  "Playback and sound": "Quality, crossfade, loudness and the equalizer",
+  "Library and lyrics": "Search, mixes, Stats and lyrics",
   "Downloads and devices": "Offline music, mobile data and other players",
   Appearance: "Your look, colours and motion",
-  Lyrics: "Where lyrics come from and how they show",
-  Integrations: "Last.fm, Lidarr and other services",
   "Sharing and friends": "Share links, sessions and friends",
   App: "Notifications, help and the cache",
 };

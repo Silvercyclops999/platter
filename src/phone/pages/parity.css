@@ -268,7 +268,7 @@
 
 /* ---------------------------------------------------------------- phone settings: a choice and its page */
 .ph-choice { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; min-height: 44px; max-width: 100%; padding: 0 0 0 8px; font-size: 16px; color: var(--color-text-secondary) !important; text-align: right; }
-.ph-choice__value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-choice__value { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.25; text-wrap: balance; }
 .ph-choice__chev { flex: none; color: var(--color-text-muted); }
 .ph-choice:disabled { opacity: 0.45; }
 .ph-choice-page {

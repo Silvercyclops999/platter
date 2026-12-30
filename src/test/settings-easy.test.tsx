@@ -57,7 +57,8 @@ const NOT_A_ROW: Record<string, string> = {
   eqFallback: "eqEnabled",
   eqLastOutput: "kept by the core",
   headphoneDeclined: "kept by the core",
-  serverView: "libraries",
+  serverView: "servers",
+  libraries: "servers",
   musicFolderServer: "musicFolder",
   downloadLimitGb: "downloadLimit",
   mixExcludeArtists: "mixExclude",
@@ -179,17 +180,17 @@ describe("More", () => {
     localStorage.removeItem("platter.settings.moreOpen");
     const user = userEvent.setup();
     render(<SettingsPage />);
-    const playback = await screen.findByRole("region", { name: "Playback" });
+    const playback = await screen.findByRole("region", { name: "Playback and sound" });
     expect(within(playback).getByRole("combobox", { name: "Crossfade songs" })).toBeInTheDocument();
     expect(within(playback).queryByRole("spinbutton", { name: "Songs to load ahead" })).toBeNull();
-    const toggle = within(playback).getByRole("button", { name: /^More in Playback/ });
+    const toggle = within(playback).getByRole("button", { name: /^More in Playback and sound/ });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(within(playback).getByRole("spinbutton", { name: "Songs to load ahead" })).toBeInTheDocument();
     // Other sections stay folded.
-    const library = screen.getByRole("region", { name: "Library" });
-    expect(within(library).getByRole("button", { name: /^More in Library/ })).toHaveAttribute("aria-expanded", "false");
+    const library = screen.getByRole("region", { name: "Library and lyrics" });
+    expect(within(library).getByRole("button", { name: /^More in Library and lyrics/ })).toHaveAttribute("aria-expanded", "false");
     localStorage.removeItem("platter.settings.moreOpen");
     expect(within(library).queryByRole("switch", { name: "Forgive typos in search" })).toBeNull();
   });
@@ -199,7 +200,7 @@ describe("More", () => {
     await mock.settingsSet({ discordStatus: true });
     await loadSettings();
     render(<SettingsPage />);
-    await screen.findByRole("region", { name: "Playback" });
+    await screen.findByRole("region", { name: "Playback and sound" });
     fireEvent.change(screen.getByRole("searchbox", { name: "Search settings" }), { target: { value: "load ahead" } });
     expect(await screen.findByRole("spinbutton", { name: "Songs to load ahead" })).toBeInTheDocument();
     fireEvent.change(screen.getByRole("searchbox", { name: "Search settings" }), { target: { value: "discord status shows" } });
@@ -223,19 +224,19 @@ describe("Reset this section", () => {
       await user.click(await screen.findByRole("button", { name: `More options for ${group}` }));
       await user.click(await screen.findByRole("menuitem", { name: "Reset this section" }));
     };
-    await resetFrom("Playback");
-    const dialog = screen.getByRole("dialog", { name: "Reset Playback settings?" });
+    await resetFrom("Playback and sound");
+    const dialog = screen.getByRole("dialog", { name: "Reset Playback and sound settings?" });
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(useSettings.getState().settings?.shuffleStyle).toBe("standard");
-    await resetFrom("Playback");
-    await user.click(within(screen.getByRole("dialog", { name: "Reset Playback settings?" })).getByRole("button", { name: "Reset" }));
+    await resetFrom("Playback and sound");
+    await user.click(within(screen.getByRole("dialog", { name: "Reset Playback and sound settings?" })).getByRole("button", { name: "Reset" }));
     await waitFor(() => expect(useSettings.getState().settings?.shuffleStyle).toBe("spread"));
     const s = await mock.settingsGet();
     expect(s.precacheCount).toBe(DEFAULT_SETTINGS.precacheCount);
     expect(s.theme).toBe("light");
     // Addresses you set up stay, even when their section is reset.
-    await resetFrom("Integrations");
-    await user.click(within(screen.getByRole("dialog", { name: "Reset Integrations settings?" })).getByRole("button", { name: "Reset" }));
+    await resetFrom("Accounts and services");
+    await user.click(within(screen.getByRole("dialog", { name: "Reset Accounts and services settings?" })).getByRole("button", { name: "Reset" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect((await mock.settingsGet()).lidarrUrl).toBe("http://10.0.0.5:8686");
   });
@@ -297,8 +298,12 @@ describe("help buttons and the new settings", () => {
     await user.click(screen.getByRole("switch", { name: 'Show "?" help buttons' }));
     await waitFor(() => expect(screen.queryAllByRole("button", { name: "Help with Lidarr" })).toHaveLength(0));
     expect(screen.getByRole("switch", { name: "Show setup guides for new features" })).toBeChecked();
-    // Learn more stays: it's part of the description.
-    expect(screen.getAllByRole("button", { name: /^Learn more about/ }).length).toBeGreaterThan(10);
+    // One mark per row: Learn more waits inside the longer text when a row has one.
+    const row = document.querySelector<HTMLElement>('[data-setting="crossfade"]')!;
+    expect(within(row).queryByRole("button", { name: "Learn more about Crossfade songs" })).toBeNull();
+    await user.click(within(row).getByRole("button", { name: "More about Crossfade songs" }));
+    await user.click(within(row).getByRole("button", { name: "Learn more about Crossfade songs" }));
+    expect(useHelp.getState()).toMatchObject({ slug: "playing-and-queue", anchor: "crossfade" });
     useUi.getState().setHelpOpen(false);
   });
 });

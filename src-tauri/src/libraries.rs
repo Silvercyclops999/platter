@@ -1,4 +1,4 @@
-//! More than one library (Settings, Library).
+//! More than one library (Settings, Library and lyrics).
 //!
 //! The connected server's main library is always in. Any other music
 //! library the account can reach, on the same server or another one, owned
@@ -291,7 +291,7 @@ fn main_section(db: &DbHandle) -> Option<String> {
     db.read(store::sync_state).ok().flatten().map(|s| s.section_id).or_else(|| crate::db::sync::selected_section(db))
 }
 
-/// Settings, Library: every server and music library, which are included.
+/// Settings, Library and lyrics: every server and music library, which are included.
 #[tauri::command]
 pub async fn library_sources(
     plex: State<'_, PlexState>,
