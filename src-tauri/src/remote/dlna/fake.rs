@@ -28,6 +28,13 @@ pub struct FakeState {
     pub sinks: String,
     /// Seek targets received.
     pub seeks: Vec<String>,
+    /// A description to serve instead of the plain one ([`sonos_description`]).
+    pub description: Option<String>,
+    /// The Sonos room layout `GetZoneGroupState` answers with (fault when
+    /// unset).
+    pub zone_state: Option<String>,
+    /// Sonos group volume.
+    pub group_volume: i64,
 }
 
 impl Default for FakeState {
@@ -43,6 +50,9 @@ impl Default for FakeState {
             refuse: Vec::new(),
             sinks: "http-get:*:audio/mpeg:*,http-get:*:audio/x-flac:*".into(),
             seeks: Vec::new(),
+            description: None,
+            zone_state: None,
+            group_volume: 20,
         }
     }
 }
@@ -56,6 +66,32 @@ pub struct FakeRenderer {
 const AV: &str = "urn:schemas-upnp-org:service:AVTransport:1";
 const RC: &str = "urn:schemas-upnp-org:service:RenderingControl:1";
 const CM: &str = "urn:schemas-upnp-org:service:ConnectionManager:1";
+const ZGT: &str = "urn:schemas-upnp-org:service:ZoneGroupTopology:1";
+const GRC: &str = "urn:schemas-upnp-org:service:GroupRenderingControl:1";
+
+/// A made-up Sonos speaker's description, laid out as Sonos lays it out: the
+/// player with its room and layout service, then a media server and the
+/// renderer inside it. Its own name carries an address and its id, as
+/// Sonos names do.
+pub fn sonos_description(udn: &str, room: &str, model: &str) -> String {
+    let svc = |ty: &str, path: &str| format!("<service><serviceType>{ty}</serviceType><controlURL>{path}</controlURL></service>");
+    format!(
+        "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\"><specVersion><major>1</major></specVersion>\
+<device><deviceType>urn:schemas-upnp-org:device:ZonePlayer:1</deviceType><friendlyName>10.0.0.9 - {model} - {udn}</friendlyName>\
+<manufacturer>Sonos, Inc.</manufacturer><modelDescription>{model}</modelDescription><modelName>{model}</modelName><UDN>uuid:{udn}</UDN>\
+<roomName>{room}</roomName><displayName>{model}</displayName><serviceList>{zgt}</serviceList><deviceList>\
+<device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType><friendlyName>{room} - {model} Media Server</friendlyName>\
+<UDN>uuid:{udn}_MS</UDN><serviceList>{mscm}</serviceList></device>\
+<device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>{room} - {model} Media Renderer</friendlyName>\
+<UDN>uuid:{udn}_MR</UDN><serviceList>{rc}{cm}{av}{grc}</serviceList></device></deviceList></device></root>",
+        zgt = svc(ZGT, "/ZoneGroupTopology/Control"),
+        mscm = svc(CM, "/MediaServer/ConnectionManager/Control"),
+        rc = svc(RC, "/MediaRenderer/RenderingControl/Control"),
+        cm = svc(CM, "/MediaRenderer/ConnectionManager/Control"),
+        av = svc(AV, "/MediaRenderer/AVTransport/Control"),
+        grc = svc(GRC, "/MediaRenderer/GroupRenderingControl/Control"),
+    )
+}
 
 fn description() -> String {
     format!(
@@ -89,12 +125,33 @@ fn fault(code: u32) -> (u16, String) {
 
 fn handle(st: &Mutex<FakeState>, path: &str, soapaction: &str, body: &str) -> (u16, String) {
     if path == "/desc.xml" {
-        return (200, description());
+        return (200, st.lock().description.clone().unwrap_or_else(description));
     }
+    // Sonos control paths.
+    let path = match path {
+        "/MediaRenderer/AVTransport/Control" => "/av",
+        "/MediaRenderer/RenderingControl/Control" => "/rc",
+        "/MediaRenderer/ConnectionManager/Control" => "/cm",
+        "/MediaRenderer/GroupRenderingControl/Control" => "/grc",
+        "/MediaServer/ConnectionManager/Control" => "/mscm",
+        "/ZoneGroupTopology/Control" => "/zgt",
+        other => other,
+    };
     let action = soapaction.trim_matches('"').rsplit('#').next().unwrap_or("").to_string();
     let mut s = st.lock();
     s.actions.push(action.clone());
     match (path, action.as_str()) {
+        // The media server beside a Sonos renderer plays nothing.
+        ("/mscm", "GetProtocolInfo") => ok(&action, CM, "<Source>http-get:*:audio/mpeg:*</Source><Sink></Sink>"),
+        ("/zgt", "GetZoneGroupState") => match &s.zone_state {
+            Some(z) => ok(&action, ZGT, &format!("<ZoneGroupState>{}</ZoneGroupState>", crate::remote::xml::escape(z))),
+            None => fault(501),
+        },
+        ("/grc", "GetGroupVolume") => ok(&action, GRC, &format!("<CurrentVolume>{}</CurrentVolume>", s.group_volume)),
+        ("/grc", "SetGroupVolume") => {
+            s.group_volume = text(body, "DesiredVolume").and_then(|v| v.parse().ok()).unwrap_or(s.group_volume);
+            ok(&action, GRC, "")
+        }
         ("/cm", "GetProtocolInfo") => ok(&action, CM, &format!("<Source></Source><Sink>{}</Sink>", s.sinks)),
         ("/av", "SetAVTransportURI") => {
             let uri = text(body, "CurrentURI").unwrap_or_default();
@@ -151,6 +208,17 @@ fn handle(st: &Mutex<FakeState>, path: &str, soapaction: &str, body: &str) -> (u
 }
 
 impl FakeRenderer {
+    /// A made-up Sonos speaker answering with `zone_state` as the layout.
+    pub async fn sonos(udn: &str, room: &str, model: &str, zone_state: Option<&str>) -> Self {
+        let f = Self::start().await;
+        {
+            let mut s = f.state.lock();
+            s.description = Some(sonos_description(udn, room, model));
+            s.zone_state = zone_state.map(str::to_string);
+        }
+        f
+    }
+
     pub async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

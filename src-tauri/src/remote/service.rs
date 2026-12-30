@@ -428,11 +428,73 @@ impl Sources {
             })
             .cloned()
             .collect();
+        let mut lan = lan;
+        let mut dlna = self.dlna.clone();
+        fold_duplicates(&mut plex, &mut lan, &mut dlna);
         rows.append(&mut plex);
         rows.extend(lan);
-        rows.extend(self.dlna.iter().cloned());
+        rows.extend(dlna);
         rows
     }
+}
+
+/// An AirPlay receiver's hardware address (12 hex digits, upper case) from
+/// its id ("airplay:F85C24290588" or with colons).
+fn airplay_hardware(id: &str) -> Option<String> {
+    let hw: String = id.strip_prefix("airplay:")?.chars().filter(|c| *c != ':' && *c != '-').collect();
+    (hw.len() == 12 && hw.chars().all(|c| c.is_ascii_hexdigit())).then(|| hw.to_ascii_uppercase())
+}
+
+/// One device found more than one way shows once.
+///
+/// - A speaker that answers both AirPlay and DLNA (same address, or the
+///   same hardware address in its ids) keeps one row: DLNA for Sonos, whose
+///   pairs and groups only play right that way; for others AirPlay, unless
+///   Platter can't play on it over AirPlay.
+/// - A Sonos speaker linked to Plex is also found on the network: the
+///   network row stays (it plays straight from the server).
+fn fold_duplicates(plex: &mut Vec<Found>, lan: &mut Vec<Found>, dlna: &mut Vec<Found>) {
+    struct Seen {
+        ips: Vec<std::net::IpAddr>,
+        hardware: Vec<String>,
+        udns: Vec<String>,
+        sonos: bool,
+    }
+    let seen: Vec<Seen> = dlna
+        .iter()
+        .map(|f| match &f.lan {
+            Some(LanDevice::Dlna(d)) => Seen {
+                ips: d.ips(),
+                hardware: d.hardware(),
+                udns: d.udns().into_iter().map(str::to_ascii_uppercase).collect(),
+                sonos: d.is_sonos(),
+            },
+            _ => Seen { ips: Vec::new(), hardware: Vec::new(), udns: Vec::new(), sonos: false },
+        })
+        .collect();
+    if seen.is_empty() {
+        return;
+    }
+    let mut drop_dlna = vec![false; dlna.len()];
+    lan.retain(|f| {
+        let Some(LanDevice::AirPlay(d)) = &f.lan else { return true };
+        let hw = airplay_hardware(&f.player.id);
+        let Some(i) = seen.iter().position(|s| s.ips.contains(&d.addr.ip()) || hw.as_ref().is_some_and(|h| s.hardware.contains(h))) else {
+            return true;
+        };
+        if seen[i].sonos || d.unsupported.is_some() {
+            false
+        } else {
+            drop_dlna[i] = true;
+            true
+        }
+    });
+    let mut i = 0;
+    dlna.retain(|_| {
+        i += 1;
+        !drop_dlna[i - 1]
+    });
+    plex.retain(|f| !(f.sonos && seen.iter().any(|s| s.udns.contains(&f.player.id.to_ascii_uppercase()))));
 }
 
 type Refresh = futures::future::Shared<futures::future::BoxFuture<'static, Vec<RemotePlayer>>>;
