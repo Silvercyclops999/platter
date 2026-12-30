@@ -135,6 +135,13 @@ fn turbo_is_the_biggest_model_and_the_voice_beats_the_mix() {
     // The same model: heard from the voice over the mix, then the newest.
     let (voice, mix_newer) = (t("turbo", 100, tstore::HEARD_VOICE), t("turbo", 900, tstore::HEARD_MIX));
     assert_eq!(transcripts::best([&voice, &mix_newer]), Some(&voice));
+    // In pieces: better than the older way of hearing the same thing, never
+    // better than a bigger model.
+    let (mix_pieces, both) = (t("turbo", 50, tstore::HEARD_MIX_PIECES), t("turbo", 40, tstore::HEARD_BOTH_PIECES));
+    assert_eq!(transcripts::best([&mix_newer, &mix_pieces]), Some(&mix_pieces));
+    assert_eq!(transcripts::best([&mix_pieces, &voice]), Some(&voice));
+    assert_eq!(transcripts::best([&voice, &both]), Some(&both));
+    assert_eq!(transcripts::best([&mix_newer, &t("small", 999, tstore::HEARD_BOTH_PIECES)]), Some(&mix_newer));
     // A result from an older build counts as the old way.
     assert_eq!(t("turbo", 1, 0).heard(), tstore::HEARD_OLD);
 }
@@ -173,13 +180,13 @@ fn a_transcription_from_another_device_is_noted_as_heard_there() {
     put(t(100, 0));
     assert_eq!(b.apply(), vec![("501".to_string(), true)]);
     assert_eq!(b.db.read(|c| tstore::heard(c, "501")).unwrap(), Some(tstore::HEARD_OLD));
-    let due = b.db.read(|c| tstore::redo_due(c, tstore::HEARD_VOICE, 10)).unwrap();
+    let due = b.db.read(|c| tstore::redo_due(c, tstore::HEARD_VOICE, "turbo", 10)).unwrap();
     assert_eq!(due, vec!["501"]);
     // The same words said again, now heard from the voice: only the note changes.
     put(t(100, tstore::HEARD_VOICE));
     assert!(b.apply().is_empty());
     assert_eq!(b.db.read(|c| tstore::heard(c, "501")).unwrap(), Some(tstore::HEARD_VOICE));
-    assert!(b.db.read(|c| tstore::redo_due(c, tstore::HEARD_VOICE, 10)).unwrap().is_empty());
+    assert!(b.db.read(|c| tstore::redo_due(c, tstore::HEARD_VOICE, "turbo", 10)).unwrap().is_empty());
 }
 
 #[test]

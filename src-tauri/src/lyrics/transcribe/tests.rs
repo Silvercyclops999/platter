@@ -87,6 +87,8 @@ struct FakeRecognizer {
     runs: AtomicUsize,
     /// Samples given on the last run.
     last_len: AtomicUsize,
+    /// Samples given on every run.
+    lens: Mutex<Vec<usize>>,
     last_threads: AtomicUsize,
     crashed_too_often: AtomicBool,
     /// Runs after this many block until cancelled.
@@ -103,6 +105,7 @@ impl FakeRecognizer {
             behaviour: Mutex::new(b),
             runs: AtomicUsize::new(0),
             last_len: AtomicUsize::new(0),
+            lens: Mutex::default(),
             last_threads: AtomicUsize::new(0),
             crashed_too_often: AtomicBool::new(false),
             hold_after: AtomicUsize::new(usize::MAX),
@@ -134,6 +137,7 @@ impl Recognizer for FakeRecognizer {
             *self.behaviour.lock() = Behaviour::Block;
         }
         self.last_len.store(pcm.len(), Ordering::SeqCst);
+        self.lens.lock().push(pcm.len());
         self.last_threads.store(threads, Ordering::SeqCst);
         progress(Step::Percent(50));
         let behaviour = self.behaviour.lock().clone();
@@ -637,7 +641,26 @@ async fn a_song_is_transcribed_and_opens_in_the_editor() {
 }
 
 #[tokio::test]
-async fn the_model_hears_the_title_and_unsure_lines_are_left_out() {
+async fn the_mix_is_heard_in_pieces_only_by_the_large_model_and_with_the_voice_apart() {
+    let told = async |f: &Fx, model: ModelKind| {
+        f.t.set_options(true, Some(model));
+        install_kind(f, model).await;
+        f.t.transcribe_track("801").unwrap();
+        until(&f.t, "done", |s| idle(s) && !f.events.done.lock().is_empty()).await;
+        let h = f.rec.last_hints.lock().clone().unwrap();
+        (!h.pieces.is_empty(), h.words_only, h.prompt, heard_as(f, "801").unwrap())
+    };
+    let title = || "Tape One by Test Artist.".to_string();
+    assert_eq!(told(&fx(), ModelKind::Small).await, (false, false, title(), store::HEARD_MIX));
+    assert_eq!(told(&fx(), ModelKind::Medium).await, (false, false, title(), store::HEARD_MIX));
+    assert_eq!(told(&fx(), ModelKind::Turbo).await, (true, true, String::new(), store::HEARD_MIX_PIECES));
+    let f = fx_voice();
+    f.voice_models.download(voice::Voice::Demucs, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
+    assert_eq!(told(&f, ModelKind::Small).await, (true, true, String::new(), store::HEARD_BOTH_PIECES));
+}
+
+#[tokio::test]
+async fn unsure_lines_are_left_out() {
     let f = fx();
     install(&f).await;
     let mut guess = words("banana river", 3000);
@@ -647,6 +670,7 @@ async fn the_model_hears_the_title_and_unsure_lines_are_left_out() {
     *f.rec.behaviour.lock() = Behaviour::Words(vec![sung, guess, words("second line", 5000)]);
     f.t.transcribe_track("801").unwrap();
     until(&f.t, "done", |s| idle(s) && !f.events.done.lock().is_empty()).await;
+    // The small model hears the mix in one go, told what the song is.
     assert_eq!(*f.rec.last_hints.lock(), Some(Hints { language: "en".into(), prompt: "Tape One by Test Artist.".into(), ..Default::default() }));
     let own = f.db.read(|c| user::get(c, "801")).unwrap().unwrap();
     assert!(own.text.contains("Hello") && own.text.contains("Second"), "{}", own.text);
@@ -1391,7 +1415,8 @@ async fn on_a_graphics_card_the_voice_model_downloads_quietly_and_then_the_voice
     transcribe(&f, "802").await;
     assert_eq!(f.sep.runs.load(Ordering::SeqCst), 1);
     assert_eq!(f.sep.last_len.load(Ordering::SeqCst), 2 * 88_200);
-    assert_eq!(f.rec.last_len.load(Ordering::SeqCst), VOICE_LEN);
+    assert_eq!(f.rec.runs.load(Ordering::SeqCst), 3, "the voice, then the mix");
+    assert!(f.rec.lens.lock().contains(&VOICE_LEN));
     assert_eq!(*f.events.done.lock(), vec![("801".to_string(), true), ("802".to_string(), true)]);
 }
 
@@ -1457,7 +1482,7 @@ fn many_lines(n: usize) -> Vec<Segment> {
 }
 
 #[tokio::test]
-async fn few_words_from_the_voice_alone_are_heard_again_from_the_whole_mix() {
+async fn when_the_voice_gives_few_words_the_whole_mixs_are_used() {
     let f = fx_voice();
     install(&f).await;
     f.voice_models.download(voice::Voice::Demucs, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
@@ -1473,7 +1498,7 @@ async fn few_words_from_the_voice_alone_are_heard_again_from_the_whole_mix() {
     assert!(!own.text.contains("Only"), "{}", own.text);
     assert_eq!(*f.events.done.lock(), vec![("801".to_string(), true)]);
     let heard = f.db.read(|c| Ok(c.query_row("SELECT heard FROM lyrics_auto_heard WHERE track_id = '801'", [], |r| r.get::<_, i64>(0))?)).unwrap();
-    assert_eq!(heard, store::HEARD_VOICE, "as good as it gets: not done again");
+    assert_eq!(heard, store::HEARD_BOTH_PIECES, "as good as it gets: not done again");
 }
 
 #[tokio::test]
@@ -1491,21 +1516,26 @@ async fn when_the_whole_mix_gives_no_more_the_voices_words_stay() {
 }
 
 #[tokio::test]
-async fn enough_words_from_the_voice_or_a_short_song_are_heard_once() {
+async fn each_piece_keeps_the_better_of_the_voice_and_the_mix() {
     let f = fx_voice();
     install(&f).await;
     f.voice_models.download(voice::Voice::Demucs, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
-    f.songs.secs.store(70, Ordering::SeqCst);
-    *f.sep.voice.lock() = Some(steady_voice(70));
-    *f.rec.behaviour.lock() = Behaviour::Words(many_lines(10));
+    f.songs.secs.store(50, Ordering::SeqCst);
+    *f.sep.voice.lock() = Some(steady_voice(50));
+    let said = |text: &str, at: u32, sure: f32| Segment { sure: Some(sure), ..words(text, at) };
+    // The voice is lost in the second piece, the mix in the first.
+    *f.rec.behaviour.lock() = Behaviour::Hearing(Arc::new(move |pcm: &[f32]| {
+        if pcm[0] == 0.1 {
+            vec![said("first verse", 1_000, 0.95), said("mumble", 40_000, 0.6)]
+        } else {
+            vec![said("worst hearse", 1_000, 0.7), said("second verse", 40_000, 0.9)]
+        }
+    }));
     transcribe(&f, "801").await;
-    assert_eq!(f.rec.runs.load(Ordering::SeqCst), 1, "plenty of words");
-    // A short song with few words (an intro, a skit) is what it is.
-    f.songs.secs.store(30, Ordering::SeqCst);
-    *f.sep.voice.lock() = Some(steady_voice(30));
-    *f.rec.behaviour.lock() = Behaviour::Words(vec![words("only this", 2_000)]);
-    transcribe(&f, "802").await;
-    assert_eq!(f.rec.runs.load(Ordering::SeqCst), 2, "802 heard once");
+    assert_eq!(f.rec.runs.load(Ordering::SeqCst), 2, "the voice and the mix");
+    let own = f.db.read(|c| user::get(c, "801")).unwrap().unwrap();
+    assert!(own.text.contains("First") && own.text.contains("Second"), "{}", own.text);
+    assert!(!own.text.contains("Worst") && !own.text.contains("Mumble"), "{}", own.text);
 }
 
 #[tokio::test]
@@ -1560,6 +1590,12 @@ fn heard_as(f: &Fx, id: &str) -> Option<i64> {
     f.db.read(move |c| Ok(c.query_row("SELECT heard FROM lyrics_auto_heard WHERE track_id = ?1", [&id], |r| r.get(0)).ok())).unwrap()
 }
 
+/// How the song was last done again without a new result.
+fn tried_as(f: &Fx, id: &str) -> Option<i64> {
+    let id = id.to_owned();
+    f.db.read(move |c| Ok(c.query_row("SELECT heard FROM lyrics_auto_tried WHERE track_id = ?1", [&id], |r| r.get(0)).ok())).unwrap()
+}
+
 /// A transcription made the old way, as the upgrade finds it.
 fn old_transcription(f: &Fx, id: &str) {
     let id = id.to_owned();
@@ -1611,7 +1647,7 @@ async fn songs_the_user_wrote_lyrics_for_or_gone_from_the_library_arent_done_aga
         Ok(())
     })
     .unwrap();
-    assert_eq!(f.db.read(|c| store::redo_due(c, store::HEARD_MIX, 10)).unwrap(), vec!["802"]);
+    assert_eq!(f.db.read(|c| store::redo_due(c, store::HEARD_MIX, "small", 10)).unwrap(), vec!["802"]);
 }
 
 #[tokio::test]
@@ -1624,7 +1660,7 @@ async fn with_the_voice_ready_songs_heard_from_the_mix_are_done_again() {
     assert_eq!(f.t.redo_old().await, 1);
     until(&f.t, "done again", |s| idle(s) && !f.events.done.lock().is_empty()).await;
     assert_eq!(f.sep.runs.load(Ordering::SeqCst), 1);
-    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_VOICE));
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_BOTH_PIECES));
 }
 
 #[tokio::test]
@@ -1636,7 +1672,7 @@ async fn songs_heard_from_the_voice_before_the_fixes_are_heard_once_more() {
     f.db.write(|c| store::set_heard(c, "801", store::HEARD_VOICE_EARLY)).unwrap();
     assert_eq!(f.t.redo_old().await, 1);
     until(&f.t, "done again", |s| idle(s) && !f.events.done.lock().is_empty()).await;
-    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_VOICE));
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_BOTH_PIECES));
     assert_eq!(f.t.redo_old().await, 0, "once");
 }
 
@@ -1651,7 +1687,7 @@ async fn a_computer_that_hears_the_voice_redoes_songs_even_while_the_bridge_take
     assert_eq!(f.t.redo_old().await, 1, "the Bridge hears only the mix: this computer does better");
     until(&f.t, "done again", |s| idle(s) && !f.events.done.lock().is_empty()).await;
     assert_eq!(f.sep.runs.load(Ordering::SeqCst), 1);
-    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_VOICE));
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_BOTH_PIECES));
 }
 
 #[tokio::test]
@@ -1665,6 +1701,175 @@ async fn without_the_voice_songs_are_left_to_the_bridge_when_it_takes_over() {
 }
 
 #[tokio::test]
+async fn a_song_done_again_that_gives_no_words_keeps_the_ones_it_has() {
+    let f = fx();
+    install(&f).await;
+    old_transcription(&f, "801");
+    *f.rec.behaviour.lock() = Behaviour::Words(Vec::new());
+    assert_eq!(f.t.redo_old().await, 1);
+    until_true("noted", || tried_as(&f, "801") == Some(store::HEARD_MIX)).await;
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_OLD), "its words were heard the way they were");
+    until(&f.t, "idle", idle).await;
+    assert_eq!(f.rec.runs.load(Ordering::SeqCst), 1);
+    assert!(f.db.read(|c| user::get(c, "801")).unwrap().unwrap().text.contains("Old"));
+    assert!(!f.db.read(|c| store::found_nothing(c, "801")).unwrap());
+    assert_eq!(f.t.redo_old().await, 0, "once");
+}
+
+#[tokio::test]
+async fn a_song_done_again_worse_than_before_keeps_its_words() {
+    let f = fx_voice();
+    install(&f).await;
+    f.voice_models.download(voice::Voice::Demucs, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
+    old_transcription(&f, "801");
+    f.db.write(|c| store::set_heard(c, "801", store::HEARD_VOICE)).unwrap();
+    // Queued to be heard with the voice; separating it then fails.
+    f.sep.fail.store(true, Ordering::SeqCst);
+    assert_eq!(f.t.redo_old().await, 1);
+    until_true("noted", || tried_as(&f, "801").is_some()).await;
+    until(&f.t, "idle", idle).await;
+    assert_eq!(f.rec.runs.load(Ordering::SeqCst), 1, "heard from the mix");
+    assert!(f.db.read(|c| user::get(c, "801")).unwrap().unwrap().text.contains("Old"));
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_VOICE));
+    // It was only the mix: the voice is still worth a try another day.
+    assert_eq!(tried_as(&f, "801"), Some(store::HEARD_MIX));
+    assert_eq!(f.t.redo_old().await, 0, "not over and over");
+}
+
+#[tokio::test]
+async fn a_song_that_couldnt_be_read_when_asked_for_still_gets_done_again_later() {
+    let f = fx();
+    install(&f).await;
+    old_transcription(&f, "801");
+    f.songs.unreachable.store(true, Ordering::SeqCst);
+    assert_eq!(f.t.redo_old().await, 1);
+    until(&f.t, "801 offline", |s| s.paused == Some(PauseReason::Offline)).await;
+    f.t.transcribe_track("801").unwrap();
+    until(&f.t, "801 said why", |s| idle(s) && s.error.is_some()).await;
+    f.songs.unreachable.store(false, Ordering::SeqCst);
+    assert_eq!(f.t.redo_old().await, 1);
+}
+
+#[tokio::test]
+async fn no_words_from_the_voice_arent_replaced_by_words_from_the_mix() {
+    let f = fx_voice();
+    install(&f).await;
+    f.voice_models.download(voice::Voice::Demucs, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
+    f.db.write(|c| {
+        store::save(c, "801", "", "small", 1)?;
+        store::set_heard(c, "801", store::HEARD_VOICE)
+    })
+    .unwrap();
+    f.sep.fail.store(true, Ordering::SeqCst);
+    assert_eq!(f.t.redo_old().await, 1);
+    until_true("noted", || tried_as(&f, "801").is_some()).await;
+    assert!(f.db.read(|c| store::found_nothing(c, "801")).unwrap());
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_VOICE));
+}
+
+#[tokio::test]
+async fn a_song_read_before_the_voice_could_be_had_is_worth_hearing_again() {
+    let f = fx_voice();
+    install(&f).await;
+    f.voice_models.download(voice::Voice::Demucs, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
+    let job = Job { track_id: "801".into(), background: false, check_other: false, now: true, redo: false, better_only: false, batch: false, follow: false };
+    let song = |stereo_asked| audio::Decoded { speech: vec![0.1; 16_000], stereo: None, stereo_asked };
+    let best = async |asked| f.t.hear(&job, song(asked), &Stop::new()).await.ok().map(|h| h.best);
+    assert_eq!(best(false).await, Some(false));
+    assert_eq!(best(true).await, Some(true), "too long to separate: it won't get better");
+}
+
+#[tokio::test]
+async fn the_song_asked_for_last_goes_before_one_that_was_hurried() {
+    let f = fx();
+    install(&f).await;
+    let words = f.rec.behaviour.lock().clone();
+    *f.rec.behaviour.lock() = Behaviour::Block;
+    f.t.enqueue(vec!["801".into()], true, false, false).unwrap();
+    until_true("801 blocking", || f.rec.blocked.load(Ordering::SeqCst) == 1).await;
+    // It plays, then the listener skips to another.
+    f.t.follow_asked(Some("801".into()), Vec::new()).await;
+    *f.rec.behaviour.lock() = words;
+    f.t.follow_asked(Some("601".into()), Vec::new()).await;
+    until(&f.t, "both done", |s| idle(s) && f.events.done.lock().len() == 2).await;
+    let order: Vec<String> = f.events.done.lock().iter().map(|d| d.0.clone()).collect();
+    assert_eq!(order, ["601", "801"]);
+}
+
+#[tokio::test]
+async fn a_song_waiting_for_the_server_is_tried_at_once_when_asked_for() {
+    let f = fx();
+    install(&f).await;
+    f.songs.unreachable.store(true, Ordering::SeqCst);
+    f.t.enqueue(vec!["801".into()], true, false, false).unwrap();
+    until(&f.t, "801 offline", |s| s.paused == Some(PauseReason::Offline)).await;
+    f.t.transcribe_track("801").unwrap();
+    let s = until(&f.t, "801 said why", |s| idle(s) && s.error.is_some()).await;
+    assert_eq!(s.error.and_then(|e| e.track_id).as_deref(), Some("801"));
+}
+
+#[tokio::test]
+async fn without_its_model_nothing_is_done_again_or_noted() {
+    let f = fx();
+    old_transcription(&f, "801");
+    f.t.set_options(true, Some(ModelKind::Small));
+    assert_eq!(f.t.redo_old().await, 0);
+    assert!(!f.t.upkeep_due(false).await.2, "nothing to wait for a calm computer for");
+    assert_eq!((heard_as(&f, "801"), tried_as(&f, "801")), (Some(store::HEARD_OLD), None));
+}
+
+#[tokio::test]
+async fn a_song_already_waiting_goes_at_once_when_someone_waits_on_it() {
+    // Next in line, then playing (a phone asking); or picked by hand.
+    for by_hand in [false, true] {
+        let f = fx();
+        install(&f).await;
+        f.load.set(90.0);
+        f.t.follow_asked(None, vec!["801".into()]).await;
+        let s = until(&f.t, "801 held", |s| s.paused == Some(PauseReason::Busy)).await;
+        assert_eq!(s.current.unwrap().track_id, "801");
+        if by_hand {
+            f.t.transcribe_track("801").unwrap();
+        } else {
+            f.t.follow_asked(Some("801".into()), Vec::new()).await;
+        }
+        until(&f.t, "801 done, still busy", |s| idle(s) && f.events.done.lock().iter().any(|d| d.0 == "801")).await;
+        assert_eq!(f.rec.runs.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn only_songs_this_computer_can_do_better_are_done_again() {
+    let f = fx();
+    let due = |heard: i64, by: &'static str, here: i64, model: &'static str| {
+        f.db.write(move |c| {
+            user::put_auto(c, "801", "[00:01.00]<00:01.00>Old\n", by, 1)?;
+            store::set_heard(c, "801", heard)
+        })
+        .unwrap();
+        !f.db.read(move |c| store::redo_due(c, here, model, 10)).unwrap().is_empty()
+    };
+    // From the whole mix alone: older mix ones, never a voice or a bigger model's.
+    assert!(due(store::HEARD_MIX, "small", store::HEARD_MIX_PIECES, "small"));
+    assert!(!due(store::HEARD_VOICE, "small", store::HEARD_MIX_PIECES, "small"));
+    assert!(!due(store::HEARD_MIX, "turbo", store::HEARD_MIX_PIECES, "small"));
+    // With the voice: everything but its own.
+    assert!(due(store::HEARD_VOICE, "turbo", store::HEARD_BOTH_PIECES, "turbo"));
+    assert!(due(store::HEARD_MIX_PIECES, "small", store::HEARD_BOTH_PIECES, "turbo"));
+    assert!(!due(store::HEARD_BOTH_PIECES, "turbo", store::HEARD_BOTH_PIECES, "turbo"));
+    // Tried from the mix without a better result: only the voice or a
+    // bigger model is worth another try.
+    f.db.write(|c| store::set_tried(c, "801", "small", store::HEARD_MIX_PIECES)).unwrap();
+    assert!(due(store::HEARD_MIX, "small", store::HEARD_MIX_PIECES, "turbo"));
+    assert!(!due(store::HEARD_MIX, "small", store::HEARD_MIX_PIECES, "small"));
+    assert!(due(store::HEARD_MIX, "small", store::HEARD_BOTH_PIECES, "small"));
+    // The bigger model from the mix says nothing about the smaller with the voice.
+    f.db.write(|c| store::set_tried(c, "801", "turbo", store::HEARD_MIX_PIECES)).unwrap();
+    assert!(due(store::HEARD_MIX, "small", store::HEARD_BOTH_PIECES, "small"));
+    assert!(!due(store::HEARD_MIX, "small", store::HEARD_MIX_PIECES, "small"));
+}
+
+#[tokio::test]
 async fn a_song_done_again_that_now_has_official_lyrics_isnt_queued_again() {
     let f = fx();
     install(&f).await;
@@ -1672,7 +1877,8 @@ async fn a_song_done_again_that_now_has_official_lyrics_isnt_queued_again() {
     f.other.1.lock().push(("801".into(), Official::Matched));
     assert_eq!(f.t.redo_old().await, 1);
     // Noted as heard as well as this computer can (no voice here: the mix).
-    until_true("noted", || heard_as(&f, "801") == Some(store::HEARD_MIX)).await;
+    until_true("noted", || tried_as(&f, "801") == Some(store::HEARD_MIX)).await;
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_OLD), "its words were heard the way they were");
     until(&f.t, "idle", idle).await;
     assert_eq!(f.rec.runs.load(Ordering::SeqCst), 0);
     assert_eq!(f.t.redo_old().await, 0);
@@ -2346,11 +2552,14 @@ fn real_voice_before_after() {
 /// as a .txt of the same name ("Artist - Title.flac" and "Artist -
 /// Title.txt"); `PLATTER_MODELS_DIR`: a folder of speech models (every
 /// ggml .bin in it is tried); `PLATTER_VOICE_MODEL`: htdemucs.safetensors,
-/// to try each song's separated voice too; `PLATTER_BENCH_BEAMS`: search
-/// widths, "0,5" when not set (0 is the app's quick pass);
-/// `PLATTER_BENCH_TITLES`: "1,0" (told the title, or not);
+/// to try each song's separated voice, and both, too; `PLATTER_BENCH_BEAMS`:
+/// search widths, "0" when not set (the app's quick pass);
+/// `PLATTER_BENCH_WAYS`: "cw" when not set; letters for each way to try (c:
+/// cut in pieces, w: never music signs, t: told the title), as "c,cw,t";
 /// `PLATTER_BENCH_THREADS`; `PLATTER_BENCH_OUT`: a folder for every
-/// transcription, and what's already in it isn't done again. Graphics card
+/// transcription, separated voice and what the model heard, which is used
+/// again rather than heard again: rules for tidying lines can be tried in
+/// seconds. Graphics card
 /// with `PLATTER_SPEECH_GPU=1`. `cargo test --release --lib --features
 /// transcribe real_lyrics_accuracy -- --ignored --nocapture`
 #[cfg(feature = "transcribe")]
@@ -2368,8 +2577,8 @@ fn real_lyrics_accuracy() {
     if let Some(o) = &out {
         std::fs::create_dir_all(o).unwrap();
     }
-    let beams: Vec<u8> = std::env::var("PLATTER_BENCH_BEAMS").unwrap_or_else(|_| "0,5".into()).split(',').filter_map(|b| b.trim().parse().ok()).collect();
-    let titles: Vec<bool> = std::env::var("PLATTER_BENCH_TITLES").unwrap_or_else(|_| "1,0".into()).split(',').map(|t| t.trim() == "1").collect();
+    let beams: Vec<u8> = std::env::var("PLATTER_BENCH_BEAMS").unwrap_or_else(|_| "0".into()).split(',').filter_map(|b| b.trim().parse().ok()).collect();
+    let ways: Vec<String> = std::env::var("PLATTER_BENCH_WAYS").unwrap_or_else(|_| "cw".into()).split(',').map(|w| w.trim().to_string()).collect();
     let threads = std::env::var("PLATTER_BENCH_THREADS").ok().and_then(|t| t.parse().ok()).unwrap_or(8);
     let mut models: Vec<std::path::PathBuf> = std::fs::read_dir(&models_at)
         .unwrap()
@@ -2440,35 +2649,50 @@ fn real_lyrics_accuracy() {
                 Err(e) => println!("   separation failed: {e:?}"),
             }
         }
+        // The voice's own cuts, or without it the mix's: a score for the mix
+        // alone only counts from a run without the voice.
+        let cuts = pieces::cut(&heard.last().unwrap().1);
         for model in &models {
             let (kind, plain_times) = kind_of(model);
             let name = model.file_stem().unwrap().to_string_lossy().trim_start_matches("ggml-").to_string();
-            for (what, pcm, quiet_at, sep_s) in &heard {
-                for &beam in &beams {
-                    for &prompt in &titles {
-                        let way = format!("{name} {what} beam {beam}{}", if prompt { " +title" } else { "" });
-                        let file = out.as_ref().map(|o| o.join(format!("{stem} -- {way}.txt")));
-                        let mut hints = Hints { plain_times, beam, ..Hints::for_song(kind, Some(&title), artist.as_deref()) };
-                        if !prompt {
-                            hints.prompt.clear();
-                        }
+            for &beam in &beams {
+                for how in &ways {
+                    let cuts = if how.contains('c') { cuts.clone() } else { Vec::new() };
+                    let mut hints = Hints { plain_times, beam, pieces: cuts.clone(), words_only: how.contains('w'), ..Hints::for_song(kind, Some(&title), artist.as_deref()) };
+                    if !how.contains('t') {
+                        hints.prompt.clear();
+                    }
+                    let mut raw: Vec<(Vec<Segment>, f32)> = Vec::new();
+                    for (what, pcm, _, sep_s) in &heard {
                         let started = std::time::Instant::now();
-                        let text = match file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) {
-                            Some(t) => t,
-                            None => {
-                                let segs = match rec.transcribe(model, kind, pcm, threads, &hints, Stop::new(), Arc::new(|_| {})) {
-                                    Ok(s) => s,
-                                    Err(e) => {
-                                        println!("   {way}: failed {e:?}");
-                                        continue;
-                                    }
-                                };
-                                let segs = if *what == "voice" { quiet::drop_made_up(segs, quiet_at) } else { segs };
-                                let kept = lines::drop_loops(lines::to_lines(&lines::keep_sure(segs, &hints.prompt)));
-                                kept.iter().map(|l| l.text()).collect::<Vec<_>>().join("\n")
+                        let kept = out.as_ref().map(|o| o.join(format!("{stem} -- {name} {what} beam {beam} [{how}].json")));
+                        if let Some(b) = kept.as_ref().and_then(|p| std::fs::read(p).ok()) {
+                            raw.push(serde_json::from_slice(&b).unwrap());
+                            continue;
+                        }
+                        match rec.transcribe(model, kind, pcm, threads, &hints, Stop::new(), Arc::new(|_| {})) {
+                            Ok(s) => {
+                                raw.push((s, started.elapsed().as_secs_f32() + sep_s));
+                                if let Some(p) = kept {
+                                    std::fs::write(p, serde_json::to_vec(raw.last().unwrap()).unwrap()).unwrap();
+                                }
                             }
-                        };
-                        let secs = started.elapsed().as_secs_f32() + sep_s;
+                            Err(e) => println!("   {name} {what}: failed {e:?}"),
+                        }
+                    }
+                    let mut got: Vec<(&str, Vec<Segment>, f32)> = Vec::new();
+                    if let [mix, voice] = &raw[..] {
+                        let (_, v, quiet, _) = &heard[1];
+                        got.push(("voice", lines::keep_sure(quiet::drop_made_up(voice.0.clone(), quiet), &hints.prompt), voice.1));
+                        let cuts = if cuts.is_empty() { vec![(0, u32::MAX)] } else { cuts };
+                        got.push(("both", pieces::both(&cuts, v, voice.0.clone(), mix.0.clone(), &hints.prompt), voice.1 + mix.1));
+                    }
+                    if let Some(mix) = raw.first() {
+                        got.push(("mix", lines::keep_sure(mix.0.clone(), &hints.prompt), mix.1));
+                    }
+                    for (what, segs, secs) in got {
+                        let way = format!("{name} {what} beam {beam} [{how}]");
+                        let text = lines::to_lines(&segs).iter().map(|l| l.text()).collect::<Vec<_>>().join("\n");
                         let s = score::score(&lyrics, &text);
                         println!(
                             "   {way:<40} found {:>5.1}%  right {:>5.1}%  WER {:>5.1}%  {:>6.1} s",
@@ -2484,8 +2708,8 @@ fn real_lyrics_accuracy() {
                         t.3 += s.heard_words;
                         t.4 += s.wer * s.lyric_words as f32;
                         t.5 += secs;
-                        if let Some(f) = &file {
-                            std::fs::write(f, &text).unwrap();
+                        if let Some(o) = &out {
+                            std::fs::write(o.join(format!("{stem} -- {way}.txt")), &text).unwrap();
                         }
                     }
                 }

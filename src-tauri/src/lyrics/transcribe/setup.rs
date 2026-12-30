@@ -15,7 +15,8 @@ pub struct Setup {
     pub voice: bool,
     /// How many readings each stretch is searched with (0: one quick pass).
     pub beam: u8,
-    /// Tell the model the song's title and artist first.
+    /// Tell the model the song's title and artist first, when it hears the
+    /// song in one go. Heard in pieces, it writes them out in place of a verse.
     pub title: bool,
 }
 

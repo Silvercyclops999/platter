@@ -38,6 +38,39 @@ pub const HEARD_OLD: i64 = 1;
 pub const HEARD_MIX: i64 = 2;
 pub const HEARD_VOICE_EARLY: i64 = 3;
 pub const HEARD_VOICE: i64 = 4;
+/// Heard in pieces cut where the song is quiet, so no verse goes missing:
+/// from the whole mix, or from both the voice and the mix. A song too long
+/// for the voice to be separated is noted as the second: it won't get better.
+pub const HEARD_MIX_PIECES: i64 = 5;
+pub const HEARD_BOTH_PIECES: i64 = 6;
+
+/// How good a way of hearing is, the best highest. The numbers above are
+/// in the order they came to be; the voice apart, even the older way, goes
+/// before the whole mix alone.
+pub fn heard_rank(heard: i64) -> i64 {
+    match heard {
+        HEARD_MIX_PIECES => 3,
+        HEARD_VOICE_EARLY => 4,
+        HEARD_VOICE => 5,
+        h => h,
+    }
+}
+
+/// How good a result is, whenever it was made: the bigger model, then the
+/// better way of hearing.
+pub fn quality(model: &str, heard: i64) -> (usize, i64) {
+    (crate::sync::transcripts::rank(model), heard_rank(heard))
+}
+
+/// How well a computer hears songs now with its model, with the voice
+/// apart or not.
+pub fn heard_now(kind: super::ModelKind, voice: bool) -> i64 {
+    match (voice, kind.mix_in_pieces()) {
+        (true, _) => HEARD_BOTH_PIECES,
+        (false, true) => HEARD_MIX_PIECES,
+        (false, false) => HEARD_MIX,
+    }
+}
 
 /// Note how the song's transcription (or its "no words found") was heard.
 pub fn set_heard(c: &Connection, track_id: &str, heard: i64) -> AppResult<()> {
@@ -49,6 +82,17 @@ pub fn set_heard(c: &Connection, track_id: &str, heard: i64) -> AppResult<()> {
     Ok(())
 }
 
+/// Note that the song was done again this way without a new result, so it
+/// isn't tried the same way again and again.
+pub fn set_tried(c: &Connection, track_id: &str, model: &str, heard: i64) -> AppResult<()> {
+    c.execute(
+        "INSERT INTO lyrics_auto_tried (track_id, model, heard) VALUES (?1, ?2, ?3)
+         ON CONFLICT (track_id) DO UPDATE SET model = excluded.model, heard = excluded.heard",
+        params![track_id, model, heard],
+    )?;
+    Ok(())
+}
+
 /// How the song's transcription was heard here, if noted.
 pub fn heard(c: &Connection, track_id: &str) -> AppResult<Option<i64>> {
     Ok(c.query_row("SELECT heard FROM lyrics_auto_heard WHERE track_id = ?1", params![track_id], |r| r.get(0)).optional()?)
@@ -56,19 +100,40 @@ pub fn heard(c: &Connection, track_id: &str) -> AppResult<Option<i64>> {
 
 /// Songs transcribed (or found to have no words) heard worse than `below`,
 /// the last played first. Lyrics the user wrote or edited aren't among
-/// them, nor songs no longer in the library. A transcription from another
+/// them, nor songs no longer in the library, nor ones a bigger model than
+/// `model` wrote down (its result would win again, here and elsewhere), nor
+/// ones already tried as well as that, with `model` or a bigger one
+/// ([`set_tried`]). A transcription from another
 /// device is noted as it was heard there (an older build's as the old way).
-pub fn redo_due(c: &Connection, below: i64, limit: usize) -> AppResult<Vec<String>> {
+pub fn redo_due(c: &Connection, below: i64, model: &str, limit: usize) -> AppResult<Vec<String>> {
+    use crate::sync::transcripts::rank;
     let mut st = c.prepare(
-        "SELECT h.track_id FROM lyrics_auto_heard h JOIN tracks t ON t.id = h.track_id
-         WHERE h.heard < ?1
+        "SELECT h.track_id, h.heard, COALESCE((SELECT u.auto FROM user_lyrics u WHERE u.track_id = h.track_id AND u.auto IS NOT NULL),
+                (SELECT e.model FROM lyrics_auto_empty e WHERE e.track_id = h.track_id)),
+                r.model, r.heard
+         FROM lyrics_auto_heard h JOIN tracks t ON t.id = h.track_id
+         LEFT JOIN lyrics_auto_tried r ON r.track_id = h.track_id
+         WHERE h.heard <> ?1
            AND NOT EXISTS (SELECT 1 FROM user_lyrics u WHERE u.track_id = h.track_id AND u.auto IS NULL)
            AND (EXISTS (SELECT 1 FROM user_lyrics u WHERE u.track_id = h.track_id AND u.auto IS NOT NULL)
                 OR EXISTS (SELECT 1 FROM lyrics_auto_empty e WHERE e.track_id = h.track_id))
-         ORDER BY t.last_viewed_at IS NULL, t.last_viewed_at DESC, h.track_id LIMIT ?2",
+         ORDER BY t.last_viewed_at IS NULL, t.last_viewed_at DESC, h.track_id",
     )?;
-    let rows = st.query_map(params![below, limit as i64], |r| r.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let rows = st.query_map(params![below], |r| {
+        let tried = r.get::<_, Option<String>>(3)?.zip(r.get::<_, Option<i64>>(4)?);
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, tried))
+    })?;
+    let mut due = Vec::new();
+    for row in rows {
+        let (id, heard, by, tried) = row?;
+        if heard_rank(heard) < heard_rank(below) && tried.is_none_or(|(m, h)| rank(&m) < rank(model) || heard_rank(h) < heard_rank(below)) && rank(&by) <= rank(model) {
+            due.push(id);
+            if due.len() == limit {
+                break;
+            }
+        }
+    }
+    Ok(due)
 }
 
 /// Whether the song needs no transcribing: it has lyrics in the app
@@ -103,6 +168,7 @@ pub fn forget(c: &Connection, track_id: &str) -> AppResult<bool> {
     }
     let b = c.execute("DELETE FROM lyrics_auto_empty WHERE track_id = ?1", params![track_id])?;
     let kept = c.execute("DELETE FROM user_lyrics_heard WHERE track_id = ?1", params![track_id])?;
+    c.execute("DELETE FROM lyrics_auto_tried WHERE track_id = ?1", params![track_id])?;
     Ok(a + b + kept > 0)
 }
 

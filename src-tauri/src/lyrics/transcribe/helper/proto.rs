@@ -42,6 +42,12 @@ pub enum Request {
         /// See [`Hints::beam`](crate::lyrics::transcribe::engine::Hints::beam).
         #[serde(default)]
         beam: u8,
+        /// See [`Hints::pieces`](crate::lyrics::transcribe::engine::Hints::pieces).
+        #[serde(default)]
+        pieces: Vec<(u32, u32)>,
+        /// See [`Hints::words_only`](crate::lyrics::transcribe::engine::Hints::words_only).
+        #[serde(default)]
+        words_only: bool,
         samples: usize,
         lowest: bool,
     },
@@ -140,6 +146,8 @@ mod tests {
             prompt: "Song by Band.".into(),
             plain_times: true,
             beam: 5,
+            pieces: vec![(0, 20_000), (20_000, 41_000)],
+            words_only: true,
             samples: 3,
             lowest: true,
         };

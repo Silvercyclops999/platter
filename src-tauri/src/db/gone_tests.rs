@@ -220,6 +220,7 @@ fn lyrics_work(db: &DbHandle, id: &str, own: bool) {
         c.execute("INSERT INTO user_lyrics (track_id, body, prefer, updated_at, auto) VALUES (?1, 'words', 1, 5, ?2)", params![id, (!own).then_some("turbo")])?;
         c.execute("INSERT INTO lyrics_choice (track_id, pick, offset_ms, updated_at) VALUES (?1, 'lrclib:7', 1500, 5)", params![id])?;
         c.execute("INSERT INTO lyrics_auto_heard (track_id, heard) VALUES (?1, 4)", params![id])?;
+        c.execute("INSERT INTO lyrics_auto_tried (track_id, model, heard) VALUES (?1, 'turbo', 2)", params![id])?;
         Ok(())
     })
     .unwrap();
@@ -230,7 +231,9 @@ fn carried(db: &DbHandle, id: &str) -> (Option<Option<String>>, Option<(String, 
     db.read(move |c| {
         let words = c.query_row("SELECT auto FROM user_lyrics WHERE track_id = ?1", [&id], |r| r.get::<_, Option<String>>(0)).ok();
         let choice = c.query_row("SELECT pick, offset_ms FROM lyrics_choice WHERE track_id = ?1", [&id], |r| Ok((r.get(0)?, r.get(1)?))).ok();
-        let heard = c.query_row("SELECT 1 FROM lyrics_auto_heard WHERE track_id = ?1", [&id], |_| Ok(())).is_ok();
+        let noted = |table: &str| c.query_row(&format!("SELECT 1 FROM {table} WHERE track_id = ?1"), [&id], |_| Ok(())).is_ok();
+        let heard = noted("lyrics_auto_heard");
+        assert_eq!(noted("lyrics_auto_tried"), heard, "how it was tried goes with how it was heard");
         Ok((words, choice, heard))
     })
     .unwrap()
