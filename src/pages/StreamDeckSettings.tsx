@@ -4,7 +4,7 @@
  * same for platter:// command links, scripts and the command line. This
  * device only.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useDomId } from "../lib/domId";
 import { GuideButton } from "../guides/GuideButton";
 import { Button } from "../components/Button";
@@ -133,6 +133,15 @@ export async function installDeckPlugin(): Promise<boolean> {
 export function DeckPluginRow({ status, onChanged }: { status: DeckPluginStatus | null; onChanged: () => void }) {
   const id = useDomId();
   const [busy, setBusy] = useState(false);
+  const later = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      clearTimeout(later.current);
+    };
+  }, []);
   if (!status) return null;
   if (status.state === "noApp")
     return (
@@ -153,10 +162,11 @@ export function DeckPluginRow({ status, onChanged }: { status: DeckPluginStatus 
   const install = () => {
     setBusy(true);
     void installDeckPlugin().then(() => {
+      if (gone.current) return;
       setBusy(false);
       onChanged();
       // The Stream Deck app takes a moment to install it.
-      setTimeout(onChanged, 5000);
+      later.current = setTimeout(onChanged, 5000);
     });
   };
   const label = status.state === "installed" ? "Reinstall" : status.state === "update" ? "Update" : "Install for Stream Deck";

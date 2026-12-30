@@ -158,6 +158,21 @@ describe("Stream Deck actions in the window", () => {
 });
 
 describe("Install for Stream Deck", () => {
+  it("leaving Settings right after installing leaves nothing waiting to look again", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<SettingsPage />);
+    const row = (await screen.findByRole("button", { name: "Install for Stream Deck" })).closest<HTMLElement>("[data-setting]")!;
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    await user.click(within(row).getByRole("button", { name: "Install for Stream Deck" }));
+    const look = () => set.mock.results[set.mock.calls.findIndex(([, ms]) => ms === 5000)]?.value;
+    await waitFor(() => expect(look()).toBeDefined());
+    unmount();
+    expect(clear).toHaveBeenCalledWith(look());
+    set.mockRestore();
+    clear.mockRestore();
+  });
+
   it("installs: turns on Allow Stream Deck and opens the bundled plugin", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
