@@ -30,7 +30,10 @@ permissions:
 
 jobs:
   check:
-    runs-on: macos-latest
+    # An Intel Mac on the same macOS and Xcode as macos-latest. GitHub's
+    # Apple silicon pool is often too busy to start this job at all, and an
+    # Intel Mac builds for the iPhone just the same.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
