@@ -1179,7 +1179,8 @@ async fn the_relay_turning_messages_away_is_logged_once_not_for_every_round() {
     assert_eq!(log.lines_with(busy), 1);
     // It takes messages again, then says no again later: one more.
     ntfy.set_limited(false);
-    tokio::time::sleep(crate::social::listen::relay::COOL_FIRST + Duration::from_millis(50)).await;
+    // The longest wait: on a slow machine the rounds above outlast the first.
+    tokio::time::sleep(crate::social::listen::relay::COOL_MAX + Duration::from_millis(50)).await;
     sync.deliver(&la, vec![small_entries(&["ok"])]).await;
     assert_ne!(sync.status()[0].words, "The relay is busy, trying again later");
     ntfy.set_limited(true);
