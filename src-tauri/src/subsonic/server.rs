@@ -620,7 +620,7 @@ impl Core {
     // ---- streams ------------------------------------------------------------
 
     fn source(&self, url: url::Url, codec: Option<String>, size: Option<u64>) -> StreamSource {
-        StreamSource { url: url.to_string(), headers: Vec::new(), size, codec_hint: codec }
+        StreamSource { url: url.to_string(), headers: Vec::new(), size, codec_hint: codec, reduced: false }
     }
 
     /// The original file, as it is (Range works).
@@ -1022,9 +1022,14 @@ impl TrackResolver for Core {
     async fn stream(&self, track: &Track) -> AppResult<StreamSource> {
         let conn = Some(connection_for(self.base()));
         match crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away()) {
-            Some(kbps) => self.mp3(track, kbps),
+            Some(kbps) => Ok(StreamSource { reduced: true, ..self.mp3(track, kbps)? }),
             None => self.raw_stream(track),
         }
+    }
+
+    async fn reduced_now(&self, track: &Track) -> Option<bool> {
+        let conn = Some(connection_for(self.base()));
+        Some(crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away()).is_some())
     }
 
     async fn transcode(&self, track: &Track) -> AppResult<StreamSource> {

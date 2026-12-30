@@ -40,8 +40,7 @@ impl PartSource for PlexParts {
                 .iter()
                 .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_string())))
                 .collect(),
-            size: None,
-            codec_hint: None,
+            ..Default::default()
         })
     }
 }

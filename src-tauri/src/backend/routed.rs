@@ -126,6 +126,10 @@ impl TrackResolver for RoutedStreams {
         self.0.for_id(&track.id).ok()?.streams().moved(track, src).await
     }
 
+    async fn reduced_now(&self, track: &Track) -> Option<bool> {
+        self.0.for_id(&track.id).ok()?.streams().reduced_now(track).await
+    }
+
     async fn audio_info(&self, track: &Track) -> Option<TrackAudio> {
         self.0.for_id(&track.id).ok()?.streams().audio_info(track).await
     }

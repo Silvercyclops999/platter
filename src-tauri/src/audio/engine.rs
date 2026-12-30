@@ -32,7 +32,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::automix::{self, BlendPlan, Curve, Echo};
-use super::cache::{DiskCache, PrecacheHost, cache_key};
+use super::cache::{DiskCache, PrecacheHost, cache_key, low_key};
 use super::convert::Converter;
 use super::decode::{DecodeError, TrackDecoder, extension_hint};
 use super::dsp::{self, Chain, Crossfade, DspSettings, SilenceMeter, TrackAudio, level_gain};
@@ -2313,6 +2313,8 @@ struct Opened {
     codec: Option<String>,
     /// Bytes to store in the disk cache once fully fetched.
     cache_from: Option<HttpStats>,
+    /// Not the file but a smaller version of it (a quality limit).
+    reduced: bool,
 }
 
 /// Asks the resolver where a failed stream of `track` is now.
@@ -2336,6 +2338,7 @@ fn open_from(
         .codec_hint
         .clone()
         .or_else(|| extension_hint(track.codec.as_deref(), track.container.as_deref()));
+    let reduced = src.reduced || (origin == Origin::Stream && capped_stream(track, src.codec_hint.as_deref()));
     let http = HttpSource::open_following(
         env.rt.clone(),
         env.client.clone(),
@@ -2359,10 +2362,9 @@ fn open_from(
         stats: Some(stats.clone()),
         origin,
         from: SourceFrom::Server,
-        // A stream the server capped (an MP3 of a FLAC, away from home) is
-        // not the file, so it isn't kept as the file.
-        cache_from: (origin == Origin::Stream && !capped_stream(track, given.as_deref())).then_some(stats),
+        cache_from: (origin == Origin::Stream).then_some(stats),
         codec: given,
+        reduced,
     })
 }
 
@@ -2374,11 +2376,10 @@ fn capped_stream(track: &Track, given: Option<&str>) -> bool {
 }
 
 /// What the signal path shows about an opened track.
-fn source_info(track: &Track, o: &Opened, fallback: bool, audio: Option<TrackAudio>) -> SourceInfo {
-    let capped = o.origin == Origin::Stream && capped_stream(track, o.codec.as_deref());
+fn source_info(o: &Opened, fallback: bool, audio: Option<TrackAudio>) -> SourceInfo {
     SourceInfo {
         from: o.from,
-        transcoded: fallback || o.origin == Origin::Transcode || capped,
+        transcoded: fallback || o.origin == Origin::Transcode || o.reduced,
         fallback: fallback || o.origin == Origin::Transcode,
         codec: o.codec.clone(),
         rate: o.dec.rate,
@@ -2456,6 +2457,7 @@ fn open_track(
                     from: SourceFrom::Download,
                     codec: hint,
                     cache_from: None,
+                    reduced: false,
                 });
             }
             Err(e) => tracing::debug!("downloaded copy of {} unusable: {e}", track.id),
@@ -2475,19 +2477,57 @@ fn open_track(
                     from: SourceFrom::Cache,
                     codec: None,
                     cache_from: None,
+                    reduced: false,
                 });
             }
             Err(e) => tracing::debug!("cached copy of {} unusable: {e}", track.id),
         }
     }
-    let src = env
+    // The smaller version kept from an earlier play away from home: only
+    // while the connection gives no better.
+    let low = env.cache.as_ref().filter(|c| c.contains(&low_key(track)));
+    if low.is_some()
+        && env.rt.block_on(env.resolver.reduced_now(track)) != Some(false)
+        && let Some(o) = open_low(env, track)
+    {
+        return Ok(o);
+    }
+    let opened = env
         .rt
         .block_on(env.resolver.stream(track))
         .map_err(|e| match e {
             AppError::NotFound(_) | AppError::Auth(_) => OpenFail::Fatal(e),
             other => OpenFail::Retry(other),
-        })?;
-    open_from(env, track, src, Origin::Stream, prio)
+        })
+        .and_then(|src| open_from(env, track, src, Origin::Stream, prio));
+    match opened {
+        Err(OpenFail::Retry(AppError::Network(why))) if low.is_some() => {
+            tracing::info!("{} can't be streamed ({why}); playing the smaller copy kept here", track.id);
+            open_low(env, track).ok_or(OpenFail::Retry(AppError::Network(why)))
+        }
+        r => r,
+    }
+}
+
+/// The smaller version of a track in the disk cache.
+fn open_low(env: &Env, track: &Track) -> Option<Opened> {
+    let path = env.cache.as_ref()?.get(&low_key(track))?;
+    let hint = Some("mp3".to_string());
+    match TrackDecoder::open(Box::new(std::fs::File::open(path).ok()?), hint.as_deref()) {
+        Ok(dec) => Some(Opened {
+            dec,
+            stats: None,
+            origin: Origin::Cache,
+            from: SourceFrom::Cache,
+            codec: hint,
+            cache_from: None,
+            reduced: true,
+        }),
+        Err(e) => {
+            tracing::debug!("smaller copy of {} unusable: {e}", track.id);
+            None
+        }
+    }
 }
 
 /// Longest a decode thread sleeps between checks while it has nothing to
@@ -2811,7 +2851,7 @@ fn run_loader(env: Arc<Env>, key: u64, track: Track, start_ms: u64, ctl: Arc<Loa
             }
         }
     }
-    core.publish_source(key, source_info(&track, &opened, via == Via::Transcode, info));
+    core.publish_source(key, source_info(&opened, via == Via::Transcode, info));
     if let Some(task) = late_info {
         let core = core.clone();
         env.rt.spawn(async move {
@@ -3042,7 +3082,8 @@ fn run_loader(env: Arc<Env>, key: u64, track: Track, start_ms: u64, ctl: Arc<Loa
                     && let Some(bytes) = st.completed_bytes()
                 {
                     cached = true;
-                    if let Err(e) = cache.insert_bytes(&cache_key(&track), &bytes) {
+                    let name = if opened.reduced { low_key(&track) } else { cache_key(&track) };
+                    if let Err(e) = cache.insert_bytes(&name, &bytes) {
                         tracing::debug!("could not cache {}: {e}", track.id);
                     }
                 }

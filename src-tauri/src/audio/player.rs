@@ -16,7 +16,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 
-use super::cache::{DiskCache, PrecacheHost, Precacher, cache_key};
+use super::cache::{DiskCache, PrecacheHost, Precacher, cache_key, low_key};
 use super::engine::{EndedEarly, Engine, EngineConfig, EngineDeps, EngineEvent, unreachable};
 use super::gate::TransferGate;
 use super::events::{
@@ -128,6 +128,10 @@ const WAIT_STEPS: [Duration; 4] =
     [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(5)];
 const WAIT_SLOW_AFTER: Duration = Duration::from_secs(60);
 const WAIT_SLOW: Duration = Duration::from_secs(10);
+/// Two stops to load within this long, or one of [`STALL_LONG`], mean the
+/// signal is weak.
+const STALL_SPAN: Duration = Duration::from_secs(3 * 60);
+const STALL_LONG: Duration = Duration::from_secs(3);
 /// The notice that the server is waited for is shown at most this often,
 /// however many songs are tried meanwhile.
 const WAIT_SAID_GAP: Duration = Duration::from_secs(60);
@@ -170,6 +174,25 @@ pub struct PlayerConfig {
     pub automix: AutomixOptions,
     /// Asks the system for the sound before the output opens.
     pub session: SessionActivate,
+    /// Told when songs keep stopping to load.
+    pub weak_signal: WeakSignal,
+}
+
+/// Called when the connection can't keep up with the music, so the next
+/// songs can be streamed smaller.
+#[derive(Clone)]
+pub struct WeakSignal(pub Arc<dyn Fn() + Send + Sync>);
+
+impl Default for WeakSignal {
+    fn default() -> Self {
+        Self(Arc::new(|| ()))
+    }
+}
+
+impl std::fmt::Debug for WeakSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WeakSignal")
+    }
 }
 
 /// Makes the system's audio session ours again before the output opens.
@@ -213,6 +236,7 @@ impl Default for PlayerConfig {
             smart_shuffle: true,
             automix: AutomixOptions::default(),
             session: SessionActivate::default(),
+            weak_signal: WeakSignal::default(),
         }
     }
 }
@@ -502,6 +526,7 @@ impl PlayerHandle {
             retry_gen: 0,
             output_stale: false,
             sound_seen: (0, 0, 0),
+            stalled: None,
             waiting: None,
             wait_said_at: None,
             carried_ms: 0,
@@ -560,7 +585,7 @@ impl PlayerHandle {
     /// audio cache.
     pub fn on_device(&self, track: &Track) -> bool {
         self.files.local.as_ref().is_some_and(|l| l.0.path(track).is_some())
-            || self.files.cache.as_ref().is_some_and(|c| c.contains(&cache_key(track)))
+            || self.files.cache.as_ref().is_some_and(|c| c.contains(&cache_key(track)) || c.contains(&low_key(track)))
     }
 
     /// Puts each track's whole file in the audio cache, one after the
@@ -583,7 +608,7 @@ impl PlayerHandle {
         };
         cache.hold(tracks.iter().map(cache_key));
         for (i, t) in tracks.iter().enumerate() {
-            if self.on_device(t) {
+            if f.local.as_ref().is_some_and(|l| l.0.path(t).is_some()) || cache.contains(&cache_key(t)) {
                 progress(i, 1.0);
                 continue;
             }
@@ -595,7 +620,7 @@ impl PlayerHandle {
             };
             let wait = || false;
             let job = super::cache::Job { keep, wait: &wait, progress: &each };
-            super::cache::fetch(cache, f.resolver.as_ref(), &f.client, &self.gate, t, super::gate::Priority::Next, &job)
+            super::cache::fetch(cache, f.resolver.as_ref(), &f.client, &self.gate, t, super::gate::Priority::Next, false, &job)
                 .await
                 .map_err(|e| AppError::Network(format!("Couldn't get {}: {e}", t.title)))?;
             progress(i, 1.0);
@@ -1084,6 +1109,8 @@ struct Actor {
     /// The output's count of asks for sound when last looked at, the looks
     /// since it moved, and the reopens that didn't help.
     sound_seen: (u64, u32, u32),
+    /// When the playing song last stopped to load, and whether it still is.
+    stalled: Option<(Instant, bool)>,
     /// The server is out of reach and the song is tried again until it's
     /// back. The status stays active and the output open meanwhile, so a
     /// phone in a pocket isn't put to sleep before the signal returns.
@@ -1835,7 +1862,7 @@ impl Actor {
                 .map(|i| i.track),
         );
         if let Some(c) = &self.cache {
-            c.set_pinned(want.iter().map(cache_key));
+            c.set_pinned(want.iter().flat_map(|t| [cache_key(t), low_key(t)]));
         }
         if let Some(p) = &self.precacher {
             // Downloaded songs are on this computer already.
@@ -3060,6 +3087,7 @@ impl Actor {
             }
             EngineEvent::Buffering(b) => {
                 if self.waiting.is_none() && matches!(self.status, PlayerStatus::Playing | PlayerStatus::Buffering) {
+                    self.note_stall(b);
                     self.status = if b {
                         PlayerStatus::Buffering
                     } else {
@@ -3158,6 +3186,7 @@ impl Actor {
         {
             let step = if now - since >= WAIT_SLOW_AFTER { WAIT_SLOW } else { WAIT_STEPS[tries.min(WAIT_STEPS.len() - 1)] };
             self.waiting = Some(Waiting { since, tries: tries + 1, next: Some(now + step) });
+            (self.config.weak_signal.0)();
             self.status = PlayerStatus::Buffering;
         }
         if again.is_none() || self.waiting.is_none() {
@@ -3277,6 +3306,20 @@ impl Actor {
         }
     }
 
+    /// The playing song stopped to load (or got going again).
+    fn note_stall(&mut self, stopped: bool) {
+        let now = Instant::now();
+        match (stopped, self.stalled) {
+            (true, Some((at, false))) if now - at < STALL_SPAN => {
+                (self.config.weak_signal.0)();
+                self.stalled = Some((now, true));
+            }
+            (true, _) => self.stalled = Some((now, true)),
+            (false, Some((at, _))) => self.stalled = Some((at, false)),
+            (false, None) => {}
+        }
+    }
+
     fn on_tick(&mut self) {
         if !ticks_in(self.status) {
             return;
@@ -3287,6 +3330,13 @@ impl Actor {
                 self.try_after_wait();
             }
             return;
+        }
+        if self.status == PlayerStatus::Buffering
+            && let Some((at, true)) = self.stalled
+            && at.elapsed() >= STALL_LONG
+        {
+            self.stalled = Some((at, false));
+            (self.config.weak_signal.0)();
         }
         self.emit_position();
         self.ticks += 1;

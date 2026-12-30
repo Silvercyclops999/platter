@@ -474,6 +474,11 @@ impl PlexState {
                 client: Some(c), ..
             }) => Ok(c.clone()),
             Some(_) => Err(AppError::Network("Your server is offline.".into())),
+            // The saved sign-in can't be read until the phone is unlocked:
+            // that's a wait, not a sign-out.
+            None if s.account.is_none() && self.saved_sign_in() == SavedSignIn::Unknown && self.rereads_sign_in() => {
+                Err(AppError::Network("Your server is offline.".into()))
+            }
             None if s.account.is_none() => Err(AppError::Auth("Not signed in.".into())),
             // Started with no signal and no server list kept: it's out of
             // reach for now, not a server nobody picked.
@@ -736,7 +741,14 @@ impl PlexState {
             }
             *at = Some(std::time::Instant::now());
         }
-        self.recheck();
+        let me = self.clone();
+        spawn(async move {
+            if me.restore_again().await {
+                me.restore_in_background();
+            } else {
+                me.recheck();
+            }
+        });
     }
 
     /// Given to the selected server's client: any reply from the server
@@ -811,6 +823,11 @@ impl PlexState {
         self.recheck();
     }
 
+    /// See `Inner::reread_sign_in`.
+    fn rereads_sign_in(&self) -> bool {
+        self.inner.reread_sign_in.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Whether to run the launch restore again: the saved sign-in couldn't
     /// be read (see `reread_sign_in`), or it was read but neither plex.tv
     /// nor the disk had a server list, so nothing would ever connect.
@@ -819,7 +836,7 @@ impl PlexState {
             return false;
         }
         match self.saved_sign_in() {
-            SavedSignIn::Unknown => self.inner.reread_sign_in.load(std::sync::atomic::Ordering::SeqCst),
+            SavedSignIn::Unknown => self.rereads_sign_in(),
             SavedSignIn::Saved => {
                 self.inner.no_list.load(std::sync::atomic::Ordering::SeqCst)
                     && self.inner.session.read().await.current.is_none()
@@ -2321,6 +2338,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playback_asking_for_the_server_checks_once_not_every_time() {
+        let server = pms("m1", true).await;
+        let (st, _rec, _d, _tv) = connected(&server).await;
+        st.stop_background();
+        let asked = |st: &PlexState| {
+            let inner = st.inner.clone();
+            async move { tokio::time::timeout(Duration::from_millis(300), inner.recheck.notified()).await.is_ok() }
+        };
+        while asked(&st).await {}
+        st.look_again();
+        assert!(asked(&st).await);
+        st.look_again();
+        assert!(!asked(&st).await, "a burst of failed tries asks once");
+        *st.inner.looked_again_at.lock() = None;
+        st.set_offline_by_choice(true);
+        st.look_again();
+        assert!(!asked(&st).await, "offline by choice stays offline");
+        st.sign_out().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn network_lost_is_immediate_and_reconnect_recovers() {
         let server = pms("m1", true).await;
         let (st, _rec, _d, _tv) = connected(&server).await;
@@ -2648,6 +2686,15 @@ mod tests {
         assert!(st.restore().await.is_err());
         assert_eq!(st.saved_sign_in(), SavedSignIn::Saved, "still signed in");
         assert!(st.restore_again().await, "nothing would ever connect");
+        // For a song that wants to play that's out of reach, worth waiting
+        // for, and asking for it starts the search again.
+        assert!(matches!(st.client().await, Err(AppError::Network(_))));
+        st.look_again();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while *st.inner.restored.borrow() {
+            assert!(std::time::Instant::now() < deadline, "never tried again");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         // Once connected, a network change is only a re-check.
         let m1 = pms("m1", true).await;
         let tv = plex_tv(serde_json::json!([resource("m1", &m1.uri())])).await;

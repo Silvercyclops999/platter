@@ -366,6 +366,9 @@ pub struct Settings {
     pub quality_home: StreamQuality,
     /// Streaming quality over remote access or the relay.
     pub quality_away: StreamQuality,
+    /// Smaller streams for a while when songs keep stopping to load away
+    /// from home.
+    pub ease_on_weak_signal: bool,
     /// Show the format badge (codec, bit depth, sample rate).
     pub show_format_badge: bool,
     /// The player bar's badge that opens the signal path.
@@ -1199,6 +1202,7 @@ impl Default for Settings {
             shuffle_style: ShuffleStyle::Spread,
             quality_home: StreamQuality::Original,
             quality_away: StreamQuality::Kbps320,
+            ease_on_weak_signal: true,
             show_format_badge: true,
             signal_path_badge: true,
             resume_contexts: true,
@@ -1560,6 +1564,7 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "shuffleStyle",
     "qualityHome",
     "qualityAway",
+    "easeOnWeakSignal",
     "showFormatBadge",
     "signalPathBadge",
     "visualizerCoverTap",
@@ -1895,6 +1900,7 @@ pub struct SettingsPatch {
     pub shuffle_style: Option<ShuffleStyle>,
     pub quality_home: Option<StreamQuality>,
     pub quality_away: Option<StreamQuality>,
+    pub ease_on_weak_signal: Option<bool>,
     pub show_format_badge: Option<bool>,
     pub signal_path_badge: Option<bool>,
     pub resume_contexts: Option<bool>,
@@ -2278,6 +2284,7 @@ impl Settings {
         set(&mut self.shuffle_style, p.shuffle_style);
         set(&mut self.quality_home, p.quality_home);
         set(&mut self.quality_away, p.quality_away);
+        set(&mut self.ease_on_weak_signal, p.ease_on_weak_signal);
         set(&mut self.show_format_badge, p.show_format_badge);
         set(&mut self.signal_path_badge, p.signal_path_badge);
         set(&mut self.resume_contexts, p.resume_contexts);
@@ -3316,6 +3323,7 @@ pub fn publish(s: &Settings, live: &Live, db: &DbHandle) {
         automation: s.allow_automation,
     });
     live.streams.set(s.quality_home.kbps(), s.quality_away.kbps());
+    live.streams.set_eases(s.ease_on_weak_signal);
     live.notify_track_change.store(s.notify_track_change, Ordering::Relaxed);
     live.auto_update.store(s.update_by_itself, Ordering::Relaxed);
     live.share_public_links.store(s.share_public_links && on, Ordering::Relaxed);

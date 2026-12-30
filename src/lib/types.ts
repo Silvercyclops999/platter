@@ -844,6 +844,8 @@ export interface PlayerState {
   smoothTransitions?: boolean;
   /** A long song (20 min or more) picked up where it was left, at this position. Gone once it is moved. */
   resumedAtMs?: number | null;
+  /** The server is out of reach; the song plays on by itself once it's back. */
+  waiting?: boolean;
 }
 
 /** An A-B loop: playback that reaches B goes back to A (ms, A before B). */
@@ -973,6 +975,8 @@ export interface Settings {
   shuffleStyle: ShuffleStyle;
   qualityHome: StreamQuality;
   qualityAway: StreamQuality;
+  /** Smaller streams for a while when songs keep stopping to load away from home. */
+  easeOnWeakSignal: boolean;
   showFormatBadge: boolean;
   /** The player bar's badge that opens the signal path. */
   signalPathBadge: boolean;
@@ -1799,6 +1803,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shuffleStyle: "spread",
   qualityHome: "original",
   qualityAway: "320",
+  easeOnWeakSignal: true,
   showFormatBadge: true,
   signalPathBadge: true,
   resumeContexts: true,

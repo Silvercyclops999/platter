@@ -732,6 +732,10 @@ pub fn run() {
                     automix: initial.automix_options(),
                     #[cfg(target_os = "ios")]
                     session: audio::player::SessionActivate(Arc::new(platform::audio_session::activate)),
+                    weak_signal: {
+                        let prefs = stream_prefs.clone();
+                        audio::player::WeakSignal(Arc::new(move || prefs.weak_signal()))
+                    },
                     ..Default::default()
                 },
             );
