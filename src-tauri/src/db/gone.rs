@@ -103,7 +103,7 @@ pub fn carry_lyrics(c: &Connection) -> AppResult<usize> {
             params![old, new, same],
         )?;
         if same {
-            for (table, cols) in [("lyrics_auto_timing", "timing"), ("lyrics_auto_heard", "heard"), ("lyrics_auto_empty", "model, created_at")] {
+            for (table, cols) in [("lyrics_auto_timing", "timing"), ("lyrics_auto_heard", "heard"), ("user_lyrics_heard", "body"), ("lyrics_auto_empty", "model, created_at")] {
                 n += c.execute(
                     &format!("INSERT OR IGNORE INTO {table} (track_id, {cols}) SELECT ?2, {cols} FROM {table} WHERE track_id = ?1"),
                     params![old, new],

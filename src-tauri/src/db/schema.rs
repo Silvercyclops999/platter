@@ -1496,6 +1496,21 @@ CREATE TABLE IF NOT EXISTS import_bring_leaving (
     r#"
 CREATE INDEX IF NOT EXISTS tracks_album_quality ON tracks (album_id, codec, bit_depth, sample_rate);
 "#,
+    // v57: lyrics saved in the music files themselves (tags::store), and the
+    // transcription behind a song's own lyrics, for their timing
+    // (lyrics::user).
+    r#"
+CREATE TABLE IF NOT EXISTS file_lyrics (
+    part_key TEXT PRIMARY KEY,
+    body     TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS user_lyrics_heard (
+    track_id TEXT PRIMARY KEY,
+    body     TEXT NOT NULL,
+    -- The file it was heard in. NULL: whichever the song has.
+    part     TEXT
+) WITHOUT ROWID;
+"#,
 ];
 
 #[cfg(test)]

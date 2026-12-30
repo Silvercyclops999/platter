@@ -1466,6 +1466,7 @@ pub fn run() {
                         separator: transcription.clone(),
                         models: tr::model::ModelStore::new(data_dir.join("models"), tr::voice::catalogue(), tr::model::os_free_space()),
                     }),
+                    setup: None,
                 });
                 // Song analysis for Automix: at idle, with the same busy check.
                 {
@@ -1834,6 +1835,7 @@ pub fn run() {
             lyrics::commands::lyrics_check_status,
             lyrics::commands::lyrics_choose,
             lyrics::commands::lyrics_look_again,
+            lyrics::commands::lyrics_search_web,
             homeside::commands::lyrics_asked,
             lyrics::commands::lyrics_offset,
             lyrics::commands::lyrics_choices_count,

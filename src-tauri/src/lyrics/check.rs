@@ -424,6 +424,107 @@ pub fn judge(heard: &[HeardWord], lyrics: &Lyrics, window: (u32, u32)) -> Judged
     Judged::cant_tell(s)
 }
 
+/// A transcription of the whole song says something about lyrics with at
+/// least this many words heard.
+pub const SONG_HEARD: usize = 30;
+/// The lyrics are the ones sung when at least this share of the words heard
+/// is in them, in runs...
+pub const SONG_SHARE: f32 = 0.4;
+/// ...and at least this share of their own words was heard. Both are needed:
+/// another version of the song shares the chorus but not the verses, and a
+/// song that borrows a hook has it among many other words.
+pub const SONG_COVER: f32 = 0.4;
+/// Windows whose offsets are this close to each other agree on the timing.
+const SONG_STEADY_MS: i64 = 500;
+
+/// What a transcription of the whole song says about lyrics it matches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SongMatch {
+    /// Share of the words heard that are in the lyrics.
+    pub score: f32,
+    /// The lyrics' timing fits once moved by `points` (always true for
+    /// lyrics without timing). When it doesn't, the words are right but
+    /// were timed to a recording put together differently.
+    pub timing_fits: bool,
+    pub points: Vec<Point>,
+}
+
+/// Compare lyrics with a transcription of this very recording. Some when
+/// they are the words sung. A transcription mishears words, so it can vouch
+/// for lyrics but never rules any out.
+pub fn judge_song(heard: &Lyrics, lyrics: &Lyrics) -> Option<SongMatch> {
+    let heard: Vec<HeardWord> = lyric_words(heard).into_iter().filter_map(|w| Some(HeardWord { ms: w.ms?, text: w.text })).collect();
+    let words = lyric_words(lyrics);
+    if heard.len() < SONG_HEARD || words.is_empty() {
+        return None;
+    }
+    let synced = words.iter().all(|w| w.ms.is_some());
+    let mut in_lyrics = 0;
+    let mut covered = vec![false; words.len()];
+    // Per window: where in the lyrics, and how far off their timing is.
+    let mut offsets: Vec<(i64, i64)> = Vec::new();
+    for win in heard.chunk_by(|a, b| a.ms / WINDOW_MS == b.ms / WINDOW_MS) {
+        let (mut share, mut pairs) = (0.0, Vec::new());
+        if synced {
+            // The part sung about now first, so a chorus lines up with the right one.
+            let (a, b) = (win[0].ms.saturating_sub(NEAR_MS), win[win.len() - 1].ms.saturating_add(NEAR_MS));
+            let near: Vec<usize> = (0..words.len()).filter(|&i| words[i].ms.is_some_and(|t| t >= a && t <= b)).collect();
+            let part: Vec<LyricWord> = near.iter().map(|&i| words[i].clone()).collect();
+            let (s, p) = score(win, &part);
+            (share, pairs) = (s, p.into_iter().map(|(h, l)| (h, near[l])).collect());
+        }
+        if share < MATCH_SCORE {
+            let (s, p) = score(win, &words);
+            if s > share {
+                pairs = p;
+            }
+        }
+        in_lyrics += pairs.len();
+        for &(_, l) in &pairs {
+            covered[l] = true;
+        }
+        let timed: Vec<(i64, i64)> = pairs
+            .iter()
+            .filter(|&&(_, l)| words[l].anchor)
+            .filter_map(|&(h, l)| words[l].ms.map(|t| (t as i64, win[h].ms as i64 - t as i64)))
+            .collect();
+        if timed.len() >= 2 {
+            offsets.extend(median(timed.iter().map(|t| t.0).collect()).zip(median(timed.iter().map(|t| t.1).collect())));
+        }
+    }
+    let share = in_lyrics as f32 / heard.len() as f32;
+    let cover = covered.iter().filter(|c| **c).count() as f32 / words.len() as f32;
+    if share < SONG_SHARE || cover < SONG_COVER {
+        return None;
+    }
+    let (timing_fits, points) = if synced { song_timing(offsets) } else { (true, Vec::new()) };
+    Some(SongMatch { score: share, timing_fits, points })
+}
+
+/// Whether the windows' offsets are one steady shift, or one that grows
+/// evenly through the song, and the points that correct it.
+fn song_timing(mut at: Vec<(i64, i64)>) -> (bool, Vec<Point>) {
+    at.sort_unstable();
+    let most = |fits: usize| fits * 3 >= at.len() * 2;
+    let point = |t: i64, off: i64| Point { at_ms: t.max(0) as u32, offset_ms: round_100(off) };
+    let Some(mid) = median(at.iter().map(|a| a.1).collect()) else { return (false, Vec::new()) };
+    if most(at.iter().filter(|a| (a.1 - mid).abs() <= SONG_STEADY_MS).count()) {
+        return (true, if mid.abs() < OFFSET_MIN_MS as i64 { Vec::new() } else { vec![point(at[at.len() / 2].0, mid)] });
+    }
+    if at.len() >= 4 {
+        let (a, b) = at.split_at(at.len() / 2);
+        let half = |h: &[(i64, i64)]| Some((median(h.iter().map(|x| x.0).collect())?, median(h.iter().map(|x| x.1).collect())?));
+        if let (Some(a), Some(b)) = (half(a), half(b)) {
+            let points = vec![point(a.0, a.1), point(b.0, b.1)];
+            let fits = at.iter().filter(|(t, off)| (offset_at(&points, (*t).max(0) as u32) as i64 - off).abs() <= SONG_STEADY_MS).count();
+            if most(fits) {
+                return (true, points);
+            }
+        }
+    }
+    (false, Vec::new())
+}
+
 /// The first window: from just before the first sung line (skipping an
 /// instrumental intro), or a little way in for lyrics without timing.
 pub fn first_window(first_line_ms: Option<u32>, duration_ms: u32) -> (u32, u32) {

@@ -24,7 +24,7 @@ use serde::Serialize;
 use super::check::{self, Point, Verdict};
 use crate::error::AppResult;
 use crate::plex::details::{Lyrics, LyricsSource};
-use crate::share::matching::title_key;
+use crate::share::matching::{exact_key, title_key};
 
 /// LRCLIB timing is used when the length is this close...
 pub const SYNC_CLOSE_S: f64 = 2.0;
@@ -50,7 +50,8 @@ pub enum Origin {
 /// One set of lyrics that might belong to the song.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
-    /// "user", "server", "auto", or "lrclib:<hash>".
+    /// "user", "server", "file" (saved in the music file), "auto", or
+    /// "lrclib:<hash>".
     pub key: String,
     pub origin: Origin,
     pub lyrics: Lyrics,
@@ -62,12 +63,16 @@ pub struct Candidate {
     pub other_version: bool,
     /// Its timing can be shown without the audio check.
     pub sync_ok: bool,
+    /// Listed as another version of the song, or under a name that isn't
+    /// the song's artist: shown only once its words are known to be the
+    /// ones sung, whatever the settings say.
+    pub unsure: bool,
 }
 
 impl Candidate {
     pub fn new(key: impl Into<String>, origin: Origin, lyrics: Lyrics) -> Self {
         let hash = check::lyrics_hash(&lyrics);
-        Self { key: key.into(), origin, lyrics, hash, album: None, duration_ms: None, other_version: false, sync_ok: true }
+        Self { key: key.into(), origin, lyrics, hash, album: None, duration_ms: None, other_version: false, sync_ok: true, unsure: false }
     }
 
     /// The user's own lyrics: shown without the check.
@@ -182,10 +187,14 @@ pub fn decide<'a>(
         if c.origin == Origin::Auto {
             continue;
         }
-        let held_back = c.other_version && !released_ok;
+        // Another artist's song of that name may be behind it: not offered.
+        if c.unsure && !c.other_version {
+            continue;
+        }
+        let held_back = c.unsure || (c.other_version && !released_ok);
         match verdict(c).map(|v| v.verdict) {
             Some(Verdict::NoMatch) => no = true,
-            None if checking => {
+            None if checking && !c.unsure => {
                 pending.get_or_insert(i);
             }
             _ if held_back => {
@@ -285,6 +294,14 @@ fn has_words(words: &[&str], marker: &str) -> bool {
 /// A track title that names another version: "(Demo)", "[Alternate Take]", "- Remix".
 pub fn title_says_version(title: &str) -> bool {
     let t = title.to_lowercase();
+    title_parts(&t).iter().any(|p| {
+        let words: Vec<&str> = p.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        VERSION_MARKERS.iter().any(|m| has_words(&words, m))
+    })
+}
+
+/// The parts of a title in brackets or after a dash.
+fn title_parts(t: &str) -> Vec<&str> {
     let mut parts: Vec<&str> = Vec::new();
     let mut open = None;
     for (i, ch) in t.char_indices() {
@@ -302,10 +319,73 @@ pub fn title_says_version(title: &str) -> bool {
         parts.push(&t[s..]);
     }
     parts.extend(t.split(" - ").skip(1));
-    parts.iter().any(|p| {
-        let words: Vec<&str> = p.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-        VERSION_MARKERS.iter().any(|m| has_words(&words, m))
-    })
+    parts
+}
+
+/// Words that only name a version when a number follows ("Take 2", "Mix 3").
+const NUMBERED: &[&str] = &["take", "version", "ver", "mix", "draft"];
+
+/// Words that say which copy or cut a bracket or dash part is about, on top
+/// of [`VERSION_MARKERS`].
+const COPY_NOTES: &[&str] = &["og", "leak", "leaked", "unreleased", "original version", "original mix", "album mix", "full version", "solo version"];
+
+/// A bracket or dash part that says which version, copy or producer, not
+/// what the song is called: "V2", "Take 3", "Live at...", "prod. Someone".
+fn version_part(part: &str) -> bool {
+    let words: Vec<&str> = part.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let number = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit());
+    let first = words.first().copied().unwrap_or("");
+    VERSION_MARKERS.iter().chain(COPY_NOTES).any(|m| has_words(&words, m))
+        || matches!(first, "prod" | "produced" | "live")
+        || words.iter().any(|w| w.strip_prefix('v').is_some_and(number))
+        || words.windows(2).any(|w| NUMBERED.contains(&w[0]) && number(w[1]))
+}
+
+/// Words an edition note or a guest credit carries: not the song's name either.
+const EDITION_MARKERS: &[&str] = &["remaster", "remastered", "deluxe", "edition", "expanded", "anniversary", "bonus", "explicit", "clean", "mono", "stereo", "album version", "single version"];
+
+/// A title with a note about its version, take or producer.
+pub fn has_version_note(title: &str) -> bool {
+    title_parts(&title.to_lowercase()).iter().any(|p| version_part(p))
+}
+
+
+fn note_part(part: &str) -> bool {
+    let p = part.to_lowercase();
+    let words: Vec<&str> = p.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    version_part(&p) || matches!(words.first(), Some(&("feat" | "ft" | "featuring" | "with"))) || matches!(words[..], ["single" | "ep"]) || EDITION_MARKERS.iter().any(|m| has_words(&words, m))
+}
+
+/// The song's title as written, without the notes about its version, its
+/// edition or its guests: "Song (Demo) [V2] - Live" is "Song".
+pub fn plain_title(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut rest = title;
+    while let Some(open) = rest.find(['(', '[']) {
+        let close = if rest[open..].starts_with('(') { ')' } else { ']' };
+        let Some(len) = rest[open + 1..].find(close) else { break };
+        out.push_str(&rest[..open]);
+        if !note_part(&rest[open + 1..open + 1 + len]) {
+            out.push_str(&rest[open..open + len + 2]);
+        }
+        rest = &rest[open + len + 2..];
+    }
+    out.push_str(rest);
+    let mut parts = out.split(" - ");
+    let mut name = parts.next().unwrap_or_default().to_string();
+    for p in parts.filter(|p| !note_part(p)) {
+        name.push_str(" - ");
+        name.push_str(p);
+    }
+    // A guest credit with no brackets around it.
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let guest = words.iter().skip(1).position(|w| matches!(w.to_lowercase().as_str(), "feat." | "feat" | "ft." | "featuring"));
+    words[..guest.map_or(words.len(), |i| i + 1)].join(" ")
+}
+
+/// [`plain_title`] for comparing.
+pub fn core_title(title: &str) -> String {
+    exact_key(&plain_title(title))
 }
 
 /// A track title that names an instrumental or karaoke version.

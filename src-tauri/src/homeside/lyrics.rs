@@ -60,7 +60,7 @@ const COUNTS_FOR: Duration = Duration::from_secs(60);
 /// Bigger ones are skipped and marked like an unreadable file.
 pub const MAX_SONG_BYTES: u64 = 300 * 1024 * 1024;
 /// The model the Bridge uses: no graphics card in a container.
-pub const MODEL: ModelKind = ModelKind::Small;
+pub const MODEL: ModelKind = crate::lyrics::transcribe::setup::BRIDGE.model;
 
 /// What the computers decided (Settings > Bridge), kept on the Bridge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +383,7 @@ impl BridgeLyrics {
             gpu: gpu::Gpu::none(),
             speeds: Arc::new(speed::Speeds::load(None)),
             voice: None,
+            setup: Some(crate::lyrics::transcribe::setup::BRIDGE),
         });
         t.set_shared(Arc::new(crate::sync::transcripts::AppShared { store: d.store, db: d.db.clone(), on: Arc::new(AtomicBool::new(true)) }));
         t.set_options(kept.on, Some(MODEL));
