@@ -403,10 +403,7 @@ async fn a_refused_api_key_says_so() {
 async fn wrong_address_and_not_a_subsonic_server() {
     let d = tempfile::tempdir().unwrap();
     let (os, _) = manager(d.path(), Arc::new(MemoryStore::new()));
-    let url = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
-    };
+    let url = crate::test_ports::dead_uri();
     assert_eq!(os.check(&url).await.unwrap_err().to_string(), format!("invalid: {WRONG_URL}"));
     assert!(os.check("").await.is_err());
 
