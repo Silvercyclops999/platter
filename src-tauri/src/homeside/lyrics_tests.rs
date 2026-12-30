@@ -55,7 +55,8 @@ impl ModelFetch for FakeFetch {
 
 struct FakeRec {
     runs: AtomicUsize,
-    threads: AtomicUsize,
+    /// Threads each run got, in order.
+    threads: Mutex<Vec<usize>>,
 }
 
 impl Recognizer for FakeRec {
@@ -65,7 +66,7 @@ impl Recognizer for FakeRec {
     fn transcribe(&self, model: &Path, _: ModelKind, _: &[f32], threads: usize, _: &crate::lyrics::transcribe::engine::Hints, _: Stop, _: Progress) -> Result<Vec<Segment>, RecognizeError> {
         assert!(model.is_file());
         self.runs.fetch_add(1, Ordering::SeqCst);
-        self.threads.store(threads, Ordering::SeqCst);
+        self.threads.lock().push(threads);
         let w = |t: &str, at: u32| Word { start_ms: at, end_ms: at + 250, text: format!(" {t}") };
         Ok(vec![Segment { words: vec![w("night", 1000), w("song", 1300)], sure: None }])
     }
@@ -162,7 +163,7 @@ fn build_with_root(dir: &Path, db: DbHandle, store: SyncStore, music: bool, cloc
     let mount = dir.join("music");
     let root: lyrics::MusicRoot = Arc::new(parking_lot::RwLock::new(root.to_string()));
     let fetch = Arc::new(FakeFetch { body: Mutex::new(model_body()), refuse: AtomicBool::new(false), opened: AtomicUsize::new(0) });
-    let rec = Arc::new(FakeRec { runs: AtomicUsize::new(0), threads: AtomicUsize::new(0) });
+    let rec = Arc::new(FakeRec { runs: AtomicUsize::new(0), threads: Mutex::default() });
     let other = Arc::new(FakeOther::default());
     let load = FakeLoad::new(5.0);
     let c = clock.clone();
@@ -173,12 +174,13 @@ fn build_with_root(dir: &Path, db: DbHandle, store: SyncStore, music: bool, cloc
             models: ModelStore::new(dir.join("models"), specs(), Arc::new(|_: &Path| Some(u64::MAX / 2))),
             fetch: fetch.clone(),
             recognizer: rec.clone(),
+            voice: None,
             songs: Arc::new(MountSongs { db: db.clone(), plex_root: root.clone(), mount: mount.clone() }),
             other: other.clone(),
-            // A 16-thread server: Light is 2 threads in the background.
+            // A small server: 2 threads in the background, 4 for a song someone plays.
             // Readings averaged over a wider window than the quick test timing,
             // so a slow test machine still sees the server as busy.
-            pacer: pace::Pacer::with_cores(load.clone(), pace::Timing { sample: Duration::from_millis(20), window: Duration::from_millis(50), resume: Duration::from_millis(60), ..timing() }, 16),
+            pacer: pace::Pacer::with_cores(load.clone(), pace::Timing { sample: Duration::from_millis(20), window: Duration::from_millis(50), resume: Duration::from_millis(60), ..timing() }, 8),
             music,
             root,
             clock: Arc::new(move || c.load(Ordering::SeqCst)),
@@ -348,7 +350,7 @@ async fn the_bridge_transcribes_at_night_and_the_lyrics_go_to_every_device() {
     }
     assert!(!has_lyrics(&f.db, "t3"), "a computer has it already");
     assert!(!has_lyrics(&f.db, "t4"), "Plex has lyrics for it");
-    assert_eq!(f.rec.threads.load(Ordering::SeqCst), 2, "the Light budget");
+    assert!(f.rec.threads.lock().iter().all(|t| *t == 2), "two threads at night");
     // Each result is in the sync store, for every device, with its file version and model.
     let t: crate::sync::transcripts::Transcript = f.store.get(&TRANSCRIPTS, "t1|small").unwrap().unwrap();
     assert_eq!(t.part, "/p/t1");
@@ -399,7 +401,7 @@ async fn a_devices_ask_is_written_down_by_day_the_playing_song_first_at_full_spe
     assert!(f.l.any_unknown(&asked).await);
     assert_eq!(f.l.want(asked).await, 3);
     until("the playing song", || has_lyrics(&f.db, "t2")).await;
-    assert_eq!(f.rec.threads.load(Ordering::SeqCst), 4, "someone is waiting on it: four threads, not the background two");
+    assert_eq!(f.rec.threads.lock()[0], 4, "someone is waiting on it: four threads, not the background two");
     until("the next one", || has_lyrics(&f.db, "t1")).await;
     until("the queue to empty", || idle(&f)).await;
     assert!(!has_lyrics(&f.db, "t3"), "Plex has lyrics for it");
@@ -587,4 +589,14 @@ async fn a_song_without_a_file_version_is_never_picked_and_a_huge_file_is_skippe
     let songs = MountSongs { db: db.clone(), plex_root: Arc::new(parking_lot::RwLock::new(PLEX_ROOT.into())), mount };
     let got = crate::lyrics::transcribe::SongReader::read(&songs, "t2", &AtomicBool::new(false)).await;
     assert!(matches!(got, Err(crate::lyrics::transcribe::audio::AudioError::Unreadable(_))), "skipped");
+}
+
+#[test]
+fn a_bigger_server_gives_lyrics_more_threads() {
+    use crate::lyrics::transcribe::pace::{ProcessorUse, thread_budget};
+    let threads = |cores, now| thread_budget(cores, lyrics::processor_use(cores), now);
+    assert_eq!((threads(4, false), threads(4, true)), (2, 2));
+    assert_eq!((threads(8, false), threads(8, true)), (2, 4));
+    assert_eq!((threads(32, false), threads(32, true)), (4, 4));
+    assert_eq!(lyrics::processor_use(8), ProcessorUse::Light);
 }

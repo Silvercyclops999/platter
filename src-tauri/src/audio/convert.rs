@@ -7,7 +7,7 @@
 //! clock honest and makes track joins seamless.
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
-use rubato::{Fft, FixedSync, Indexing, Resampler};
+use rubato::{Fft, FixedSync, Indexing, Resampler, WindowFunction};
 
 /// Mixes interleaved `input` with `cin` channels into `cout` channels,
 /// appending to `out`.
@@ -88,6 +88,8 @@ fn stereo_fold(cin: usize) -> ([(f32, f32); 8], f32) {
 }
 
 const CHUNK: usize = 1024;
+/// Input frames at a time for [`Converter::sharp`], which works on them whole.
+const SHARP_CHUNK: usize = 8192;
 
 struct Rs {
     rs: Fft<f32>,
@@ -115,17 +117,31 @@ pub struct Converter {
 impl Converter {
     /// Fails for formats the resampler can't take (no channels, no rate).
     pub fn new(in_rate: u32, in_channels: usize, out_rate: u32, out_channels: usize) -> Result<Self, String> {
+        // In parts of about 256 frames, which keeps the delay low.
+        Self::with_chunk(in_rate, in_channels, out_rate, out_channels, CHUNK, CHUNK / 256)
+    }
+
+    /// For going down to a low rate off line: keeps the highs almost up to
+    /// what the new rate can hold (7.8 kHz of 8 at 16 kHz, where [`new`]
+    /// stops at 7), with more delay inside.
+    ///
+    /// [`new`]: Self::new
+    pub fn sharp(in_rate: u32, in_channels: usize, out_rate: u32, out_channels: usize) -> Result<Self, String> {
+        Self::with_chunk(in_rate, in_channels, out_rate, out_channels, SHARP_CHUNK, 1)
+    }
+
+    fn with_chunk(in_rate: u32, in_channels: usize, out_rate: u32, out_channels: usize, chunk: usize, parts: usize) -> Result<Self, String> {
         if in_channels == 0 || out_channels == 0 || in_rate == 0 || out_rate == 0 {
             return Err(format!("can't convert {in_rate} Hz x{in_channels} to {out_rate} Hz x{out_channels}"));
         }
         let rs = if in_rate != out_rate {
-            let rs = Fft::<f32>::new(in_rate as usize, out_rate as usize, CHUNK, out_channels, FixedSync::Input)
+            let rs = Fft::<f32>::new_custom(in_rate as usize, out_rate as usize, chunk, parts, out_channels, WindowFunction::BlackmanHarris2, FixedSync::Input)
                 .map_err(|e| format!("can't resample {in_rate} Hz to {out_rate} Hz: {e}"))?;
             let to_trim = rs.output_delay();
             let out_cap = rs.output_frames_max();
             Some(Rs {
                 rs,
-                pending: Vec::with_capacity(CHUNK * out_channels),
+                pending: Vec::with_capacity(chunk * out_channels),
                 out_buf: vec![0.0; out_cap * out_channels],
                 to_trim,
                 carry: 0,
@@ -419,5 +435,29 @@ mod tests {
                 assert!((out[f * 2] - ideal).abs() < 0.02, "{rin}->{rout} frame {f}");
             }
         }
+    }
+
+    #[test]
+    fn the_sharp_one_keeps_the_highs_the_plain_one_loses() {
+        let level = |mut c: Converter, freq: f32| {
+            let song: Vec<f32> = (0..44_100).map(|i| (2.0 * std::f32::consts::PI * freq * i as f32 / 44_100.0).sin() * 0.5).collect();
+            let mut out = Vec::new();
+            for part in song.chunks(4096) {
+                c.push(part, &mut out);
+            }
+            c.finish(&mut out);
+            assert_eq!(out.len(), 16_000);
+            let mid = &out[4_000..12_000];
+            (mid.iter().map(|x| x * x).sum::<f32>() / mid.len() as f32).sqrt() / (0.5 * std::f32::consts::FRAC_1_SQRT_2)
+        };
+        let sharp = |f| level(Converter::sharp(44_100, 1, 16_000, 1).unwrap(), f);
+        for f in [1_000.0, 5_000.0, 7_000.0, 7_600.0] {
+            assert!((sharp(f) - 1.0).abs() < 0.02, "{f} Hz: {}", sharp(f));
+        }
+        // What 16 kHz can't hold doesn't fold back into the voice.
+        for f in [8_200.0, 9_000.0, 12_000.0] {
+            assert!(sharp(f) < 0.01, "{f} Hz: {}", sharp(f));
+        }
+        assert!(level(Converter::new(44_100, 1, 16_000, 1).unwrap(), 7_600.0) < 0.1);
     }
 }
