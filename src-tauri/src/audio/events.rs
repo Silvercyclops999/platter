@@ -25,7 +25,7 @@ pub struct OutputLost {
 /// The message shown when a track can't be played.
 pub const SKIPPED_MESSAGE: &str = "Skipped: file unavailable";
 /// The server is out of reach and playback went on to a song kept here.
-pub const OFFLINE_SKIP_MESSAGE: &str = "Can't reach your server. Playing the next song that's saved here.";
+pub const OFFLINE_SKIP_MESSAGE: &str = "Skipped: can't reach your server. Playing the next song saved here.";
 /// Playback paused on a song because the server couldn't be reached.
 pub const UNREACHABLE_MESSAGE: &str = "Paused: can't reach your server. Press play to try again.";
 /// Playback lost the server and goes on by itself once it's back.

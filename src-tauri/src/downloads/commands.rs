@@ -38,8 +38,8 @@ fn source_of(req: StreamRequest, codec: Option<String>) -> StreamSource {
             .iter()
             .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_string())))
             .collect(),
-        size: None,
         codec_hint: codec,
+        ..Default::default()
     }
 }
 

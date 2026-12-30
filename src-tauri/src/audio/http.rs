@@ -149,6 +149,11 @@ struct State {
 }
 
 impl State {
+    /// The file's end was asked for and hasn't come (or failed) yet.
+    fn tail_pending(&self) -> bool {
+        self.tail_requested && self.tail.is_none() && !self.tail_failed
+    }
+
     fn end(&self) -> u64 {
         self.base + self.data.len() as u64
     }
@@ -317,6 +322,9 @@ impl HttpSource {
             return;
         }
         st.tail_requested = true;
+        // Only one transfer runs at a time, so the stream steps aside:
+        // waiting for it would mean waiting for the whole file.
+        self.shared.abort.notify_one();
         let start = total.saturating_sub(self.cfg.tail_bytes);
         let shared = self.shared.clone();
         let client = self.client.clone();
@@ -354,6 +362,8 @@ impl HttpSource {
                 _ => st.tail_failed = true,
             }
             shared.cv.notify_all();
+            drop(st);
+            shared.wake.notify_one();
         });
     }
 }
@@ -614,8 +624,10 @@ async fn fetch_task(
                 }
                 let complete = st.eof || st.total.is_some_and(|t| st.end() >= t);
                 let ahead = st.end().saturating_sub(st.read_pos) as usize;
-                let need = st.fatal.is_none() && !complete && ahead < resume_below;
-                st.idle = !need;
+                let wanted = st.fatal.is_none() && !complete && ahead < resume_below;
+                // The reader waits for the file's end: that goes first.
+                let need = wanted && !st.tail_pending();
+                st.idle = !wanted;
                 if need {
                     break st.generation;
                 }

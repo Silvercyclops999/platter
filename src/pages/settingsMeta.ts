@@ -403,6 +403,7 @@ const BY_KEY: Record<string, HelpRef> = {
   servers: ["connecting", "switching-servers"],
   qualityHome: ["connecting", "home-and-away-from-home"],
   qualityAway: ["connecting", "home-and-away-from-home"],
+  easeOnWeakSignal: ["connecting", "home-and-away-from-home"],
   downloadQuality: ["downloads-and-offline", "download-quality"],
   privateSession: ["privacy", "private-session-and-go-offline"],
   reportPlays: ["privacy", "private-session-and-go-offline"],

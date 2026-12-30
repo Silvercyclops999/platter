@@ -18,9 +18,10 @@ use crate::model::Album;
 pub struct AudioCacheDir(pub PathBuf);
 
 /// Track id from a cache file name (`<id>-<hash>.audio`, see
-/// `audio::cache::cache_key`).
+/// `audio::cache::cache_key`, or the smaller version's `<id>-<hash>.low.audio`).
 pub fn track_id_of(file_name: &str) -> Option<&str> {
     let stem = file_name.strip_suffix(".audio")?;
+    let stem = stem.strip_suffix(crate::audio::cache::LOW).unwrap_or(stem);
     let (id, hash) = stem.rsplit_once('-')?;
     (!id.is_empty() && hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit())).then_some(id)
 }
@@ -175,6 +176,7 @@ mod tests {
     #[test]
     fn ignores_strange_names() {
         assert_eq!(track_id_of("12-0123456789abcdef.audio"), Some("12"));
+        assert_eq!(track_id_of("12-0123456789abcdef.low.audio"), Some("12"), "a smaller copy plays offline too");
         assert_eq!(track_id_of("12.audio"), None);
         assert_eq!(track_id_of("-0123456789abcdef.audio"), None);
         assert_eq!(track_id_of("12-xyz.audio"), None);

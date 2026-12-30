@@ -451,6 +451,7 @@
 .ph-seek { margin-top: 18px; }
 .ph-seek__times { display: flex; justify-content: space-between; margin-top: 4px; font-family: var(--font-readout, var(--font-family)); font-size: 11.5px; letter-spacing: 0.02em; color: var(--color-text-secondary); }
 .ph-seek__times > :last-child { color: var(--color-text-muted); }
+.ph-seek__note { flex: 1; min-width: 0; padding: 0 8px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ph-transport {
   display: flex;
   align-items: center;

@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, typ
 import { ArtistLinks } from "../components/ArtistLinks";
 import { Tooltip } from "../components/Tooltip";
 import { formatDuration } from "../lib/format";
+import { usePlaybackNote } from "../lib/playbackNote";
 import type { AbLoop, Track } from "../lib/types";
 import { usePlayer } from "../stores/player";
 import { useSettings } from "../stores/settings";
@@ -180,6 +181,7 @@ export function LoopChip({ onClear }: { onClear: () => void }) {
 export function PlayerSubline({ track }: { track: Track }) {
   const enabled = useSettings((s) => s.settings?.upNextLine ?? true);
   const next = usePlayer((s) => upNextShown(s.state, s.positionMs, s.durationMs, enabled));
+  const note = usePlaybackNote();
   // Keep the last name while the line fades out.
   const [last, setLast] = useState(next);
   useEffect(() => {
@@ -191,7 +193,13 @@ export function PlayerSubline({ track }: { track: Track }) {
   return (
     <div className="player-sub">
       <div className={`player-sub__line ${on ? "is-out" : ""}`} aria-hidden={on || undefined}>
-        <ArtistLinks track={track} className="player-bar__artist truncate" />
+        {note ? (
+          <span className="player-bar__artist truncate" role="status">
+            {note}
+          </span>
+        ) : (
+          <ArtistLinks track={track} className="player-bar__artist truncate" />
+        )}
       </div>
       {item && (
         <button

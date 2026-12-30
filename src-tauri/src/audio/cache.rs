@@ -3,11 +3,11 @@
 //! Recency is the file's modified time (touched on every hit), so no index
 //! file can get out of sync.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use parking_lot::Mutex;
 use reqwest::StatusCode;
@@ -37,6 +37,15 @@ pub fn cache_key(track: &Track) -> String {
         .take(48)
         .collect();
     format!("{id}-{h:016x}")
+}
+
+/// Ends the key of a smaller version of a song.
+pub const LOW: &str = ".low";
+
+/// The key of a smaller version (a quality limit away from home), kept
+/// apart from the file so it never plays when the file itself could.
+pub fn low_key(track: &Track) -> String {
+    cache_key(track) + LOW
 }
 
 /// Files cached before ids carried their server (`<key>-<hash>.audio`) get
@@ -133,6 +142,7 @@ impl DiskCache {
         let tmp = self.dir.join(format!("{key}.ins.part"));
         fs::write(&tmp, bytes)?;
         fs::rename(&tmp, self.path(key))?;
+        self.drop_low(key);
         self.evict();
         Ok(())
     }
@@ -143,8 +153,16 @@ impl DiskCache {
 
     fn commit(&self, key: &str) -> std::io::Result<()> {
         fs::rename(self.part_path(key), self.path(key))?;
+        self.drop_low(key);
         self.evict();
         Ok(())
+    }
+
+    /// The file itself is here: its smaller version isn't needed.
+    fn drop_low(&self, key: &str) {
+        if !key.ends_with(LOW) {
+            let _ = fs::remove_file(self.path(&format!("{key}{LOW}")));
+        }
     }
 
     /// Total bytes of complete entries.
@@ -211,15 +229,27 @@ pub trait PrecacheHost: Send + Sync {
 pub struct Precacher {
     want: Mutex<Vec<Track>>,
     wake: Arc<Notify>,
+    /// Songs whose download failed: when each is tried again, and the wait
+    /// after that.
+    cooling: Mutex<HashMap<String, (Instant, Duration)>>,
+}
+
+/// The first wait after a failed download; each next one is twice as long.
+const COOL_FIRST: Duration = Duration::from_secs(15);
+const COOL_LONGEST: Duration = Duration::from_secs(5 * 60);
+
+/// What the pre-cacher does next.
+enum Step {
+    Fetch(Box<Track>),
+    /// Something is wanted but held back (playback's own transfers).
+    Held,
+    /// Only songs that failed are left: the first is tried again then.
+    Later(Instant),
+    /// Everything wanted is here.
+    Done,
 }
 
 /// Collaborators of the pre-cache task.
-/// Whether any wanted track still has to be fetched. When none does, the
-/// precacher sleeps until the wish list changes instead of polling.
-fn has_uncached(want: &[Track], cache: &DiskCache) -> bool {
-    want.iter().any(|t| !cache.contains(&cache_key(t)))
-}
-
 struct Deps {
     cache: Arc<DiskCache>,
     resolver: Arc<dyn TrackResolver>,
@@ -235,6 +265,13 @@ impl Deps {
     fn streaming(&self, t: &Track) -> bool {
         self.host.as_ref().is_some_and(|h| h.is_streaming(t))
     }
+
+    /// The song is here as well as it can be now: the file, or its smaller
+    /// version while that's all the connection gives.
+    async fn has(&self, t: &Track) -> bool {
+        self.cache.contains(&cache_key(t))
+            || (self.cache.contains(&low_key(t)) && self.resolver.reduced_now(t).await != Some(false))
+    }
 }
 
 impl Precacher {
@@ -249,6 +286,7 @@ impl Precacher {
         let me = Arc::new(Self {
             want: Mutex::new(Vec::new()),
             wake: Arc::new(Notify::new()),
+            cooling: Mutex::new(HashMap::new()),
         });
         let deps = Deps {
             cache,
@@ -263,35 +301,30 @@ impl Precacher {
             loop {
                 let notified = wake.notified();
                 let Some(me) = weak.upgrade() else { return };
-                let next = if deps.allowed() {
-                    me.want
-                        .lock()
-                        .iter()
-                        .find(|t| !deps.cache.contains(&cache_key(t)) && !deps.streaming(t))
-                        .cloned()
-                } else {
-                    None
-                };
-                match next {
-                    Some(t) => {
-                        if let Err(e) = download(&deps, &t, &me).await {
+                match me.step(&deps).await {
+                    Step::Fetch(t) => match download(&deps, &t, &me).await {
+                        Ok(()) => {
+                            me.cooling.lock().remove(&t.id);
+                        }
+                        Err(e) => {
                             tracing::debug!("precache {} failed: {e}", t.id);
-                            // Don't hammer: drop it from the wish list.
-                            me.want.lock().retain(|w| w.id != t.id);
+                            me.cool(&t.id);
                         }
-                    }
-                    None => {
-                        // Something wanted but held back: re-check
-                        // periodically, since the engine's buffering state
-                        // changes without telling us. Nothing left to fetch:
-                        // sleep until the wish list changes.
-                        let waiting = has_uncached(&me.want.lock(), &deps.cache);
+                    },
+                    // Re-check periodically, since the engine's buffering
+                    // state changes without telling us.
+                    Step::Held => {
                         drop(me);
-                        if waiting {
-                            let _ = tokio::time::timeout(Duration::from_millis(200), notified).await;
-                        } else {
-                            notified.await;
-                        }
+                        let _ = tokio::time::timeout(Duration::from_millis(200), notified).await;
+                    }
+                    Step::Later(at) => {
+                        drop(me);
+                        let _ = tokio::time::timeout_at(at.into(), notified).await;
+                    }
+                    // Sleep until the wish list changes.
+                    Step::Done => {
+                        drop(me);
+                        notified.await;
                     }
                 }
             }
@@ -299,8 +332,37 @@ impl Precacher {
         me
     }
 
+    async fn step(&self, deps: &Deps) -> Step {
+        let want = self.want.lock().clone();
+        let allowed = deps.allowed();
+        let mut step = Step::Done;
+        for t in want {
+            if deps.has(&t).await {
+                continue;
+            }
+            let cooling = self.cooling.lock().get(&t.id).map(|c| c.0).filter(|at| *at > Instant::now());
+            step = match (cooling, step) {
+                (Some(_), Step::Held) => Step::Held,
+                (Some(at), Step::Later(first)) => Step::Later(at.min(first)),
+                (Some(at), _) => Step::Later(at),
+                (None, _) if allowed && !deps.streaming(&t) => return Step::Fetch(Box::new(t)),
+                (None, _) => Step::Held,
+            };
+        }
+        step
+    }
+
+    /// A download failed (a dead spot, most often): not again right away,
+    /// but not given up either.
+    fn cool(&self, id: &str) {
+        let mut cooling = self.cooling.lock();
+        let wait = cooling.get(id).map_or(COOL_FIRST, |c| c.1);
+        cooling.insert(id.to_string(), (Instant::now() + wait, (wait * 2).min(COOL_LONGEST)));
+    }
+
     /// Replaces the wish list (upcoming tracks, in priority order).
     pub fn set_wanted(&self, tracks: Vec<Track>) {
+        self.cooling.lock().retain(|id, _| tracks.iter().any(|t| &t.id == id));
         *self.want.lock() = tracks;
         self.wake.notify_one();
     }
@@ -329,7 +391,7 @@ async fn download(d: &Deps, track: &Track, pre: &Precacher) -> Result<(), String
     let keep = || pre.still_wanted(&track.id) && !d.streaming(track);
     let wait = || !d.allowed();
     let job = Job { keep: &keep, wait: &wait, progress: &|_, _| {} };
-    fetch(&d.cache, d.resolver.as_ref(), &d.client, &d.gate, track, Priority::Precache, &job).await
+    fetch(&d.cache, d.resolver.as_ref(), &d.client, &d.gate, track, Priority::Precache, true, &job).await
 }
 
 /// What a whole-file fetch checks as it goes.
@@ -344,6 +406,9 @@ pub struct Job<'a> {
 
 /// Downloads a track whole into the cache through the transfer gate, at
 /// `prio`. A preempted fetch keeps its partial file and resumes by `Range`.
+/// `low`: a smaller version will do while a quality limit applies (kept
+/// apart from the file); otherwise the file itself is fetched regardless.
+#[allow(clippy::too_many_arguments)]
 pub async fn fetch(
     cache: &DiskCache,
     resolver: &dyn TrackResolver,
@@ -351,10 +416,17 @@ pub async fn fetch(
     gate: &Arc<TransferGate>,
     track: &Track,
     prio: Priority,
+    low: bool,
     job: &Job<'_>,
 ) -> Result<(), String> {
-    let key = cache_key(track);
-    let src = resolver.stream(track).await.map_err(|e| e.to_string())?;
+    let mut src = resolver.stream(track).await.map_err(|e| e.to_string())?;
+    if src.reduced
+        && !low
+        && let Some(file) = resolver.original(track).await
+    {
+        src = file.map_err(|e| e.to_string())?;
+    }
+    let key = if src.reduced { low_key(track) } else { cache_key(track) };
     let part = cache.part_path(&key);
     let prio = prio.cell();
     let mut failures = 0u32;
@@ -475,17 +547,42 @@ mod tests {
         crate::audio::testutil::track(id, "a", part)
     }
 
-    #[test]
-    fn precacher_parks_when_nothing_to_fetch() {
+    #[tokio::test]
+    async fn precacher_parks_when_nothing_to_fetch() {
         let dir = tempfile::tempdir().unwrap();
-        let c = DiskCache::new(dir.path(), 1_000).unwrap();
+        let server = crate::audio::testutil::TestServer::start().await;
+        let resolver = crate::audio::testutil::FakeResolver::new(&server);
+        let deps = Deps {
+            cache: Arc::new(DiskCache::new(dir.path(), 1_000).unwrap()),
+            resolver: resolver.clone(),
+            client: crate::audio::http::http_client(),
+            gate: TransferGate::new(),
+            host: None,
+        };
+        let p = Precacher { want: Default::default(), wake: Default::default(), cooling: Default::default() };
         // Empty wish list: nothing to poll for.
-        assert!(!has_uncached(&[], &c));
-        let t = track("1", "/a");
-        assert!(has_uncached(std::slice::from_ref(&t), &c));
-        c.insert_bytes(&cache_key(&t), &[0u8; 10]).unwrap();
-        // Everything wanted is on disk: park.
-        assert!(!has_uncached(&[t], &c));
+        assert!(matches!(p.step(&deps).await, Step::Done));
+        let (a, b) = (track("1", "/a"), track("2", "/b"));
+        p.set_wanted(vec![a.clone(), b.clone()]);
+        assert!(matches!(p.step(&deps).await, Step::Fetch(t) if t.id == "1"));
+        // One that failed waits its turn; the next one goes on.
+        p.cool("1");
+        assert!(matches!(p.step(&deps).await, Step::Fetch(t) if t.id == "2"));
+        deps.cache.insert_bytes(&cache_key(&b), &[0u8; 10]).unwrap();
+        let Step::Later(first) = p.step(&deps).await else { panic!("tried again later, not dropped") };
+        p.cool("1");
+        let Step::Later(second) = p.step(&deps).await else { panic!() };
+        assert!(second > first + Duration::from_secs(10), "a longer wait each time");
+        // A smaller version is enough away from home, not back home.
+        deps.cache.insert_bytes(&low_key(&a), &[0u8; 10]).unwrap();
+        resolver.capped.lock().insert("1".into());
+        assert!(matches!(p.step(&deps).await, Step::Done));
+        resolver.capped.lock().clear();
+        assert!(matches!(p.step(&deps).await, Step::Later(_)));
+        // The file replaces it. Everything wanted is on disk: park.
+        deps.cache.insert_bytes(&cache_key(&a), &[0u8; 10]).unwrap();
+        assert!(!deps.cache.contains(&low_key(&a)));
+        assert!(matches!(p.step(&deps).await, Step::Done));
     }
 
     #[test]

@@ -415,7 +415,14 @@ impl TrackResolver for FakeResolver {
             headers: vec![("X-Plex-Token".into(), "test-token".into())],
             size: None,
             codec_hint: capped.then(|| "wav".into()),
+            reduced: capped,
         })
+    }
+    async fn reduced_now(&self, track: &Track) -> Option<bool> {
+        if self.unreachable.lock().contains(&track.id) {
+            return None;
+        }
+        Some(self.capped.lock().contains(&track.id))
     }
     async fn transcode(&self, track: &Track) -> AppResult<StreamSource> {
         self.transcode_calls.fetch_add(1, Ordering::SeqCst);
@@ -425,8 +432,8 @@ impl TrackResolver for FakeResolver {
         Ok(StreamSource {
             url: format!("{}/x/{}", self.base, track.id),
             headers: vec![],
-            size: None,
             codec_hint: Some("wav".into()),
+            ..Default::default()
         })
     }
     async fn original(&self, track: &Track) -> Option<AppResult<StreamSource>> {
@@ -434,8 +441,8 @@ impl TrackResolver for FakeResolver {
             Ok(StreamSource {
                 url: format!("{}/o/{}", self.base, track.id),
                 headers: vec![],
-                size: None,
                 codec_hint: Some("wav".into()),
+                ..Default::default()
             })
         })
     }

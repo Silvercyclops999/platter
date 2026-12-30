@@ -3643,7 +3643,7 @@ dropdown parts off; the UI checks them.
 | `queue_jump` | `{ itemId }` (play that item now) |
 | `player_state` | – → `PlayerState` |
 
-`PlayerState = { status: "idle"|"loading"|"playing"|"paused"|"buffering"|"error", track?: Track, positionMs, durationMs, volume, muted, shuffle, shuffledContexts: string[], repeat, queue: QueueView, abLoop: { aMs, bMs } | null, smartShuffle, smartContexts: string[], smoothTransitions, resumedAtMs? }`
+`PlayerState = { status: "idle"|"loading"|"playing"|"paused"|"buffering"|"error", track?: Track, positionMs, durationMs, volume, muted, shuffle, shuffledContexts: string[], repeat, queue: QueueView, abLoop: { aMs, bMs } | null, smartShuffle, smartContexts: string[], smoothTransitions, resumedAtMs?, waiting }`
 `QueueView = { current?: QueueItem, userQueue: QueueItem[], nextUp: QueueItem[], history: QueueItem[], context?: { kind, id?, title? } }`
 (the window gets at most the next 500 songs in `nextUp`, so playing a whole library doesn't send every song on each change)
 `QueueItem = { itemId, track: Track, source: "user"|"context"|"autoplay"|"smart" }` (`autoplay`: similar music after the context ran out; `smart`: put in by smart shuffle)
@@ -3658,6 +3658,13 @@ seconds isn't kept, and a start that names its own place (another device,
 a handoff, a bookmark) starts there. `resumedAtMs` is only sent in the first
 15 seconds after it picks up. Such a song is never joined on gaplessly while it has a place,
 so it can start there.
+
+`waiting` is true while the server is out of reach and the song plays on by
+itself once it's back. The status is `buffering` or `loading` meanwhile and
+the position stands still. The core tries again after 1, 2, 4 and then every
+5 seconds, every 10 seconds after the first minute, and stays paused after
+10 minutes. Pause ends the wait and Play tries again at once. With Go offline
+on it pauses straight away.
 
 An `album` context with `trackIds` plays only those of the album's songs, in album order (one side of the record, see "Record sides"); it is still the album that's playing.
 
@@ -4182,6 +4189,7 @@ The rest of the fields, with their defaults:
 | --- | --- | --- |
 | `qualityHome` | `"original"`, `"320"`, `"256"`, `"192"`, `"128"` | Bitrate cap on the local connection. Original plays the file as is. |
 | `qualityAway` | same, default `"320"` | Cap over remote access and the relay. The relay never goes above 128 kbps. |
+| `easeOnWeakSignal` | bool, true | When songs keep stopping to load away from home, streams are at most 128 kbps for 10 minutes. |
 | `showFormatBadge` | bool, true | Shows the codec and sample rate badge in track lists and album headers. |
 | `signalPathBadge` | bool, true | Shows the badge in the player bar that opens the signal path. |
 | `resumeContexts` | bool, true | Albums and playlists start where they were left. Off starts at track 1; points are still saved. |

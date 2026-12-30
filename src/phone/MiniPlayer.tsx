@@ -9,6 +9,7 @@ import type { CSSProperties } from "react";
 import { Art } from "../components/Art";
 import type { Tap } from "../lib/types";
 import { trackArtistLine } from "../lib/format";
+import { usePlaybackNote } from "../lib/playbackNote";
 import { useArtColours } from "../lib/useTint";
 import { player, usePlayer } from "../stores/player";
 import { ProgressLine, tap } from "./bits";
@@ -21,6 +22,7 @@ import { useEffect } from "react";
 export function MiniPlayer() {
   const track = usePlayer((s) => s.state?.track ?? null);
   const status = usePlayer((s) => s.state?.status ?? "idle");
+  const note = usePlaybackNote();
   const tapped = useTaps((s) => s.current);
   useEffect(() => followTaps(), []);
   // A tapped song on its way shows here, over what's still playing.
@@ -39,7 +41,7 @@ export function MiniPlayer() {
         <span className="ph-mini__text">
           <span className="ph-mini__title">{track.title}</span>
           <span className="ph-mini__artist">
-            <span className="ph-mini__artist-name">{trackArtistLine(track)}</span>
+            <span className="ph-mini__artist-name">{note ?? trackArtistLine(track)}</span>
           </span>
         </span>
       </button>

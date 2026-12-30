@@ -2416,6 +2416,30 @@ async fn a_server_out_of_reach_is_waited_for_and_the_music_plays_on_by_itself() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn songs_that_keep_stopping_to_load_ask_for_smaller_streams() {
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = told.clone();
+    let config = PlayerConfig {
+        weak_signal: super::player::WeakSignal(Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })),
+        ..Default::default()
+    };
+    let mut r = rig(&["a"], 20.0, true, config).await;
+    // Slower than it plays: under a tenth of a second of music at a time.
+    for route in r.server.state.routes.lock().values_mut() {
+        route.chunk_delay = Some(Duration::from_millis(130));
+    }
+    r.player.play_context(ctx(&["a"]), None, None).await.unwrap();
+    next_tracking(&mut r.tracking, started("a")).await;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while told.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "never told");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pause_ends_the_wait_and_play_tries_again_at_once() {
     let mut r = rig(&["a", "b"], 0.3, false, PlayerConfig::default()).await;
     r.resolver.unreachable.lock().extend(["a".to_string(), "b".to_string()]);
