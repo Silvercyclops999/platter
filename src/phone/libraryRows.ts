@@ -29,6 +29,17 @@ export function letterOf(title: string): string {
   return /[A-Z]/.test(c) ? c : "#";
 }
 
+/** Where each letter starts in a list sorted A to Z. Pinned rows sit over the letters, so they don't count. */
+export function letterStarts(rows: readonly Pick<LibEntry, "title" | "liked" | "pinned">[]): Map<string, number> {
+  const starts = new Map<string, number>();
+  rows.forEach((e, i) => {
+    if (e.liked || e.pinned) return;
+    const l = letterOf(e.title);
+    if (!starts.has(l)) starts.set(l, i);
+  });
+  return starts;
+}
+
 /** The phone Library's rows, from the shared list model; `counts` gives playlists their song counts. */
 export function phoneRows(rows: LibEntry[], sort: LibSort, counts?: ReadonlyMap<string, number>): LibEntry[] {
   const kept = rows
