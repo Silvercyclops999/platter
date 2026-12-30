@@ -10,6 +10,9 @@
  * At rest the neighbours are out of sight altogether (no edge, no shadow
  * at the screen's sides); they show only while the row moves.
  *
+ * In the shelf look the covers are sleeves leaning in the corner, beside
+ * the playing record on its turntable; the row slides the same way.
+ *
  * A pull down moves the whole screen instead and closes it past its
  * distance. Nothing here redraws while a finger moves: the moves are
  * transforms written straight to the row or the screen.
@@ -24,6 +27,7 @@ import { TAP_SLOP_PX, useArtGestures, type Axis, type Outcome } from "./gestures
 import { EASE, reduced, release as dropAnimations, run } from "./motion";
 import type { VisualizerStyle } from "../lib/types";
 import { VisName } from "../visualizer/Stage";
+import { PlatterTable, useShelfLook } from "./PlatterTable";
 
 /** Now playing's cover is asked for at this CSS size (the phone's ladder caps it at 1200 px). */
 export const NP_ART_CSS = 400;
@@ -38,7 +42,7 @@ export const SKIP_SETTLE_MAX_MS = 300;
 /** The row lets go of the old song after this long, even if the player never answered. */
 export const SKIP_HOLD_MS = 1500;
 
-type Cover = Pick<Track, "id" | "thumb" | "albumTitle" | "artistTitle"> | null;
+type Cover = Pick<Track, "id" | "albumId" | "durationMs" | "thumb" | "albumTitle" | "artistTitle"> | null;
 interface Deck {
   prev: Cover;
   cur: Cover;
@@ -83,6 +87,8 @@ export const CoverDeck = memo(function CoverDeck({ screen, onClose, art: artStyl
   const next = usePlayer((s) => nextInQueue(s.state?.queue)?.track ?? null);
   const prev = usePlayer((s) => previousCover(s.state, s.positionMs));
   const playing = usePlayer((s) => isPlaying(s.state));
+  // In the shelf look the song plays on a turntable and its cover is the sleeve beside it (not over the visualizer).
+  const table = useShelfLook() && !artStyle;
   // While the row carries on to a neighbour, it keeps showing the covers it set out with.
   const [held, setHeld] = useState<Deck | null>(null);
   const deck: Deck = held ?? { prev, cur, next };
@@ -220,7 +226,7 @@ export const CoverDeck = memo(function CoverDeck({ screen, onClose, art: artStyl
   return (
     <div
       ref={art}
-      className="ph-np__art"
+      className={`ph-np__art ${table ? "is-table" : ""}`}
       data-testid="np-art"
       data-no-press
       {...handlers}
@@ -235,6 +241,7 @@ export const CoverDeck = memo(function CoverDeck({ screen, onClose, art: artStyl
         },
       })}
     >
+      {table && deck.cur && <PlatterTable track={deck.cur} />}
       <div ref={strip} className="ph-np__deck-row" data-testid="np-deck">
         <Slide cover={deck.prev} side="prev" shrunk={shrunk} art={artStyle} />
         <Slide cover={deck.cur} side="cur" shrunk={shrunk} art={artStyle} />

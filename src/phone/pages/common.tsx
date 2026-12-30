@@ -95,7 +95,8 @@ export function SongRow({
   inPlaylist,
 }: {
   track: Track;
-  index?: number;
+  /** The song's place: its number, or its place on a side ("A1"). */
+  index?: number | string;
   art?: boolean;
   sub?: ReactNode;
   onPlay: () => void;

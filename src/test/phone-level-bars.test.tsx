@@ -103,6 +103,9 @@ describe("the playing song's row", () => {
 
 describe("Home's shortcut tiles", () => {
   it("the playing record's tile keeps only the accent: no bars", async () => {
+    // The tiles are the plain look's (the shelf look shows spines instead).
+    await backend.settingsSet({ ...DEFAULT_SETTINGS, phoneShelfLook: false });
+    await loadSettings();
     const home = await backend.home();
     const album = home.shortcuts.find((i) => i.kind === "album");
     expect(album).toBeTruthy();

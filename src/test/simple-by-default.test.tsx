@@ -152,21 +152,36 @@ describe("what left the profile menu", () => {
 });
 
 describe("the phone's Home", () => {
-  it("keeps to five sections: the grid, Made for you, two shelves and Explore", async () => {
+  it("keeps to a few sections: the record on the platter, your shelf, Made for you, two shelves and Explore", async () => {
     usePhoneForm.setState({ phone: true });
     localStorage.removeItem(MORE_OPEN_KEY);
     render(<PhoneShell />);
-    await screen.findByRole("list", { name: "Recent and pinned" }, SLOW);
+    await screen.findByRole("region", { name: "Your shelf" }, SLOW);
     await screen.findByRole("region", { name: "Explore" }, SLOW);
     await screen.findByText("Made for you", {}, SLOW);
     const home = document.querySelector<HTMLElement>(".ph-home")!;
-    const titles = [...home.querySelectorAll(".ph-shelf__title, h2")].map((h) => h.textContent?.trim()).filter(Boolean);
+    expect(home.querySelectorAll(".ph-platter")).toHaveLength(1);
+    const titles = [...home.querySelectorAll(".ph-shelf__title, h2")]
+      .filter((h) => !h.closest(".ph-platter, .ph-spines"))
+      .map((h) => h.textContent?.trim())
+      .filter(Boolean);
     expect(new Set(titles)).toEqual(new Set(["Made for you", "Recently added", "Your top artists", "Explore"]));
     // No tools or settings on Home.
     expect(within(home).queryByRole("button", { name: /Settings|Library doctor|Downloads/ })).toBeNull();
   });
 
-  it("leads the grid with Liked Songs, as the computer does, in eight places", async () => {
+  it("leads your shelf with Liked Songs, as the computer leads its grid, in eight places", async () => {
+    usePhoneForm.setState({ phone: true });
+    useLikes.getState().setIds(["t1"]);
+    render(<PhoneShell />);
+    const shelf = await screen.findByRole("region", { name: "Your shelf" }, SLOW);
+    await waitFor(() => expect(within(shelf).getAllByRole("listitem")[0]).toHaveTextContent("Liked Songs"), SLOW);
+    expect(within(shelf).getAllByRole("listitem").length).toBeLessThanOrEqual(8);
+  });
+
+  it("leads the plain grid with Liked Songs in eight places when the shelf look is off", async () => {
+    await mock.settingsSet({ ...DEFAULT_SETTINGS, phoneShelfLook: false });
+    await loadSettings();
     usePhoneForm.setState({ phone: true });
     useLikes.getState().setIds(["t1"]);
     render(<PhoneShell />);

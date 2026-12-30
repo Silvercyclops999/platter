@@ -1,17 +1,23 @@
 /**
- * An album on the phone: the cover at about 55% of the width, its title,
- * artist and year; download, more, shuffle and a large play;
- * then the songs, each with the downloaded mark before its artist line.
+ * An album on the phone, set like a record pulled from the shelf: the page
+ * takes the cover's colour, the record slides half out of its sleeve, the
+ * title and artist sit under it with one catalogue line (type, year, songs,
+ * length); download, more, shuffle and a large play; then the songs, read
+ * like the back of a sleeve (Side A, A1, A2) when the record's sides are
+ * known, numbered otherwise.
  */
 import { ChevronDown, MoreHorizontal, Pause, Play } from "lucide-react";
 import { useState, type CSSProperties } from "react";
 import { Art } from "../../components/Art";
 import { RecordDisc } from "../../components/Record";
-import { discGroups } from "../../pages/album";
+import { trackGroups } from "../../pages/album";
+import { useAlbumSides } from "../../lib/useAlbumSides";
 import { PhoneDownload } from "../PhoneDownload";
+import { useShelfLook } from "../PlatterTable";
 import { ListDownloadingFor } from "../DownloadMark";
 import { backend } from "../../lib/backend";
 import { formatLongDuration, releaseTypeLabel } from "../../lib/format";
+import type { AlbumSide } from "../../lib/types";
 import { useLoad } from "../../lib/useLoad";
 import { useOpenSpeed } from "../../lib/useOpenSpeed";
 import { useArtColours } from "../../lib/useTint";
@@ -73,6 +79,18 @@ function AlbumPeople({ albumId }: { albumId: string }) {
   );
 }
 
+/**
+ * A song's place on its side, "A1", "B3", when the album's sides are known
+ * and named by one letter; null otherwise (the song keeps its number).
+ */
+export function sidePlace(sides: AlbumSide[] | null, trackId: string): string | null {
+  for (const s of sides ?? []) {
+    const at = s.trackIds.indexOf(trackId);
+    if (at >= 0) return /^[A-Z]$/i.test(s.label) ? `${s.label.toUpperCase()}${at + 1}` : null;
+  }
+  return null;
+}
+
 /** Song by song shows open up to this many songs; past it, it folds behind a row. */
 export const SONG_BY_SONG_OPEN_UP_TO = 3;
 
@@ -85,14 +103,26 @@ export function PhoneAlbum({ id }: { id: string }) {
   // Lidarr: a better copy of this record, offered when one is known.
   const upgrade = useAlbumUpgrade(data ? id : null);
   useOpenSpeed("albumOpen", id, !!data);
+  // The shelf look: the page in the cover's colour and the songs by side.
+  const shelf = useShelfLook();
+  const [sides] = useAlbumSides(data && shelf ? id : null);
   if (error && !data) return <PageFailed what="this album" retry={retry} framed />;
   if (!data) return <PageLoading />;
   const { album, tracks } = data;
   const here = ctx?.kind === "album" && ctx.id === album.id;
   const playing = here && (status === "playing" || status === "loading" || status === "buffering");
-  const facts = [releaseTypeLabel(album), album.year ? String(album.year) : null].filter(Boolean).join(" · ");
+  const facts = [
+    releaseTypeLabel(album),
+    album.year ? String(album.year) : null,
+    // The shelf look's one catalogue line also has the songs and the length (the plain page keeps them at its foot).
+    shelf ? countLine(tracks.length, "song") : null,
+    shelf && data.totalDurationMs > 0 ? formatLongDuration(data.totalDurationMs) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const sideList = shelf && sides?.sides.length ? sides.sides : null;
   return (
-    <div className="ph-page ph-album" style={{ "--ph-tint": colours?.vivid ?? "var(--color-bg-overlay)" } as CSSProperties}>
+    <div className={`ph-page ph-album ${shelf ? "ph-cover-page" : ""}`} style={{ "--ph-tint": colours?.vivid ?? "var(--color-bg-overlay)" } as CSSProperties}>
       <BackBar title={album.title} after={320} />
       <header className="ph-album__head">
         {/* The record slides half out of its sleeve as the page opens; its grooves part where the songs do. */}
@@ -145,25 +175,33 @@ export function PhoneAlbum({ id }: { id: string }) {
         <UpgradeCard upgrade={upgrade} onChanged={upgrade.reload} />
       </div>
       <ListDownloadingFor item={{ kind: "album", id: album.id }}>
-        {discGroups(tracks).map((g) => (
-          <section key={g.disc ?? "all"} className="ph-disc-group" aria-label={g.disc !== null ? `Disc ${g.disc}` : undefined}>
+        {trackGroups(tracks, sideList).map((g, i) => (
+          <section
+            // By place, so the songs already shown stay put when the sides arrive.
+            key={i}
+            className="ph-disc-group"
+            aria-label={g.disc !== null ? `Disc ${g.disc}` : g.side ? `Side ${g.side.label}` : undefined}
+          >
             {g.disc !== null && (
               <h2 className="ph-disc-head">
                 <span>Disc {g.disc}</span>
                 <span className="ph-disc-head__count tabular">{countLine(g.tracks.length, "song")}</span>
               </h2>
             )}
-            <ul className="ph-songs" aria-label={g.disc !== null ? `Disc ${g.disc} songs` : "Songs"}>
+            {g.side && <h2 className="ph-side-head">Side {g.side.label}</h2>}
+            <ul className="ph-songs" aria-label={g.disc !== null ? `Disc ${g.disc} songs` : g.side ? `Side ${g.side.label} songs` : "Songs"}>
               {g.tracks.map((t) => (
-                <SongRow key={t.id} track={t} index={t.trackNumber} art={false} onPlay={() => void player.playAlbum(album.id, t.id)} />
+                <SongRow key={t.id} track={t} index={sidePlace(sideList, t.id) ?? t.trackNumber} art={false} onPlay={() => void player.playAlbum(album.id, t.id)} />
               ))}
             </ul>
           </section>
         ))}
       </ListDownloadingFor>
-      <p className="ph-foot tabular">
-        {countLine(tracks.length, "song")}, {formatLongDuration(data.totalDurationMs)}
-      </p>
+      {!shelf && (
+        <p className="ph-foot tabular">
+          {countLine(tracks.length, "song")}, {formatLongDuration(data.totalDurationMs)}
+        </p>
+      )}
       <SleeveCard track={{ albumId: album.id, albumTitle: album.title, artistTitle: album.artistTitle, thumb: album.thumb }} link={false} level={2} />
       <AlbumPeople albumId={album.id} />
       {data.moreByArtist.length > 0 && (

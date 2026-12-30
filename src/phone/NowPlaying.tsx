@@ -26,6 +26,7 @@ import { SignalPlate } from "./SignalSheet";
 
 import { OutputButton } from "./DeviceSheet";
 import { CoverDeck, NP_ART_CSS } from "./CoverDeck";
+import { useShelfLook } from "./PlatterTable";
 import { LyricsCard } from "./LyricsScreen";
 import { NP_OPEN_MS, afterFrame, flyCover, whenIdle } from "./motion";
 import { phone, usePhoneUi } from "./phoneUi";
@@ -145,7 +146,9 @@ function Player({ track, closing }: { track: Track; closing: boolean }) {
   // Over a dark cover colour (or the art) the top of the screen is dark even on the light look: light status bar text then.
   // With no cover the screen takes the printed sleeve's tone.
   const vivid = track.thumb ? (colours?.vivid ?? null) : sleeveTint(track.albumTitle || track.title);
-  const darkTop = !!art || mixIsDark(vivid, NP_TOP_TINT);
+  // The shelf look's page is the cover's colour taken dark, so its top is always dark.
+  const shelf = useShelfLook();
+  const darkTop = shelf || !!art || mixIsDark(vivid, NP_TOP_TINT);
   useEffect(() => {
     if (closing || document.documentElement.dataset.themeBase !== "light" || !darkTop) return;
     const release = holdLightStatusBar(STATUS_LAYER.nowPlaying);
@@ -157,7 +160,7 @@ function Player({ track, closing }: { track: Track; closing: boolean }) {
   return (
     <section
       ref={screen}
-      className={`ph-np ${closing ? "is-closing" : ""} ${art ? `is-art is-art--${art}` : ""} ${bare ? "is-bare" : ""}`}
+      className={`ph-np ${shelf ? "ph-cover-page" : ""} ${closing ? "is-closing" : ""} ${art ? `is-art is-art--${art}` : ""} ${bare ? "is-bare" : ""}`}
       role="dialog"
       aria-modal="true"
       aria-label="Now playing"

@@ -28,7 +28,7 @@ export const KEEP_RECENT: SelectOption<string>[] = PHONE_KEEP_RECENT_CHOICES.map
 type Ids = { title: string; desc: string };
 const wait = <Skeleton width={40} height={24} radius="pill" />;
 
-type PhoneSwitch = "phoneMobileDownloads" | "phoneHaptics" | "carplayResume" | "carplayOfflineDownloads";
+type PhoneSwitch = "phoneMobileDownloads" | "phoneHaptics" | "phoneShelfLook" | "carplayResume" | "carplayOfflineDownloads";
 
 function sw(s: Settings | null, key: PhoneSwitch, ids: Ids) {
   if (!s) return wait;
@@ -92,6 +92,14 @@ export function phoneRows(s: Settings | null): RowDef[] {
         const cur = phoneLookOf(s);
         return <Select value={cur} options={phoneLookOptions(cur)} onChange={(v) => void updateSettings(phoneLookPatch(v, s))} labelledBy={ids.title} describedBy={ids.desc} />;
       },
+    },
+    {
+      key: "phoneShelfLook",
+      section: "Appearance",
+      title: "Record shelf look",
+      description: "Pages take the cover's colour and the song plays on a turntable. This device only.",
+      more: "Album pages take the colour of the cover and list the record's sides, and now playing shows the record spinning under a tonearm with its sleeve beside it. Swipe the sleeve to skip, as before. Off: the plain pages and the big cover. This device only.",
+      control: (ids) => sw(s, "phoneShelfLook", ids),
     },
     {
       key: "phoneMobileDownloads",
