@@ -1488,6 +1488,8 @@ export interface Settings {
   followGet: boolean;
   /** Singles from followed artists are got too. */
   followSingles: boolean;
+  /** What came out in the two months before a follow is got too. */
+  followRecent: boolean;
   /** Most new albums got a day for followed artists: 1, 2, 3, 5 or 10. */
   autoRequestCap: number;
   /** Fingerprint songs on this computer and look them up on AcoustID (this device). */
@@ -2081,6 +2083,7 @@ export const DEFAULT_SETTINGS: Settings = {
   radarNotify: true,
   followGet: true,
   followSingles: true,
+  followRecent: true,
   autoRequestCap: 3,
   identifyBySound: false,
   soundIdScope: "untagged",

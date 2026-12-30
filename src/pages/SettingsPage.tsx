@@ -3469,7 +3469,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             page: "lidarr",
             title: "New albums from artists you follow",
             description: "Get them, or just show them on Release radar.",
-            more: "When an artist you follow puts out a new official album, EP or single, Lidarr gets it with the same checks as any request, and you hear when it's here. This works with Release radar hidden too. Releases they lead with a guest count; songs they only feature on don't. Only releases that come out after you follow, never their older albums. Bootlegs, promos, live albums and anything sharing a title with an album in your library, unreleased ones included, are never asked for. An artist's menu can just show theirs.",
+            more: "When an artist you follow puts out a new official album, EP or single, Lidarr gets it with the same checks as any request, and you hear when it's here. This works with Release radar hidden too. Releases they lead with a guest count; songs they only feature on don't. Releases from the two months before you follow come in too (you can turn that off), never their older albums. Bootlegs, promos, live albums and anything sharing a title with an album in your library, unreleased ones included, are never asked for. An artist's menu can just show theirs.",
             control: (ids) =>
               select(s, (x) => (x.followGet === false ? "show" : "get"), FOLLOW_GET_OPTIONS, ids, (v) => updateSettings({ followGet: v === "get" })),
           },
@@ -3481,6 +3481,15 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             description: "Singles from artists you follow are got as well as albums and EPs.",
             shown: s?.followGet !== false,
             control: (ids) => toggle(s, "followSingles", ids),
+          },
+          {
+            key: "followRecent",
+            section: "Accounts and services",
+            page: "lidarr",
+            title: "Get what came out just before",
+            description: "When you follow someone, their releases from the last two months come in too.",
+            shown: s?.followGet !== false,
+            control: (ids) => toggle(s, "followRecent", ids),
           },
           {
             key: "autoRequestCap",
