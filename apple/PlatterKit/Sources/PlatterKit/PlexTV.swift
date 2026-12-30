@@ -121,7 +121,7 @@ public struct PlexTV: Sendable {
         self.base = base
     }
 
-    private struct RawPin: Decodable {
+    struct RawPin: Decodable {
         let id: Int
         let code: String
         let expiresAt: String?
