@@ -151,7 +151,12 @@ impl Getter for FakeGetter {
         if let Some(why) = self.credits.lock().get(album).and_then(|m| left.by_id("", [m.as_str()])) {
             return Ok(Picked::LeftOut(why));
         }
-        self.picks.lock().get(album).cloned().ok_or_else(|| AppError::Network("MusicBrainz can't be reached.".into()))
+        let credit: Vec<String> = self.credits.lock().get(album).cloned().into_iter().collect();
+        match self.picks.lock().get(album).cloned() {
+            Some(Picked::Group(id, title, _)) => Ok(Picked::Group(id, title, credit)),
+            Some(p) => Ok(p),
+            None => Err(AppError::Network("MusicBrainz can't be reached.".into())),
+        }
     }
     fn enqueue(&self, albums: Vec<QueuedGet>) -> AppResult<()> {
         self.queued.lock().extend(albums);
@@ -165,6 +170,12 @@ impl Getter for FakeGetter {
         let n = q.len();
         q.retain(|x| x.release_group_id != rg);
         Ok(q.len() < n)
+    }
+    fn unqueue_left_out(&self, left: &LeftOut) -> AppResult<Vec<String>> {
+        let mut q = self.queued.lock();
+        let off = q.iter().filter(|x| left.queued(x).is_some()).map(|x| x.release_group_id.clone()).collect();
+        q.retain(|x| left.queued(x).is_none());
+        Ok(off)
     }
     fn strays(&self, _: &[String]) -> HashMap<String, Stray> {
         self.strays.lock().clone()
@@ -385,8 +396,8 @@ async fn a_playlist_the_user_deleted_is_left_be() {
 async fn getting_the_albums_queues_them_most_loved_first() {
     let w = world();
     w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
-    w.getter.picks.lock().insert("Shoreline".into(), Picked::Group("11111111-1111-1111-1111-111111111111".into(), "Shoreline".into()));
-    w.getter.picks.lock().insert("Static".into(), Picked::Group("22222222-2222-2222-2222-222222222222".into(), "Static".into()));
+    w.getter.picks.lock().insert("Shoreline".into(), Picked::Group("11111111-1111-1111-1111-111111111111".into(), "Shoreline".into(), Vec::new()));
+    w.getter.picks.lock().insert("Static".into(), Picked::Group("22222222-2222-2222-2222-222222222222".into(), "Static".into(), Vec::new()));
     let st = w.bring.get_everything().await.unwrap();
     assert_eq!(st.progress.on_the_way, 2);
     assert!(st.albums.iter().all(|a| a.state == AlbumState::Picking));
@@ -429,8 +440,8 @@ async fn lidarr_or_musicbrainz_out_of_reach_picks_up_where_it_stopped() {
     assert_eq!(w.bring.pick_pending().await.unwrap(), 0);
     let st = w.bring.status().await.unwrap();
     assert_eq!(st.albums.iter().filter(|a| a.state == AlbumState::Picking).count(), 2);
-    w.getter.picks.lock().insert("Shoreline".into(), Picked::Group("11111111-1111-1111-1111-111111111111".into(), "Shoreline".into()));
-    w.getter.picks.lock().insert("Static".into(), Picked::Group("22222222-2222-2222-2222-222222222222".into(), "Static".into()));
+    w.getter.picks.lock().insert("Shoreline".into(), Picked::Group("11111111-1111-1111-1111-111111111111".into(), "Shoreline".into(), Vec::new()));
+    w.getter.picks.lock().insert("Static".into(), Picked::Group("22222222-2222-2222-2222-222222222222".into(), "Static".into(), Vec::new()));
     assert_eq!(w.bring.pick_pending().await.unwrap(), 2);
 }
 
@@ -439,7 +450,7 @@ async fn an_album_lidarr_cant_find_stays_on_the_list_and_can_be_tried_again() {
     let w = world();
     w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
     w.getter.picks.lock().insert("Shoreline".into(), Picked::None("MusicBrainz has no official release of it.".into()));
-    w.getter.picks.lock().insert("Static".into(), Picked::Group("22222222-2222-2222-2222-222222222222".into(), "Static".into()));
+    w.getter.picks.lock().insert("Static".into(), Picked::Group("22222222-2222-2222-2222-222222222222".into(), "Static".into(), Vec::new()));
     w.bring.get_everything().await.unwrap();
     w.bring.pick_pending().await.unwrap();
     // Lidarr refuses Static once asked (the Get albums queue's Needs you).
@@ -453,7 +464,7 @@ async fn an_album_lidarr_cant_find_stays_on_the_list_and_can_be_tried_again() {
     assert_eq!(st.progress.not_found, 2);
     // Try Shoreline again.
     let key = st.albums.iter().find(|a| a.album == "Shoreline").unwrap().key.clone();
-    w.getter.picks.lock().insert("Shoreline".into(), Picked::Group("11111111-1111-1111-1111-111111111111".into(), "Shoreline".into()));
+    w.getter.picks.lock().insert("Shoreline".into(), Picked::Group("11111111-1111-1111-1111-111111111111".into(), "Shoreline".into(), Vec::new()));
     w.bring.get(Ask::These(vec![key])).await.unwrap();
     assert_eq!(w.bring.pick_pending().await.unwrap(), 1);
 }
@@ -567,9 +578,9 @@ const EMBER: &str = "Spark,Nova,Ember,Road Trip\n";
 
 fn picks_for_all(w: &World) {
     let mut p = w.getter.picks.lock();
-    p.insert("Shoreline".into(), Picked::Group("11111111-1111-1111-1111-111111111111".into(), "Shoreline".into()));
-    p.insert("Static".into(), Picked::Group("22222222-2222-2222-2222-222222222222".into(), "Static".into()));
-    p.insert("Ember".into(), Picked::Group("33333333-3333-3333-3333-333333333333".into(), "Ember".into()));
+    p.insert("Shoreline".into(), Picked::Group("11111111-1111-1111-1111-111111111111".into(), "Shoreline".into(), Vec::new()));
+    p.insert("Static".into(), Picked::Group("22222222-2222-2222-2222-222222222222".into(), "Static".into(), Vec::new()));
+    p.insert("Ember".into(), Picked::Group("33333333-3333-3333-3333-333333333333".into(), "Ember".into(), Vec::new()));
 }
 
 pub(super) fn queued(w: &World) -> Vec<String> {

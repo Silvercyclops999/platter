@@ -292,7 +292,7 @@ async fn stuck_downloads_dont_count_toward_the_queue_pause() {
 }
 
 fn get(n: u8) -> QueuedGet {
-    QueuedGet { release_group_id: format!("{n:08x}-0000-4000-8000-000000000000"), title: format!("Album {n}"), artist: "Someone".into(), artist_mbid: None, artist_id: None }
+    QueuedGet { release_group_id: format!("{n:08x}-0000-4000-8000-000000000000"), title: format!("Album {n}"), artist: "Someone".into(), artist_mbid: None, ..Default::default() }
 }
 
 #[test]

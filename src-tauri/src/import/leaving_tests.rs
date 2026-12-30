@@ -92,6 +92,9 @@ impl Getter for NoLidarr {
     fn unqueue(&self, _: &str) -> AppResult<bool> {
         Ok(false)
     }
+    fn unqueue_left_out(&self, _: &LeftOut) -> AppResult<Vec<String>> {
+        Ok(Vec::new())
+    }
     fn strays(&self, _: &[String]) -> HashMap<String, Stray> {
         HashMap::new()
     }

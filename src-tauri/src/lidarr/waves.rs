@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use super::Lidarr;
 use super::request::{RequestInput, RequestRecord};
 use super::status::RequestState;
+use crate::import::bring::LeftOut;
 use crate::db::store::{kv_get, kv_set};
 use crate::error::{AppError, AppResult};
 use crate::identity::fold::{fold_album, fold_artist};
@@ -88,7 +89,7 @@ pub struct NeedsYou {
 }
 
 /// An album "Get albums" queued.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedGet {
     pub release_group_id: String,
@@ -98,6 +99,12 @@ pub struct QueuedGet {
     pub artist_mbid: Option<String>,
     #[serde(default)]
     pub artist_id: Option<String>,
+    /// Bring music over: the user asked for this one by name.
+    #[serde(default)]
+    pub by_hand: bool,
+    /// Bring music over: the MusicBrainz ids of the artists credited.
+    #[serde(default)]
+    pub credits: Vec<String>,
 }
 
 impl QueuedGet {
@@ -601,6 +608,19 @@ impl Waves {
         Ok(true)
     }
 
+    /// Take the albums Bring music over queued off again whose artist is to
+    /// be left out by now. Returns their release groups.
+    pub fn take_back_left_out(&self, left: &LeftOut) -> AppResult<Vec<String>> {
+        let _e = self.edits.lock();
+        let mut st = self.state();
+        let (off, on): (Vec<QueuedGet>, Vec<QueuedGet>) = std::mem::take(&mut st.queued).into_iter().partition(|q| left.queued(q).is_some());
+        if !off.is_empty() {
+            st.queued = on;
+            self.save(&st)?;
+        }
+        Ok(off.into_iter().map(|q| q.release_group_id).collect())
+    }
+
     /// Of these release groups, the ones neither on the queue, asked for nor
     /// waiting for the user, and whether the user took them off (else they
     /// were only listed in practice mode, or lost).
@@ -973,6 +993,24 @@ impl Waves {
             st.today_needs += 1;
             out.needs_you.push(q.title.clone());
         };
+        if q.artist_mbid.is_none() && q.artist_id.is_none() {
+            // Queued with many others, maybe days ago: the artist may have
+            // been protected or blocked since. Not known means not asked.
+            match LeftOut::read(self.l()).await {
+                Ok(left) => {
+                    if let Some(why) = left.queued(q) {
+                        tracing::info!(album = %q.title, "get albums: not asked for, its artist is left out now ({why:?})");
+                        take(st);
+                        return Ok(true);
+                    }
+                }
+                Err(e) if e.kind() == "network" => {
+                    self.pause(st, UNREACHABLE.into())?;
+                    return Ok(false);
+                }
+                Err(e) => return self.after_error(Sent::Failed(e.message()), st, out, needs),
+            }
+        }
         if practice {
             match self.l().preview(&q.input()).await {
                 Ok(p) => {

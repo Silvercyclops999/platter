@@ -220,6 +220,36 @@ async fn an_artist_protected_here_or_blocked_in_lidarr_is_never_asked_for_with_t
 }
 
 #[tokio::test]
+async fn the_queue_looks_who_is_left_out_right_before_asking() {
+    for blocked in [false, true] {
+        let t = setup(false).await;
+        let file = t.r._dir.path().join("my_data.zip");
+        std::fs::write(&file, download()).unwrap();
+        t.bring.read(file).await.unwrap();
+        t.bring.get_everything().await.unwrap();
+        t.bring.pass().await;
+        assert!(!t.w.state().queued.is_empty());
+        // Left out after the albums went on the queue, with no look at the
+        // import in between.
+        if blocked {
+            t.r.web.st.lock().exclusions = vec![ARTIST.to_uppercase()];
+        } else {
+            let key = t.r.lidarr.modes_now().await.unwrap().into_iter().find(|m| m.name == "Northlight").unwrap().key;
+            t.r.lidarr.set_mode(&key, "Northlight", ModeSetting::Protected, 0).unwrap();
+        }
+        let out = t.w.pass().await.unwrap();
+        assert!(out.requested.is_empty() && t.w.state().queued.is_empty(), "blocked: {blocked}, {out:?}");
+        assert!(t.r.lidarr.requests().is_empty() && writes(&t.r).is_empty());
+        t.bring.pass().await;
+        let st = t.bring.status().await.unwrap();
+        let want = if blocked { Group::Blocked } else { Group::Protected };
+        assert!(st.albums.iter().all(|a| a.group == want), "{:?}", st.albums);
+        assert_eq!(st.albums.iter().find(|a| a.album == "Second Wind").unwrap().state, AlbumState::Missing, "it can still be asked for by name");
+        assert!(t.w.state().queued.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn practice_mode_writes_nothing_to_lidarr_and_logs_what_it_would_do() {
     let t = setup(true).await;
     let file = t.r._dir.path().join("my_data.zip");
