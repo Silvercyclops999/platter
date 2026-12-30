@@ -139,12 +139,17 @@ pub fn is_brought(c: &Connection, source: &str) -> AppResult<bool> {
     Ok(c.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [source], |r| r.get(0))?)
 }
 
-/// Whether a playlist of the account's is on the server by name already.
+/// Whether a playlist of the account's is on the server by name already, and
+/// not one this device made there.
 pub fn lists_there(c: &Connection) -> AppResult<bool> {
-    let mut st = c.prepare("SELECT title FROM playlists")?;
+    let mut st = c.prepare("SELECT playlist_id FROM import_bring_lists WHERE playlist_id IS NOT NULL")?;
+    let made: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let made: HashSet<String> = made.iter().map(|id| crate::db::playlists::resolve_id(c, id)).collect::<AppResult<_>>()?;
+    let mut st = c.prepare("SELECT id, title FROM playlists")?;
     let mut has = c.prepare("SELECT EXISTS (SELECT 1 FROM import_playlists WHERE source = ?1 AND name_key = ?2)")?;
-    for t in st.query_map([], |r| r.get::<_, String>(0))? {
-        if has.query_row(params![ACCOUNT, store::name_key(&t?)], |r| r.get(0))? {
+    for p in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, title) = p?;
+        if !made.contains(&id) && has.query_row(params![ACCOUNT, store::name_key(&title)], |r| r.get(0))? {
             return Ok(true);
         }
     }

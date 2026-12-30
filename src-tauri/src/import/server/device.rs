@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{AWAY_KEY, BROUGHT_KEY, FOLLOW_PREFIX, FoundFollow, GOOD_FOR_MS, Handover, Kept, Line, Request};
+use super::{AWAY_KEY, BROUGHT_KEY, COMES_KEY, FOLLOW_PREFIX, FoundFollow, GOOD_FOR_MS, Handover, Kept, Line, Request};
 use crate::db::DbHandle;
 use crate::db::store::{kv_get, kv_set};
 use crate::error::{AppError, AppResult};
@@ -91,9 +91,9 @@ pub trait Courier: Send + Sync {
     /// Whether [`Self::sides`] is the whole truth. False while it isn't
     /// known yet whether the Bridges are this user's to ask.
     fn known(&self) -> bool;
-    /// Whether that Bridge is still linked, also while it isn't in
-    /// [`Self::sides`] (another server's user is signed in).
-    fn linked(&self, link: &str) -> bool;
+    /// Whether that Bridge is linked and only left out of [`Self::sides`]
+    /// because the server in use now isn't this user's.
+    fn hidden(&self, link: &str) -> bool;
     fn sides(&self) -> Vec<Side>;
     async fn ask(&self, link: &str, ask: Request) -> Result<Value, Miss>;
     /// What a Bridge just answered about holding the account, ahead of its
@@ -254,6 +254,7 @@ impl AtServer {
                 self.page().await;
             }
         }
+        self.comes_over().await;
         self.take_follows();
     }
 
@@ -309,7 +310,7 @@ impl AtServer {
             // It can't be taken any more, and it said since that it wasn't.
             // One that isn't heard from again is given a day.
             let late = p.until + 60_000;
-            if side.map_or(!d.courier.linked(&p.link), |s| s.said_at > late) || self.now() > late + SILENT_MS {
+            if side.map_or(!d.courier.hidden(&p.link), |s| s.said_at > late) || self.now() > late + SILENT_MS {
                 self.drop_pending();
                 self.keep(REFUSED_KEY, &Refused { why: String::new(), at: self.now(), signed_in_at: p.signed_in_at, wait: UNANSWERED_FOR_MS })?;
                 return Ok(false);
@@ -404,6 +405,13 @@ impl AtServer {
         if !self.still(signed_in_at) {
             return;
         }
+        // It went along, so the Bridge brings it over.
+        if self.comes_at().is_some() {
+            if let Err(e) = d.shared.put(BROUGHT_KEY, &true) {
+                tracing::warn!("connected account: {e}");
+            }
+            self.drop_key(COMES_KEY);
+        }
         self.set_away(true);
         d.account.sign_out();
         d.account.hold(false);
@@ -471,9 +479,9 @@ impl AtServer {
         let reading = account.and_then(|a| a.get("state")) == Some(&json!(State::Reading));
         // MusicBrainz is picking albums.
         let picking = last.view.pointer("/bring/albums").and_then(Value::as_array).is_some_and(|l| l.iter().any(|a| a.get("state") == Some(&json!("picking"))));
-        // Its first read is still to come.
-        let reading = reading || account.is_some_and(|a| a.get("lastRead").is_none_or(Value::is_null));
-        let keep = if reading { READING_FOR_MS } else if picking { PICKING_FOR_MS } else { PAGE_FOR_MS };
+        // Its first read is still to come, which its status tells of too.
+        let soon = self.holder().and_then(|s| s.line).is_some_and(|l| l.last_read.is_none() && !l.expired);
+        let keep = if reading { READING_FOR_MS } else if picking || soon { PICKING_FOR_MS } else { PAGE_FOR_MS };
         let fresh = self.holder().and_then(|s| s.line) == last.line && within(last.at, keep);
         if !(fresh || self.0.missed.lock().is_some_and(|at| within(at, MISSED_FOR_MS))) {
             match self.ask(Request::View).await {
@@ -543,59 +551,58 @@ impl AtServer {
         if st.state != State::Connected {
             return Ok(serde_json::to_value(st).unwrap_or(Value::Null));
         }
-        let me = self.clone();
-        if let Some(first) = self.signed_in().await? {
-            tokio::spawn(async move { me.read_here(first).await });
+        if !self.signed_in().await? {
+            let me = self.clone();
+            tokio::spawn(async move { me.read_here().await });
         }
         Ok(self.account_now())
     }
 
-    /// Just signed in, and the Bridge or this device brings the music over,
-    /// unless another device did before. Some when this device has to read the account: whether
-    /// that's the first time its music comes over.
-    pub(super) async fn signed_in(&self) -> AppResult<Option<bool>> {
-        let now = self.now();
+    /// Just signed in: the music comes over by itself, unless another device
+    /// brought it over before. Returns whether the Bridge does it; else this
+    /// device reads the account.
+    pub(super) async fn signed_in(&self) -> AppResult<bool> {
+        let now = self.now().to_string();
         let elsewhere = self.0.d.shared.get::<bool>(BROUGHT_KEY).is_some();
-        let first = self
-            .0
+        self.0
             .d
             .db
             .write_async(move |c| {
-                let first = !elsewhere && !crate::import::bring::is_brought(c, super::SOURCE)?;
-                if first {
-                    crate::import::bring::mark_brought(c, super::SOURCE, now)?;
+                if !elsewhere && !crate::import::bring::is_brought(c, super::SOURCE)? {
+                    kv_set(c, COMES_KEY, &now)?;
                 }
-                Ok(first)
+                Ok(())
             })
             .await?;
-        if self.hand_over().await.unwrap_or(false) {
-            self.0.d.shared.put(BROUGHT_KEY, &true)?;
-            return Ok(None);
-        }
-        if first && self.pending().is_none() {
-            // It's read here, and only then known whether it was brought over
-            // before.
-            self.0.d.db.write_async(|c| Ok(c.execute("DELETE FROM import_bring_sources WHERE source = ?1", [super::SOURCE])?)).await?;
-        }
-        Ok(Some(first))
+        Ok(self.hand_over().await.unwrap_or(false))
     }
 
-    pub(super) async fn read_here(&self, first: bool) {
+    pub(super) async fn read_here(&self) {
+        self.0.d.account.read().await;
+        self.comes_over().await;
+    }
+
+    fn comes_at(&self) -> Option<i64> {
+        self.0.d.db.read(|c| kv_get(c, COMES_KEY)).ok().flatten()?.parse().ok()
+    }
+
+    /// Brings the account over here once it was read after the sign-in that
+    /// asked for it, also when the first try at reading was cut off.
+    async fn comes_over(&self) {
         let d = &self.0.d;
-        let st = d.account.read().await;
-        // Not read, or playlists of the same names are on the server, maybe
-        // from a device that did this before: the page has a button for it.
-        if first
-            && st.state == State::Connected
-            && st.last_read.is_some()
-            && !self.away()
-            && !d.db.read(crate::import::bring::lists_there).unwrap_or(true)
-        {
-            if let Err(e) = self.adopt(super::SOURCE).await {
-                tracing::info!("bring over: {}", e.message());
-            }
-            self.emit();
+        let Some(asked) = self.comes_at() else { return };
+        if self.away() || d.account.status().last_read.is_none_or(|at| at < asked) {
+            return;
         }
+        // Playlists of the same names are on the server, maybe from a device
+        // that did this before: the page has a button for it.
+        if d.db.read_async(crate::import::bring::lists_there).await.unwrap_or(true) {
+            self.drop_key(COMES_KEY);
+        } else if let Err(e) = self.adopt(super::SOURCE).await {
+            tracing::info!("bring over: {}", e.message());
+            return;
+        }
+        self.emit();
     }
 
     pub async fn read(&self) -> AppResult<Value> {
@@ -627,6 +634,7 @@ impl AtServer {
             self.0.d.courier.note(&link, None);
         }
         self.drop_key(PENDING_KEY);
+        self.drop_key(COMES_KEY);
         self.0.d.account.hold(false);
         self.0.d.account.sign_out();
         self.set_away(self.holder().is_some());
@@ -658,6 +666,9 @@ impl AtServer {
             return self.whole(Some(view)).await;
         }
         self.0.d.bring.adopt(source).await?;
+        if source == super::SOURCE {
+            self.drop_key(COMES_KEY);
+        }
         self.tell_brought();
         self.bring_status().await
     }

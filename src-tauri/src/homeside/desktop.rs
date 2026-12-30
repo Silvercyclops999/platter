@@ -1099,8 +1099,8 @@ impl crate::import::server::device::Courier for Desktop {
         self.d.lidarr.is_owner() || self.d.plex.as_ref().is_none_or(|p| p.owns_current_server_now().is_some())
     }
 
-    fn linked(&self, link: &str) -> bool {
-        self.wire.links.link(link).is_some()
+    fn hidden(&self, link: &str) -> bool {
+        !self.d.lidarr.is_owner() && self.wire.links.link(link).is_some()
     }
 
     fn sides(&self) -> Vec<crate::import::server::device::Side> {

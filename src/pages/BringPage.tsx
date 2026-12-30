@@ -419,11 +419,6 @@ export function BringPage() {
   const sum = st?.summary;
   /** Signed in, with the account not read yet: nothing to show so far. */
   const unread = !!sum && sum.sources.join() === ACCOUNT_SOURCE && !sum.songs.total && !sum.saved.total && !sum.plays;
-  useEffect(() => {
-    if (!unread) return;
-    const t = setInterval(load, 60_000);
-    return () => clearInterval(t);
-  }, [unread, load]);
   const some = !!sum && sum.sources.length > 0 && !unread;
   const sent = st?.sent;
   const done: string[] = [];

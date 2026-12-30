@@ -44,6 +44,9 @@ pub const AWAY_KEY: &str = "bring.away";
 /// device: another one signing in doesn't do it by itself, as what the user
 /// took off in Platter since is only known where it was sent from.
 pub const BROUGHT_KEY: &str = "importBrought";
+/// Set on a device when the user signs in to bring the account over (unix
+/// ms), until its music does: at the first read that works, or by the Bridge.
+pub const COMES_KEY: &str = "import.device.comesOver";
 /// Follows the Bridge found, in the shared Lidarr state.
 pub const FOLLOW_PREFIX: &str = "importFollow:";
 /// A handover the Bridge gets later than this is refused, so a device that
@@ -277,7 +280,7 @@ pub fn kept(c: &Connection) -> AppResult<Option<Kept>> {
     }
     let mut out = Kept { follows: kv_json(c, super::account::follows::KNOWN_KEY)?, got_all: super::bring::gets_new(c, SOURCE)?, ..Default::default() };
     // Also while a handover is under way, when it doesn't count here.
-    out.brought = super::bring::is_brought(c, SOURCE)?;
+    out.brought = super::bring::is_brought(c, SOURCE)? || kv_get(c, COMES_KEY)?.is_some();
     // The account's own first ("pl:streaming-account:" sorts before
     // "pl:streaming:"), then the download's it doesn't have.
     let mut st = c.prepare("SELECT target, name, playlist_id, gone FROM import_bring_lists ORDER BY target")?;

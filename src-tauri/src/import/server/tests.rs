@@ -189,6 +189,7 @@ struct Post {
     /// The Bridge is new enough.
     can: bool,
     known: AtomicBool,
+    hidden: AtomicBool,
     line: Mutex<Option<Line>>,
     heard: AtomicI64,
     asks: AtomicI64,
@@ -207,11 +208,11 @@ impl Courier for Post {
     fn known(&self) -> bool {
         self.known.load(Ordering::SeqCst)
     }
-    fn linked(&self, _: &str) -> bool {
-        self.can
+    fn hidden(&self, _: &str) -> bool {
+        self.hidden.load(Ordering::SeqCst)
     }
     fn sides(&self) -> Vec<Side> {
-        if !self.can || !self.known() {
+        if !self.can || !self.known() || self.hidden("") {
             return Vec::new();
         }
         vec![Side { link: "l1".into(), name: "TheServer".into(), last_heard: self.heard.load(Ordering::SeqCst), said_at: self.heard.load(Ordering::SeqCst), online: true, line: self.line.lock().clone() }]
@@ -414,6 +415,7 @@ impl Home {
             link: Mutex::new(Link::Fine),
             can,
             known: AtomicBool::new(true),
+            hidden: AtomicBool::new(false),
             line: Mutex::new(self.host.line()),
             heard: AtomicI64::new(self.now()),
             asks: Default::default(),
@@ -859,19 +861,21 @@ async fn nothing_goes_to_the_server_before_the_user_brings_it_over() {
 
 #[tokio::test]
 async fn signing_in_brings_the_music_over_with_nothing_else_to_press() {
+    let fresh = |d: &Device| d.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
+    let here = |h: &Home| (h.plex.liked().len(), h.plex.lists.lock().len());
     // Without a server that can, from here.
     let h = home().await;
     let d = h.device(false);
     d.signs_in("one", START);
-    d.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
-    let first = d.at.signed_in().await.unwrap();
-    assert_eq!(first, Some(true));
-    d.at.read_here(true).await;
-    assert_eq!((h.plex.liked().len(), h.plex.lists.lock().len()), (1, 1));
+    fresh(&d);
+    assert!(!d.at.signed_in().await.unwrap());
+    d.at.read_here().await;
+    assert_eq!(here(&h), (1, 1));
     // A like taken off in Platter stays off after signing in again.
     h.plex.liked.lock().clear();
-    assert_eq!(d.at.signed_in().await.unwrap(), Some(false));
-    d.at.read_here(false).await;
+    h.later(MINUTE);
+    d.at.signed_in().await.unwrap();
+    d.at.read_here().await;
     d.bring.pass().await;
     assert!(h.plex.liked().is_empty());
 
@@ -879,30 +883,86 @@ async fn signing_in_brings_the_music_over_with_nothing_else_to_press() {
     // since is only known on the first.
     let other = h.device(false);
     other.signs_in("two", START + MINUTE);
-    other.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
-    assert_eq!(other.at.signed_in().await.unwrap(), Some(false));
-    other.at.read_here(false).await;
+    fresh(&other);
+    other.at.signed_in().await.unwrap();
+    other.at.read_here().await;
     other.bring.pass().await;
     assert!(h.plex.liked().is_empty());
     assert!(!other.counts(), "the page offers it with a button");
     // Nor one that can't know, but sees the playlists there.
     other.at.0.d.shared.remove(BROUGHT_KEY).unwrap();
-    assert_eq!(other.at.signed_in().await.unwrap(), Some(true));
-    other
-        .db
-        .write(|c| Ok(c.execute("INSERT INTO playlists (id, title) VALUES ('p9', 'Evening')", [])?))
-        .unwrap();
-    other.at.read_here(true).await;
+    other.db.write(|c| Ok(c.execute("INSERT INTO playlists (id, title) VALUES ('p9', 'Evening')", [])?)).unwrap();
+    other.at.signed_in().await.unwrap();
+    other.at.read_here().await;
     assert!(h.plex.liked().is_empty() && !other.counts());
 
     // With one, from there.
     let h = home().await;
     let d = h.device(true);
     d.signs_in("one", START);
-    d.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
-    assert_eq!(d.at.signed_in().await.unwrap(), None);
+    fresh(&d);
+    assert!(d.at.signed_in().await.unwrap());
     h.round().await;
+    assert_eq!(here(&h), (1, 1));
+    assert_eq!(d.at.0.d.shared.get::<bool>(BROUGHT_KEY), Some(true));
+}
+
+#[tokio::test]
+async fn a_first_read_cut_off_still_brings_the_music_over_later() {
+    let h = home().await;
+    let d = h.device(false);
+    d.signs_in("one", START);
+    d.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
+    d.at.signed_in().await.unwrap();
+    // The app was closed before it could read. Nobody is told it came over.
+    d.at.keep_up().await;
+    assert!(h.plex.liked().is_empty());
+    assert_eq!(d.at.0.d.shared.get::<bool>(BROUGHT_KEY), None);
+    // The hourly look reads it, and the next look around brings it over.
+    h.later(60 * MINUTE);
+    d.account.look().await;
+    d.at.keep_up().await;
     assert_eq!((h.plex.liked().len(), h.plex.lists.lock().len()), (1, 1));
+    assert_eq!(d.at.0.d.shared.get::<bool>(BROUGHT_KEY), Some(true));
+}
+
+#[tokio::test]
+async fn signing_in_leaves_what_a_download_sent_alone() {
+    let h = home().await;
+    let d = h.device(false);
+    d.signs_in("one", START);
+    d.at.read().await.unwrap();
+    d.db.write(|c| {
+        c.execute("DELETE FROM import_bring_sources", [])?;
+        crate::import::bring::mark_brought(c, "streaming", START)?;
+        crate::import::bring::record(c, "pl:streaming:evening", Some(("Evening", "gone1")), &["t1".into()], &["t1".into()])?;
+        crate::import::bring::mark_gone(c, "pl:streaming:evening")
+    })
+    .unwrap();
+    let of = |t: &str| d.db.read(|c| Ok(c.query_row("SELECT count(*) FROM import_bring_lists WHERE target = ?1 AND gone = 1", [t], |r| r.get::<_, i64>(0))?)).unwrap();
+    // Signed in, not read since: the deleted playlist is still known as such.
+    h.later(MINUTE);
+    d.at.signed_in().await.unwrap();
+    d.at.keep_up().await;
+    assert_eq!(of("pl:streaming:evening"), 1);
+    // Then it's the account's, and stays deleted.
+    d.at.read_here().await;
+    assert_eq!(of("pl:streaming-account:evening"), 1);
+    assert!(h.plex.lists.lock().is_empty());
+}
+
+#[tokio::test]
+async fn a_bridge_left_out_by_another_server_keeps_the_handover_open() {
+    let h = home().await;
+    let d = h.device(true);
+    *d.post.link.lock() = Link::NoAnswer;
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    d.post.hidden.store(true, Ordering::SeqCst);
+    h.later(GOOD_FOR_MS + 5 * MINUTE);
+    d.at.keep_up().await;
+    d.account.read().await;
+    assert!(h.service.received_requests().await.unwrap().is_empty(), "the Bridge has it");
 }
 
 #[tokio::test]
