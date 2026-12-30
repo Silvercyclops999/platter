@@ -1277,7 +1277,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       section: "Sharing and friends",
       title: "Private session",
       description: "Plays aren't saved to your listening history on this device.",
-      more: "Plays aren't saved to your listening history on this device. Your server still counts them unless you turn off Report plays to your server, under Playback.",
+      more: "Plays aren't saved to your listening history on this device. Your server still counts them unless you turn off Report plays to your server, under Playback and sound.",
       control: (ids) => toggle(s, "privateSession", ids),
     },
     {
@@ -2158,7 +2158,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             {
               key: "radarNotify",
               label: "What the release radar finds",
-              off: s?.releaseRadar === false ? "Turn on Find new releases under Library to use this." : undefined,
+              off: s?.releaseRadar === false ? "Turn on Find new releases under Library and lyrics to use this." : undefined,
             },
             { key: "whatsNewAnnouncements", label: "New releases, as a dot on the bell" },
             { key: "notifyTrackChange", label: "Each new song (this device only)" },

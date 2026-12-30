@@ -37,8 +37,8 @@ export function useLibrarySources(settings: Settings | null, on = true): Sources
   const [sources, setSources] = useState<LibrarySources | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => {
-    if (!on) return;
     setError(null);
+    if (!on) return setSources(null);
     backend.librarySources().then(setSources, (e: AppError) => setError(e.message || "Couldn't list your servers."));
   }, [on]);
   useEffect(load, [load]);

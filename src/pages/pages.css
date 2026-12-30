@@ -346,7 +346,7 @@
 
 /* ---------------------------------------------------------------- Settings */
 .settings { max-width: 1020px; }
-/* A side nav of the ten groups beside one column of rows. */
+/* A side nav of the seven groups beside one column of rows. */
 .settings__layout { display: grid; grid-template-columns: 212px minmax(0, 760px); gap: var(--space-6); align-items: start; }
 .settings__nav { position: sticky; top: calc(var(--main-header-h, 64px) + var(--space-2)); z-index: 2; margin-left: var(--space-3); }
 .settings__nav-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }

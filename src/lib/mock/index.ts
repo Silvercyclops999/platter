@@ -1217,7 +1217,7 @@ export class MockBackend implements Backend {
   }
   serverRemove(tag: string) {
     return this.delay(() => {
-      if (tag === "0a1b2c3d") throw { kind: "invalid", message: "Sign out of Plex in Settings, Account." };
+      if (tag === "0a1b2c3d") throw { kind: "invalid", message: "Sign out of Plex in Settings, Accounts and services." };
       if (this.subsonic.owns(tag)) this.subsonic.remove(tag);
       else this.jellyfin.remove(tag);
       if (this.primaryTag === tag) this.primaryTag = null;
