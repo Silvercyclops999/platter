@@ -274,6 +274,8 @@ struct FakeSeparator {
     fail: AtomicBool,
     /// The next run waits until it's stopped.
     block_once: AtomicBool,
+    /// Processor threads given, run by run (None: the graphics card).
+    threads: Mutex<Vec<Option<usize>>>,
     /// The voice handed back (else a steady one of [`VOICE_LEN`]).
     voice: Mutex<Option<Vec<f32>>>,
 }
@@ -282,10 +284,11 @@ struct FakeSeparator {
 const VOICE_LEN: usize = 12_345;
 
 impl voice::Separator for FakeSeparator {
-    fn vocals(&self, weights: &Path, song: &[f32], stop: Stop, progress: Progress) -> Result<Vec<f32>, voice::VoiceError> {
+    fn vocals(&self, weights: &Path, song: &[f32], threads: Option<usize>, stop: Stop, progress: Progress) -> Result<Vec<f32>, voice::VoiceError> {
         assert!(weights.is_file(), "the voice model is on disk");
         self.runs.fetch_add(1, Ordering::SeqCst);
         self.last_len.store(song.len(), Ordering::SeqCst);
+        self.threads.lock().push(threads);
         if self.block_once.swap(false, Ordering::SeqCst) {
             while !stop.is_set() {
                 std::thread::sleep(Duration::from_millis(5));
@@ -395,6 +398,10 @@ fn voice_specs() -> Vec<ModelSpec<voice::Voice>> {
 }
 
 fn fx_full(fetch: Arc<FakeFetch>, over: Option<Arc<dyn Recognizer>>, gpu: Arc<gpu::Gpu>, timing: pace::Timing, voiced: bool) -> Fx {
+    fx_setup(fetch, over, gpu, timing, voiced, None)
+}
+
+fn fx_setup(fetch: Arc<FakeFetch>, over: Option<Arc<dyn Recognizer>>, gpu: Arc<gpu::Gpu>, timing: pace::Timing, voiced: bool, setup: Option<setup::Setup>) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let db = DbHandle::open(dir.path().join("t.db")).unwrap();
     db.write(|c| {
@@ -449,7 +456,7 @@ fn fx_full(fetch: Arc<FakeFetch>, over: Option<Arc<dyn Recognizer>>, gpu: Arc<gp
         gpu: gpu.clone(),
         speeds: Arc::new(speed::Speeds::load(Some(dir.path().join("speeds.json")))),
         voice: voiced.then(|| VoiceDeps { separator: sep.clone(), models: voice_models.clone() }),
-        setup: None,
+        setup,
     });
     t.set_options(true, Some(ModelKind::Small));
     t.spawn();
@@ -1451,7 +1458,7 @@ async fn a_batch_song_that_gives_way_while_separating_keeps_its_audio() {
     f.t.cancel(None);
     until(&f.t, "stopped", idle).await;
     assert_eq!(f.songs.read_ids.lock().iter().filter(|id| *id == "801").count(), 1, "801 was read once, before it gave way");
-    assert!(!f.t.inner.voice.off.load(Ordering::SeqCst), "a give-way isn't trouble");
+    assert!(f.t.inner.voice.off.lock().is_none(), "a give-way isn't trouble");
     assert!(f.sep.runs.load(Ordering::SeqCst) >= 3, "801 was separated again after 501");
 }
 
@@ -1556,6 +1563,288 @@ async fn a_second_hearing_that_fails_leaves_the_song_to_try_again() {
     assert_eq!(f.rec.runs.load(Ordering::SeqCst), 2);
     assert!(!f.db.read(|c| store::done(c, "801")).unwrap(), "not written down: it's tried again later");
     assert!(f.events.done.lock().is_empty());
+}
+
+// ------------------------------------- the voice on a Bridge's processor
+
+/// A Bridge with its models: no graphics card, the voice on the processor.
+async fn fx_bridge() -> Fx {
+    let f = fx_setup(FakeFetch::new(model_body()), None, gpu::Gpu::none(), pace::fake::timing(), true, Some(setup::BRIDGE));
+    install(&f).await;
+    f.voice_models.download(voice::Voice::Demucs, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
+    f
+}
+
+fn done_ids(f: &Fx) -> Vec<String> {
+    f.events.done.lock().iter().map(|d| d.0.clone()).collect()
+}
+
+#[tokio::test]
+async fn on_a_bridge_a_playing_song_gets_quick_words_and_then_better_ones() {
+    let f = fx_bridge().await;
+    assert!(!f.t.hears_voice(), "a computer with a graphics card is asked before a Bridge");
+    let (sep, seen) = (f.sep.clone(), Arc::new(Mutex::new(Vec::new())));
+    let s = seen.clone();
+    *f.rec.behaviour.lock() = Behaviour::Hearing(Arc::new(move |_: &[f32]| {
+        s.lock().push(sep.runs.load(Ordering::SeqCst));
+        vec![words(if sep.runs.load(Ordering::SeqCst) == 0 { "quick words" } else { "better words" }, 500)]
+    }));
+    f.t.follow_asked(Some("801".into()), Vec::new()).await;
+    until(&f.t, "heard twice", |s| idle(s) && f.events.done.lock().len() == 2).await;
+    assert_eq!(*seen.lock(), [0, 1, 1], "the song as it is, then its voice and the song again");
+    assert_eq!(*f.sep.threads.lock(), [Some(4)], "as many threads as its first words got");
+    let own = f.db.read(|c| user::get(c, "801")).unwrap().unwrap();
+    assert!(own.text.contains("Better"), "{}", own.text);
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_BOTH_PIECES));
+    assert_eq!(f.t.redo_old().await, 0, "nothing left to do better");
+}
+
+#[tokio::test]
+async fn on_a_bridge_the_next_song_has_words_before_the_playing_one_is_heard_again() {
+    let f = fx_bridge().await;
+    f.t.follow_asked(Some("801".into()), vec!["802".into(), "803".into()]).await;
+    until(&f.t, "all heard twice", |s| idle(s) && f.events.done.lock().len() == 6).await;
+    assert_eq!(done_ids(&f), ["801", "802", "801", "802", "803", "803"]);
+}
+
+#[tokio::test]
+async fn on_a_bridge_a_song_skipped_past_is_heard_again_at_night() {
+    let f = fx_bridge().await;
+    // Its first words are in; hearing its voice has begun.
+    f.sep.block_once.store(true, Ordering::SeqCst);
+    f.t.follow_asked(Some("801".into()), Vec::new()).await;
+    until_true("801's voice", || f.sep.runs.load(Ordering::SeqCst) == 1).await;
+    f.t.follow_asked(Some("802".into()), Vec::new()).await;
+    until(&f.t, "802 heard twice", |s| idle(s) && f.events.done.lock().len() == 3).await;
+    assert_eq!(done_ids(&f), ["801", "802", "802"]);
+    assert_eq!((heard_as(&f, "801"), tried_as(&f, "801")), (Some(store::HEARD_MIX), None));
+    assert_eq!(f.t.redo_old().await, 1);
+    until(&f.t, "801 heard again", |s| idle(s) && f.events.done.lock().len() == 4).await;
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_BOTH_PIECES));
+}
+
+#[tokio::test]
+async fn at_night_a_bridge_hears_the_voice_the_first_time() {
+    let f = fx_bridge().await;
+    f.t.transcribe_background(vec!["801".into()]).unwrap();
+    until(&f.t, "801", |s| idle(s) && f.events.done.lock().len() == 1).await;
+    assert_eq!((f.sep.runs.load(Ordering::SeqCst), f.rec.runs.load(Ordering::SeqCst)), (1, 2));
+    assert_eq!(*f.sep.threads.lock(), [Some(2)]);
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_BOTH_PIECES));
+}
+
+#[tokio::test]
+async fn a_night_song_someone_plays_gets_its_quick_words_first() {
+    let f = fx_bridge().await;
+    f.sep.block_once.store(true, Ordering::SeqCst);
+    f.t.transcribe_background(vec!["801".into()]).unwrap();
+    until_true("801's voice", || f.sep.runs.load(Ordering::SeqCst) == 1).await;
+    f.t.follow_asked(Some("801".into()), Vec::new()).await;
+    until(&f.t, "801 twice", |s| idle(s) && f.events.done.lock().len() == 2).await;
+    assert_eq!(f.rec.lens.lock()[0], f.rec.last_len.load(Ordering::SeqCst), "the song as it is came first");
+    assert_eq!((f.sep.runs.load(Ordering::SeqCst), heard_as(&f, "801")), (2, Some(store::HEARD_BOTH_PIECES)));
+}
+
+#[tokio::test]
+async fn the_night_batch_waiting_for_its_hours_doesnt_hold_up_the_next_song() {
+    let f = fx_bridge().await;
+    *f.cond.0.lock() = Some(PauseReason::Hours);
+    f.t.transcribe_background(vec!["501".into(), "502".into()]).unwrap();
+    until(&f.t, "waiting for the night", |s| s.paused == Some(PauseReason::Hours)).await;
+    f.t.follow_asked(None, vec!["801".into()]).await;
+    until_true("801 twice", || done_ids(&f) == ["801", "801"]).await;
+    until(&f.t, "waiting again", |s| s.paused == Some(PauseReason::Hours)).await;
+    *f.cond.0.lock() = None;
+    f.t.poke();
+    until(&f.t, "the night's songs", |s| idle(s) && f.events.done.lock().len() == 4).await;
+    assert_eq!(done_ids(&f)[2..], ["501", "502"]);
+}
+
+#[tokio::test]
+async fn trouble_with_the_voice_on_a_bridge_keeps_the_quick_words_and_is_over_in_a_day() {
+    let f = fx_bridge().await;
+    f.sep.fail.store(true, Ordering::SeqCst);
+    f.t.follow_asked(Some("801".into()), Vec::new()).await;
+    until(&f.t, "801", |s| idle(s) && f.sep.runs.load(Ordering::SeqCst) == 1).await;
+    assert!(f.t.status().error.is_none());
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_MIX));
+    assert!(f.t.voice_model().is_none(), "not tried again today");
+    f.sep.fail.store(false, Ordering::SeqCst);
+    // The machine this runs on may have started less than a day ago.
+    let Some(before) = std::time::Instant::now().checked_sub(VOICE_AGAIN) else { return };
+    *f.t.inner.voice.off.lock() = Some(before);
+    assert_eq!(f.t.redo_old().await, 1);
+    until(&f.t, "801 again", |s| idle(s) && f.sep.runs.load(Ordering::SeqCst) == 2).await;
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_BOTH_PIECES));
+}
+
+#[tokio::test]
+async fn a_next_song_that_starts_playing_keeps_the_quick_hearing_its_on() {
+    let f = fx_bridge().await;
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    *f.rec.behaviour.lock() = Behaviour::Hearing(Arc::new(move |_: &[f32]| {
+        while !g.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        vec![words("quick words", 500)]
+    }));
+    f.t.follow_asked(None, vec!["802".into()]).await;
+    until_true("802 being heard", || f.rec.runs.load(Ordering::SeqCst) == 1).await;
+    f.t.follow_asked(Some("802".into()), Vec::new()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    go.store(true, Ordering::SeqCst);
+    until(&f.t, "802 twice", |s| idle(s) && f.events.done.lock().len() == 2).await;
+    assert_eq!(f.rec.runs.load(Ordering::SeqCst), 3, "quick once, then the voice and the song");
+}
+
+#[tokio::test]
+async fn a_song_added_next_has_words_before_the_playing_one_is_heard_again() {
+    let f = fx_bridge().await;
+    f.sep.block_once.store(true, Ordering::SeqCst);
+    f.t.follow_asked(Some("801".into()), Vec::new()).await;
+    until_true("801's voice", || f.sep.runs.load(Ordering::SeqCst) == 1).await;
+    f.t.follow_asked(Some("801".into()), vec!["802".into(), "803".into()]).await;
+    until(&f.t, "all heard twice", |s| idle(s) && f.events.done.lock().len() == 6).await;
+    assert_eq!(done_ids(&f)[..3], ["801", "802", "801"]);
+}
+
+/// The device's queue changed: the new next song was asked for last.
+#[tokio::test]
+async fn better_words_give_way_to_a_next_song_far_down_the_queue_only_once() {
+    let f = fx_bridge().await;
+    // The last ask comes while the first song of the one before is heard.
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    *f.rec.behaviour.lock() = Behaviour::Hearing(Arc::new(move |_: &[f32]| {
+        while !g.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        vec![words("some words", 500)]
+    }));
+    f.t.follow_asked(Some("801".into()), vec!["802".into(), "803".into()]).await;
+    until_true("801 being heard", || f.rec.runs.load(Ordering::SeqCst) == 1).await;
+    f.t.follow_asked(Some("801".into()), vec!["501".into(), "802".into(), "803".into()]).await;
+    go.store(true, Ordering::SeqCst);
+    until(&f.t, "all heard twice", |s| idle(s) && f.events.done.lock().len() == 8).await;
+    assert_eq!(done_ids(&f)[..3], ["801", "501", "801"]);
+    assert_eq!(f.sep.runs.load(Ordering::SeqCst), 4, "nothing started over");
+}
+
+#[test]
+fn better_words_put_back_never_go_before_the_next_songs_first_ones() {
+    let job = |id: &str, now: bool, redo: bool| Job { track_id: id.into(), background: false, check_other: false, now, redo, better_only: redo, batch: false, follow: true };
+    let ids = |st: &State| st.queue.iter().map(|j| format!("{}{}", j.track_id, if j.redo { "+" } else { "" })).collect::<Vec<_>>();
+    let mut st = State { next_up: Some("z".into()), ..State::default() };
+    st.queue.extend([job("b", false, true), job("c", false, false), job("z", false, false)]);
+    st.put_better(job("a", false, true), true);
+    assert_eq!(ids(&st), ["z", "a+", "b+", "c"]);
+    // One newly due goes after the better ones waiting already.
+    st.put_better(job("d", false, true), false);
+    assert_eq!(ids(&st), ["z", "a+", "b+", "d+", "c"]);
+    // A song someone waits on stays first.
+    st.queue.clear();
+    st.queue.extend([job("n", true, false), job("c", false, false), job("z", false, false)]);
+    st.put_better(job("a", false, true), true);
+    assert_eq!(ids(&st), ["n", "z", "a+", "c"]);
+    // No next song waits: right away, but after first words at the front.
+    st.next_up = None;
+    st.queue.clear();
+    st.queue.extend([job("c", false, false), job("b", false, true)]);
+    st.put_better(job("a", false, true), true);
+    assert_eq!(ids(&st), ["c", "a+", "b+"]);
+}
+
+#[tokio::test]
+async fn a_new_next_song_goes_before_better_words_already_queued() {
+    let f = fx_bridge().await;
+    f.t.pause();
+    {
+        let mut st = f.t.inner.st.lock();
+        f.t.add_better(&mut st, "802");
+    }
+    // 802 has words, so the ask adds only the other two.
+    old_transcription(&f, "802");
+    f.t.follow_asked(None, vec!["803".into(), "802".into(), "501".into()]).await;
+    let ids: Vec<String> = f.t.inner.st.lock().queue.iter().map(|j| j.track_id.clone()).collect();
+    assert_eq!(ids, ["803", "802", "501"]);
+}
+
+#[tokio::test]
+async fn a_voice_already_apart_outlives_a_quick_hearing_that_gives_way() {
+    let f = fx_bridge().await;
+    let kept = Heard { pcm: Arc::new(vec![0.1; VOICE_LEN]), voiced: true, best: true, mix: Some(Arc::new(vec![0.1; 16_000])) };
+    f.t.inner.st.lock().held = Some(("802".into(), Held::Heard(kept)));
+    let words = f.rec.behaviour.lock().clone();
+    *f.rec.behaviour.lock() = Behaviour::Block;
+    f.t.follow_asked(None, vec!["802".into()]).await;
+    until_true("802 blocking", || f.rec.blocked.load(Ordering::SeqCst) == 1).await;
+    *f.rec.behaviour.lock() = words;
+    f.t.transcribe_track("501").unwrap();
+    until_true("802's voice kept", || f.t.inner.st.lock().held.as_ref().is_some_and(|h| h.0 == "802" && matches!(&h.1, Held::Heard(k) if k.voiced)) || heard_as(&f, "802").is_some()).await;
+    until(&f.t, "both, twice", |s| idle(s) && done_ids(&f).iter().filter(|d| *d == "802").count() == 2).await;
+    assert!(!f.songs.read_ids.lock().iter().any(|id| id == "802"), "802 was never read again");
+}
+
+#[tokio::test]
+async fn with_lyrics_off_a_bridge_doesnt_fetch_the_voice_model() {
+    let f = fx_setup(FakeFetch::new(model_body()), None, gpu::Gpu::none(), pace::fake::timing(), true, Some(setup::BRIDGE));
+    install(&f).await;
+    old_transcription(&f, "801");
+    f.t.set_options(false, None);
+    assert!(!f.t.upkeep_due(false).await.2);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!f.t.inner.voice.fetching.load(Ordering::SeqCst) && f.voice_models.installed(voice::Voice::Demucs).is_none());
+    f.t.set_options(true, None);
+    f.t.upkeep_due(false).await;
+    until_true("fetched when on", || f.voice_models.installed(voice::Voice::Demucs).is_some()).await;
+}
+
+#[tokio::test]
+async fn a_song_whose_voice_cant_be_had_doesnt_keep_the_others_from_theirs() {
+    let f = fx_bridge().await;
+    for id in ["801", "802"] {
+        old_transcription(&f, id);
+        f.db.write(|c| store::set_heard(c, id, store::HEARD_MIX)).unwrap();
+    }
+    f.sep.fail.store(true, Ordering::SeqCst);
+    assert_eq!(f.t.redo_old().await, 2);
+    until(&f.t, "both looked at", idle).await;
+    assert_eq!((f.sep.runs.load(Ordering::SeqCst), f.rec.runs.load(Ordering::SeqCst)), (1, 0), "neither is heard the old way again");
+    f.sep.fail.store(false, Ordering::SeqCst);
+    *f.t.inner.voice.off.lock() = None;
+    assert_eq!(f.t.redo_old().await, 1, "the other one, not the one that went wrong");
+    until(&f.t, "the other one", |s| idle(s) && f.events.done.lock().len() == 1).await;
+    assert_eq!((heard_as(&f, "801"), heard_as(&f, "802")), (Some(store::HEARD_MIX), Some(store::HEARD_BOTH_PIECES)));
+}
+
+#[tokio::test]
+async fn songs_without_words_go_before_ones_done_again() {
+    let f = fx_bridge().await;
+    for id in ["801", "802"] {
+        old_transcription(&f, id);
+        f.db.write(|c| store::set_heard(c, id, store::HEARD_MIX)).unwrap();
+    }
+    *f.cond.0.lock() = Some(PauseReason::Hours);
+    assert_eq!(f.t.redo_old().await, 2);
+    until(&f.t, "waiting for the night", |s| s.paused == Some(PauseReason::Hours)).await;
+    assert!(f.t.only_redoing());
+    f.t.transcribe_background(vec!["501".into(), "502".into()]).unwrap();
+    assert!(!f.t.only_redoing());
+    *f.cond.0.lock() = None;
+    f.t.poke();
+    until(&f.t, "all of them", |s| idle(s) && f.events.done.lock().len() == 4).await;
+    assert_eq!(done_ids(&f), ["801", "501", "502", "802"], "the one already begun is finished");
+}
+
+#[tokio::test]
+async fn sound_kept_from_a_quick_hearing_isnt_all_the_night_hears() {
+    let f = fx_bridge().await;
+    let kept = Heard { pcm: Arc::new(vec![0.1; 16_000]), voiced: false, best: false, mix: None };
+    f.t.inner.st.lock().held = Some(("801".into(), Held::Heard(kept)));
+    f.t.transcribe_background(vec!["801".into()]).unwrap();
+    until(&f.t, "801", |s| idle(s) && f.events.done.lock().len() == 1).await;
+    assert_eq!((f.sep.runs.load(Ordering::SeqCst), heard_as(&f, "801")), (1, Some(store::HEARD_BOTH_PIECES)));
 }
 
 #[tokio::test]
@@ -2516,7 +2805,7 @@ fn real_voice_before_after() {
         };
         println!("== {} ({:.0} s)", song.display(), d.speech.len() as f32 / RATE as f32);
         let started = std::time::Instant::now();
-        let vocals = d.stereo.as_deref().map(|s| sep.vocals(Path::new(&weights), s, Stop::new(), Arc::new(|_| {})));
+        let vocals = d.stereo.as_deref().map(|s| sep.vocals(Path::new(&weights), s, None, Stop::new(), Arc::new(|_| {})));
         let separated_in = started.elapsed();
         let mut heard = vec![("mix", d.speech)];
         match vocals {
@@ -2556,7 +2845,8 @@ fn real_voice_before_after() {
 /// search widths, "0" when not set (the app's quick pass);
 /// `PLATTER_BENCH_WAYS`: "cw" when not set; letters for each way to try (c:
 /// cut in pieces, w: never music signs, t: told the title), as "c,cw,t";
-/// `PLATTER_BENCH_THREADS`; `PLATTER_BENCH_OUT`: a folder for every
+/// `PLATTER_BENCH_THREADS`; `PLATTER_VOICE_THREADS`: separate the voice on
+/// the processor with this many; `PLATTER_BENCH_OUT`: a folder for every
 /// transcription, separated voice and what the model heard, which is used
 /// again rather than heard again: rules for tidying lines can be tried in
 /// seconds. Graphics card
@@ -2580,6 +2870,7 @@ fn real_lyrics_accuracy() {
     let beams: Vec<u8> = std::env::var("PLATTER_BENCH_BEAMS").unwrap_or_else(|_| "0".into()).split(',').filter_map(|b| b.trim().parse().ok()).collect();
     let ways: Vec<String> = std::env::var("PLATTER_BENCH_WAYS").unwrap_or_else(|_| "cw".into()).split(',').map(|w| w.trim().to_string()).collect();
     let threads = std::env::var("PLATTER_BENCH_THREADS").ok().and_then(|t| t.parse().ok()).unwrap_or(8);
+    let voice_threads = std::env::var("PLATTER_VOICE_THREADS").ok().and_then(|t| t.parse().ok());
     let mut models: Vec<std::path::PathBuf> = std::fs::read_dir(&models_at)
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -2634,7 +2925,7 @@ fn real_lyrics_accuracy() {
             let saved = kept.as_ref().and_then(|p| std::fs::read(p).ok());
             let voice = match saved {
                 Some(b) => Ok(b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()),
-                None => sep.vocals(Path::new(w), stereo, Stop::new(), Arc::new(|_| {})).and_then(voice::checked).inspect(|v| {
+                None => sep.vocals(Path::new(w), stereo, voice_threads, Stop::new(), Arc::new(|_| {})).and_then(voice::checked).inspect(|v| {
                     if let Some(p) = &kept {
                         std::fs::write(p, v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
                     }

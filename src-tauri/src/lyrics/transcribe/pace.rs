@@ -302,6 +302,11 @@ impl Pacer {
         }
     }
 
+    /// Logical cores here.
+    pub fn cores(&self) -> usize {
+        self.cores
+    }
+
     /// "Processor use" is Light.
     pub fn light(&self) -> bool {
         self.opts.lock().usage == ProcessorUse::Light
