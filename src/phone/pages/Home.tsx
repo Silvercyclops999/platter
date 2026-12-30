@@ -11,6 +11,7 @@ import { useMemo, useState } from "react";
 import { Art } from "../../components/Art";
 import { backend } from "../../lib/backend";
 import { useLoad } from "../../lib/useLoad";
+import { useAppOpenSpeed } from "../../lib/useOpenSpeed";
 import { HOME_FILTERS, gridItems, showsLikedTile, visibleShelves, type HomeFilter } from "../../pages/home";
 import { LikedCover } from "../../components/LikedCover";
 import { useLikes } from "../../stores/likes";
@@ -33,6 +34,7 @@ export const PHONE_HOME_SHELVES: readonly HomeShelfId[] = ["recentlyAdded", "top
 
 export function PhoneHome() {
   const { data, error, retry } = useLoad(() => backend.home(), []);
+  useAppOpenSpeed(!!data);
   const [filter, setFilter] = useState<HomeFilter>("all");
   const avatar = useApp((s) => s.auth?.avatar ?? null);
   const playingCtx = usePlayer((s) => s.state?.queue.context ?? null);

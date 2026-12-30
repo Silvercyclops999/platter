@@ -1,7 +1,8 @@
 /**
  * Times how long a page takes to show what it opened for (an album's
  * songs), from the tap that opened it, and keeps it for Settings > Speed on
- * this device. Once per page and id.
+ * this device. Once per page and id. Home says when it first shows, for how
+ * long the app takes to open.
  */
 import { useEffect, useRef } from "react";
 import { backend } from "./backend";
@@ -33,4 +34,34 @@ export function useOpenSpeed(kind: SpeedKind, id: string, ready: boolean): void 
     });
     return () => cancelAnimationFrame(raf);
   }, [kind, ready, id]);
+}
+
+let homeShown = false;
+/** The page was out of sight while the app was opening: nobody was waiting for it. */
+let wasHidden = false;
+if (typeof document !== "undefined") {
+  const look = () => {
+    if (document.visibilityState === "hidden") wasHidden = true;
+    if (homeShown || wasHidden) document.removeEventListener("visibilitychange", look);
+  };
+  document.addEventListener("visibilitychange", look);
+}
+
+/** Home has its content: the app has opened. Only the first time counts. */
+export function useAppOpenSpeed(ready: boolean): void {
+  useEffect(() => {
+    if (!ready || homeShown) return;
+    const raf = requestAnimationFrame(() => {
+      if (homeShown) return;
+      homeShown = true;
+      if (!wasHidden) backend.speedMark("appOpen", Math.round(performance.now())).catch(() => {});
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [ready]);
+}
+
+/** Tests: the app is opening again. */
+export function resetAppOpenForTests(hidden = false): void {
+  homeShown = false;
+  wasHidden = hidden;
 }

@@ -448,6 +448,7 @@ struct AccountLinks {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    speed::started();
     // `platter --next` and the rest talk to the running app and exit.
     if let Some(code) = feed::deck::cli::main(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
@@ -1776,6 +1777,7 @@ pub fn run() {
             app.manage(live.platform.clone());
             #[cfg(desktop)]
             updates::start(app.handle().clone());
+            speed::step("core ready");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

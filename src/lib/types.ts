@@ -5396,7 +5396,7 @@ export interface TagSaveResult {
 }
 
 /** What's measured for Settings > Speed on this device. */
-export type SpeedKind = "firstSound" | "albumOpen";
+export type SpeedKind = "firstSound" | "albumOpen" | "appOpen";
 
 /** One kind's last times on this device, summed up. */
 export interface SpeedLine {
@@ -5411,6 +5411,7 @@ export interface SpeedLine {
 export interface SpeedReport {
   firstSound: SpeedLine | null;
   albumOpen: SpeedLine | null;
+  appOpen: SpeedLine | null;
 }
 
 export interface TagUndoInfo {

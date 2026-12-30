@@ -47,7 +47,7 @@ import { nav, useCurrentEntry, useRouter } from "../stores/router";
 import { ComputerNameSetting } from "./DeviceSettings";
 import { INVITE_HOURS, ListenTextSetting } from "./ListenSettings";
 import { DeletedPlaylists, PlaylistNameSetting } from "./PlaylistSettings";
-import { speedText } from "./SpeedSettings";
+import { slowText, speedText } from "./SpeedSettings";
 import { loadDeletedPlaylists, useDeletedPlaylists } from "../stores/playlists";
 import { safetyLine, useLibrarySafety } from "../stores/safety";
 import { loadTagEditHistory, useTagEditHistory } from "../stores/tagEdit";
@@ -2293,7 +2293,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             section: "App" as const,
             title: "Speed on this device",
             description: speedText(speed) ?? "",
-            more: "How long a song you tap takes to start, and an album to show its songs, on this device over the last 50 times each. Away from home, or through the relay, songs take longer to start.",
+            more: `${slowText(speed)} That is from the last 50 times each, on this device. Away from home, or through the relay, songs take longer to start.`,
             control: () => null,
           },
         ]
