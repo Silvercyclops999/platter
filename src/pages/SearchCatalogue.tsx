@@ -288,6 +288,12 @@ function albumRow(a: CatAlbum): Row {
   };
 }
 
+/** Opens what a tap can't get: the song's album, else its artist. */
+export function openCatalogueSong(s: CatSong) {
+  if (s.releaseGroupId) nav.go({ name: "catalogueAlbum", id: s.releaseGroupId });
+  else if (s.artistMbid) nav.go({ name: "catalogueArtist", mbid: s.artistMbid });
+}
+
 /**
  * Tap a song you don't have: it's got through Lidarr and plays when it's
  * here. The very first request ever is confirmed on its album's page.
@@ -306,16 +312,19 @@ export async function playCatalogueSong(s: CatSong) {
   if (out.needs.kind === "firstTime" && s.releaseGroupId) {
     toast.info("Your first request is confirmed by typing the album's name, once. Get it here, then a tap is all it takes");
     nav.go({ name: "catalogueAlbum", id: s.releaseGroupId });
+  } else if (out.needs.kind === "firstTime" && s.artistMbid) {
+    toast.info("Your first request is confirmed by typing the album's name, once. Get one here, then a tap is all it takes");
+    openCatalogueSong(s);
   } else {
     toast.info(out.needs.reason);
   }
 }
 
-function songRow(s: CatSong, tap: boolean): Row {
-  const page = () => (s.releaseGroupId ? nav.go({ name: "catalogueAlbum", id: s.releaseGroupId }) : s.artistMbid && nav.go({ name: "catalogueArtist", mbid: s.artistMbid }));
+export function songRow(s: CatSong, tap: boolean): Row {
+  const page = () => openCatalogueSong(s);
   const open = tap ? () => void playCatalogueSong(s) : page;
   return {
-    key: `so-${s.recordingId}`,
+    key: `so-${s.recordingId}-${s.title}`,
     title: s.title,
     // A tap plays it, so the row says Get where a library song has its length.
     byline: [s.artist, s.album, !tap && s.durationMs ? formatDuration(s.durationMs) : null].filter(Boolean).join(" · "),
@@ -327,7 +336,7 @@ function songRow(s: CatSong, tap: boolean): Row {
     tapPlays: tap,
     menu: [
       ...(tap ? [{ label: "Play", onSelect: open }] : []),
-      { label: s.releaseGroupId ? "Go to album" : "Open", onSelect: page },
+      ...(s.releaseGroupId ? [{ label: "Go to album", onSelect: page }] : []),
       ...(s.artistMbid ? [{ label: "Go to artist", onSelect: () => nav.go({ name: "catalogueArtist", mbid: s.artistMbid! }) }] : []),
     ],
   };
@@ -336,7 +345,7 @@ function songRow(s: CatSong, tap: boolean): Row {
 /** The picture for a row: an artist's photo is looked up as it shows. */
 function RowArt({ row, box, size }: { row: Row; box: RefObject<HTMLElement | null>; size: number }) {
   const { photo } = useArtistPhoto(box, row.artist?.mbid, row.title, row.artist ? row.artist.photo : row.thumb);
-  return <Art path={row.artist ? photo : row.thumb} size={size} round={row.round} kind={row.round ? "artist" : "album"} monogram={row.artist ? row.title : undefined} />;
+  return <Art path={row.artist ? photo : row.thumb} size={size} round={row.round} kind={row.round ? "artist" : "album"} sleeve={row.song ? { title: row.song.album ?? row.title, artist: row.song.artist } : undefined} monogram={row.artist ? row.title : undefined} />;
 }
 
 /** Get (albums) or "Get the album" (songs). */

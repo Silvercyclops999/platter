@@ -4,7 +4,7 @@
  * pause, and a thin progress line along the bottom edge (paused too).
  * Tapping it opens now playing.
  */
-import { Pause, Play } from "lucide-react";
+import { Pause, Play, X } from "lucide-react";
 import type { CSSProperties } from "react";
 import { Art } from "../components/Art";
 import type { Tap } from "../lib/types";
@@ -16,7 +16,7 @@ import { ProgressLine, tap } from "./bits";
 import { OutputButton } from "./DeviceSheet";
 import { phone } from "./phoneUi";
 import { GettingLine } from "../components/GettingLine";
-import { followTaps, getting, useTaps } from "../stores/taps";
+import { dismissTap, followTaps, getting, gettingLabel, stuck, useTaps } from "../stores/taps";
 import { useEffect } from "react";
 
 export function MiniPlayer() {
@@ -28,9 +28,9 @@ export function MiniPlayer() {
   // A tapped song on its way shows here, over what's still playing.
   const coming = getting(tapped) ? tapped : null;
   const colours = useArtColours(null, coming ? coming.thumb : track?.thumb);
-  if (coming) return <MiniGetting tap={coming} playing={track?.title ?? null} />;
-  if (!track) return null;
   const playing = status === "playing" || status === "loading" || status === "buffering";
+  if (coming) return <MiniGetting tap={coming} meanwhile={track ? { title: track.title, playing } : null} />;
+  if (!track) return null;
   const style = { "--ph-tint": colours?.vivid ?? "var(--color-bg-overlay)" } as CSSProperties;
   return (
     <div className="ph-mini" style={style} data-testid="mini-player">
@@ -46,23 +46,34 @@ export function MiniPlayer() {
         </span>
       </button>
       <OutputButton compact />
-      <button
-        type="button"
-        className="ph-icon-btn ph-mini__play"
-        aria-label={playing ? "Pause" : "Play"}
-        onClick={() => {
-          tap();
-          void player.toggle();
-        }}
-      >
-        {playing ? <Pause size={24} fill="currentColor" aria-hidden="true" /> : <Play size={24} fill="currentColor" aria-hidden="true" />}
-      </button>
+      <PlayPause playing={playing} />
       <ProgressLine className="ph-mini__progress" />
     </div>
   );
 }
 
-function MiniGetting({ tap: t, playing }: { tap: Tap; playing: string | null }) {
+function PlayPause({ playing, what }: { playing: boolean; what?: string }) {
+  return (
+    <button
+      type="button"
+      className="ph-icon-btn ph-mini__play"
+      aria-label={`${playing ? "Pause" : "Play"}${what ? ` ${what}` : ""}`}
+      onClick={() => {
+        tap();
+        void player.toggle();
+      }}
+    >
+      {playing ? <Pause size={24} fill="currentColor" aria-hidden="true" /> : <Play size={24} fill="currentColor" aria-hidden="true" />}
+    </button>
+  );
+}
+
+/**
+ * A tapped song on its way, with the step in words. The button still
+ * pauses what's playing meanwhile, or puts away one that has to wait.
+ */
+function MiniGetting({ tap: t, meanwhile }: { tap: Tap; meanwhile: { title: string; playing: boolean } | null }) {
+  const label = gettingLabel(t.phase, t.progress, t.message);
   return (
     <div className="ph-mini" data-testid="mini-player">
       <button type="button" className="ph-mini__open" aria-label={`Getting ${t.title} by ${t.artist}. Open the player`} onClick={phone.openPlayer}>
@@ -72,10 +83,17 @@ function MiniGetting({ tap: t, playing }: { tap: Tap; playing: string | null }) 
         <span className="ph-mini__text">
           <span className="ph-mini__title">{t.title}</span>
           <span className="ph-mini__artist">
-            <span className="ph-mini__artist-name">{playing ? `${t.artist} · still playing ${playing}` : t.artist}</span>
+            <span className="ph-mini__artist-name">{label === "Not out yet" ? t.message?.split(". ")[0] : `${label} · ${t.artist}`}</span>
           </span>
         </span>
       </button>
+      {stuck(t) ? (
+        <button type="button" className="ph-icon-btn" aria-label={`Put away ${t.title}`} onClick={dismissTap}>
+          <X size={22} aria-hidden="true" />
+        </button>
+      ) : (
+        meanwhile && <PlayPause playing={meanwhile.playing} what={meanwhile.title} />
+      )}
       <GettingLine tap={t} />
     </div>
   );

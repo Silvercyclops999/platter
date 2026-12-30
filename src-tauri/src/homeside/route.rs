@@ -18,13 +18,18 @@ use super::peer::Wire;
 use super::wire::Msg;
 use crate::artistinfo::http::HttpResponse;
 use crate::error::{AppError, AppResult};
-use crate::lidarr::api::{DirectRoute, LidarrGet, Route};
+use crate::lidarr::Lidarr;
+use crate::lidarr::api::{DirectRoute, LOOK_EVERY_RELAY, LidarrGet, Route};
+use crate::lidarr::homeask::HomeAsk;
 use crate::lidarr::relayed;
 use crate::lidarr::write::{LidarrWrite, RelayedWrite, WriteCall};
 use crate::social::listen::seal;
 
 /// How long an answer through the relay may take.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(45);
+
+/// The same for a read that waits on Lidarr's indexers.
+pub const LONG_ANSWER_WAIT: Duration = Duration::from_secs(100);
 
 type Waiting = Mutex<HashMap<u64, oneshot::Sender<Result<HttpResponse, String>>>>;
 
@@ -55,6 +60,8 @@ pub struct BridgeRoute {
     pub wire: Arc<Wire>,
     pub link: Link,
     pub pending: Arc<Pending>,
+    /// The Bridge does whole jobs (its last hello).
+    pub asks: bool,
 }
 
 impl BridgeRoute {
@@ -80,7 +87,7 @@ impl BridgeRoute {
         }
     }
 
-    async fn ask(&self, make: impl FnOnce(u64) -> Msg) -> AppResult<HttpResponse> {
+    async fn send(&self, wait: Duration, make: impl FnOnce(u64) -> Msg) -> AppResult<HttpResponse> {
         let id = self.pending.next.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = oneshot::channel();
         self.pending.waiting.lock().insert(id, tx);
@@ -88,7 +95,7 @@ impl BridgeRoute {
             self.pending.waiting.lock().remove(&id);
             return Err(e);
         }
-        match tokio::time::timeout(ANSWER_WAIT, rx).await {
+        match tokio::time::timeout(wait, rx).await {
             Ok(Ok(Ok(r))) => Ok(r),
             Ok(Ok(Err(why))) => Err(AppError::Network(why)),
             _ => {
@@ -102,21 +109,45 @@ impl BridgeRoute {
 #[async_trait]
 impl LidarrGet for BridgeRoute {
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> AppResult<HttpResponse> {
-        let path = path.to_string();
-        let query: Vec<(String, String)> = query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        self.ask(|id| Msg::Get { id, path, query }).await
+        let (path, query) = owned(path, query);
+        self.send(ANSWER_WAIT, |id| Msg::Get { id, path, query }).await
+    }
+
+    async fn get_long(&self, path: &str, query: &[(&str, &str)]) -> AppResult<HttpResponse> {
+        let (path, query) = owned(path, query);
+        self.send(LONG_ANSWER_WAIT, |id| Msg::Get { id, path, query }).await
     }
 
     fn route(&self) -> Route {
         Route::Bridge
     }
+
+    fn whole_asks(&self) -> bool {
+        self.asks
+    }
+
+    async fn ask(&self, ask: &HomeAsk) -> Option<AppResult<HttpResponse>> {
+        if !self.asks {
+            return None;
+        }
+        Some(self.send(ask.wait(), |id| Msg::Ask { id, ask: Box::new(ask.clone()) }).await)
+    }
+
+    fn pace(&self) -> Duration {
+        LOOK_EVERY_RELAY
+    }
+}
+
+/// A read's path and query, for a message.
+pub(super) fn owned(path: &str, query: &[(&str, &str)]) -> (String, Vec<(String, String)>) {
+    (path.to_string(), query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
 }
 
 #[async_trait]
 impl LidarrWrite for BridgeRoute {
     async fn write(&self, call: &WriteCall) -> AppResult<HttpResponse> {
         let (method, path, body) = (call.method().as_str().to_string(), call.path(), call.body());
-        self.ask(|id| Msg::Write { id, method, path, body }).await
+        self.send(ANSWER_WAIT, |id| Msg::Write { id, method, path, body }).await
     }
 
     fn route(&self) -> Route {
@@ -158,7 +189,9 @@ pub async fn serve(home: Option<&DirectRoute>, staging: &str, msg: &Msg) -> Opti
                 Err(e) => return Some(Msg::Failed { id, message: e.to_string() }),
             }
             let q: Vec<(&str, &str)> = query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            home.get(path, &q).await.map(|mut resp| {
+            // A release search waits on the indexers.
+            let got = if path == "/release" { home.get_long(path, &q).await } else { home.get(path, &q).await };
+            got.map(|mut resp| {
                 resp.body = relayed::strip_secrets(&resp.body);
                 resp
             })
@@ -179,4 +212,13 @@ pub async fn serve(home: Option<&DirectRoute>, staging: &str, msg: &Msg) -> Opti
         Ok(resp) => Msg::Answer { id, status: resp.status, body: seal::b64(&resp.body) },
         Err(_) => Msg::Failed { id, message: "Your Bridge can't reach Lidarr right now.".into() },
     })
+}
+
+/// At the home side: do one whole job for a linked device, with every check
+/// a request made here gets (`crate::lidarr::homeask`).
+pub async fn serve_ask(lidarr: &Lidarr, id: u64, ask: &HomeAsk) -> Msg {
+    match lidarr.answer_home(ask).await {
+        Ok(r) => Msg::Answer { id, status: r.status, body: seal::b64(&relayed::strip_secrets(&r.body)) },
+        Err(e) => Msg::Failed { id, message: e.message() },
+    }
 }

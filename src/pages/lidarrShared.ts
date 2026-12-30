@@ -12,7 +12,7 @@ import { useSettings } from "../stores/settings";
 export const STATE_LABEL: Record<LidarrRequestState, string> = {
   queued: "Waiting to send",
   requested: "Requested",
-  searching: "Looking on your indexers",
+  searching: "Looking for a copy",
   downloading: "Downloading",
   importing: "Importing",
   imported: "In your library",

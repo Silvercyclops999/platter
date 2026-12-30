@@ -87,6 +87,11 @@
 
 /* "New to you" on its own page. */
 .ntu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: var(--space-5) var(--space-4); }
+.ntu-songs { margin-bottom: var(--space-8, 40px); }
+.ntu-note { margin: 0 0 var(--space-3); color: var(--color-text-secondary); }
+.ntu-songs > .section-title, .ntu-note, #ntu-artists { padding-inline: var(--space-3); }
+/* Every row here is a song. */
+.ntu-songs .sr-row__type { display: none; }
 .ntu-empty { color: var(--color-text-secondary); }
 
 /* Settings: dismissed artists. */

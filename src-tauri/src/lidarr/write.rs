@@ -640,7 +640,16 @@ impl LidarrWriter {
 
     /// Send one approved release to the download client.
     pub async fn grab(&self, g: GrabRelease) -> AppResult<()> {
-        self.send(WriteCall::GrabRelease(g)).await.map(|_| ())
+        let resp = self.transport.write(&WriteCall::GrabRelease(g)).await.map_err(|_| AppError::Network(UNREACHABLE.into()))?;
+        match resp.status {
+            200..=299 => Ok(()),
+            401 | 403 => Err(AppError::Auth(BAD_KEY.into())),
+            // Lidarr passes on what the download client or the indexer said.
+            s => {
+                let said = serde_json::from_slice::<serde_json::Value>(&resp.body).ok().and_then(|v| v["message"].as_str().map(super::recover::plain));
+                Err(AppError::Server(said.filter(|m| !m.is_empty()).unwrap_or_else(|| format!("error {s}"))))
+            }
+        }
     }
 
     pub async fn monitor(&self, album_ids: Vec<i64>, monitored: bool) -> AppResult<()> {

@@ -234,7 +234,7 @@ The top level `caps` is what any server in use can do. The UI hides a
 feature when the item's server lacks what it needs (an id's tag names its
 server; ids without one belong to the primary server), and assumes
 everything is there until the first answer. Plex has every capability except
-`resumeQueue`, `backdatedScrobble` and `serverRadio`. A Jellyfin server has
+`resumeQueue` and `backdatedScrobble`. A Jellyfin server has
 `liveUpdates`, `incrementalSync`, `playlistMove`, `lyrics`, `syncedLyrics`,
 `serverRadio`, `loudness` and `backdatedScrobble`, plus `transcode` when the
 account may convert songs and `friendActivity` and `realFilePaths` for an
@@ -2842,9 +2842,21 @@ Requests take official studio release groups only (no live, compilation or other
 
 ### Tap a song you don't have
 
-With `lidarrTapToGet` on and Lidarr ready, a song search finds that the library lacks plays on tap (`lidarr/tap.rs`). The request goes through every check `lidarr_request` makes, then takes a quicker path: when Lidarr doesn't list the album yet, one `POST /api/v1/album` adds just that album (and its artist when new) with `addOptions.searchForNewAlbum` false, so the artist's other albums aren't added or searched. Then one interactive search (`GET /api/v1/release?albumId=`) and one grab (`POST /api/v1/release` with only `guid` and `indexerId`). Only a release Lidarr approved, with no rejections, that isn't a discography and isn't a torrent with no seeders, is ever grabbed. With `lidarrPreferFastest` on the pick is usenet first, then the torrent with the most seeders, among copies at or above the quality profile's cutoff when there are any; off takes Lidarr's first approved one. A song that only came out as a single gets the single. One search per tap; when nothing usable comes back the request stays searching with "Your indexers have no copy of this yet. Platter will keep looking and tell you." and Lidarr keeps looking as it does for any request.
+With `lidarrTapToGet` on and Lidarr ready, a song search finds that the library lacks plays on tap (`lidarr/tap.rs`). The request goes through every check `lidarr_request` makes, then takes a quicker path: when Lidarr doesn't list the album yet, one `POST /api/v1/album` adds just that album (and its artist when new) with `addOptions.searchForNewAlbum` false, so the artist's other albums aren't added or searched. Then one interactive search (`GET /api/v1/release?albumId=`) and one grab (`POST /api/v1/release` with only `guid` and `indexerId`). Only a release Lidarr approved, with no rejections, that isn't a discography and isn't a torrent with no seeders, is ever grabbed. With `lidarrPreferFastest` on the pick is usenet first, then the torrent with the most seeders, among copies at or above the quality profile's cutoff when there are any; off takes Lidarr's first approved one. A song that only came out as a single gets the single. One search per tap; when nothing usable comes back the request stays searching with "Nobody has a copy of this yet. Platter keeps looking and tells you." and Lidarr keeps looking as it does for any request.
 
 The download is followed every 2 seconds through Lidarr's queue. With `lidarrPlayArriving` on, once the client says the file is finished and this computer reaches it through the music share mapping, the song plays from that file as `arriving:<tapId>` (not reported to the server). After Lidarr imports, Plex is asked to scan only the album's folder and the library catches up; once the song is in the library, playback moves to it at the same position, playing or paused as it was. A tap only plays the latest one; earlier ones keep coming and land in the library. Two taps on the same song share one tap. A download that doesn't move for 2 minutes says so; an import Plex hasn't shown after 10 minutes is logged for the library doctor. Away from home the grab goes through the home side's checked writes and the song plays once Plex has it.
+
+Away from home the request goes to the home side whole. A Bridge or a computer that says it can in its hello (`asks`, `lidarrAsks`) takes one `ask` message, `{ do: "send", ... }`, and does every check, the search and the grab next to Lidarr with the same code; the answer is the request's record, which stays on the device that asked. The same ask again (an answer got lost) gets the same answer and nothing is sent twice. `{ do: "look", albumId, releaseGroupId }` answers with where one album stands: its queue item, its latest history without any links, and its files once imported. The device looks every 8 seconds through the relay and every 4 through a computer on the same network. That is while someone waits for a song. Other requests are looked at every minute through the relay while something moves, then every 15 minutes, then every 2 hours, and an album that isn't out yet every 6 hours. An older home side, or a Bridge no computer has told which artists are protected, gets the reads and writes one by one as before.
+
+What goes wrong on the way is handled by the request (`lidarr/recover.rs`, `lidarr/request.rs`):
+
+- A copy that comes down broken: Lidarr looks for another, and Platter searches again if it doesn't. After 3 broken copies the request is `failed` with why.
+- A download Lidarr can't import: cleared as described under failed imports, only when it's this request's own. One Lidarr wants someone to import by hand is never cleared; after 2 minutes the request says so and is still followed.
+- A download that disappears from the queue without being imported, or is taken out by hand: `failed` with why after 15 minutes. One that Lidarr can't add for 10 minutes says why and is still followed.
+- A finished file that isn't about the song's length, or can't be read, is never played as the song. The tap waits for the library's copy.
+- The download client turning a copy down: the next two best are offered, then it's tried again in 5 minutes.
+- Lidarr's catalog not listing an album yet: the request waits (`waitUntil`), looked at hourly for two days, then every 6 hours, for up to 30 days. Someone's own Get waits the same way.
+- An album that isn't out yet (`comesOut`, unix seconds) is searched for on its release day.
 
 | Command | Args | Returns |
 | --- | --- | --- |
@@ -3049,7 +3061,7 @@ it answers and any request gets a plain refusal.
 
 ## Release radar
 
-New official albums, EPs and singles from followed artists and the ten artists played most in the last 90 days. About once a day, when MusicBrainz is on, Platter asks MusicBrainz's release group search for a few artists at a time (by MusicBrainz id, first released in the last 90 days or later), through the shared one-a-second limiter, with answers cached for 18 hours. Only release groups that pass the same rules as a request are kept: at least one official release, album, EP or single, credited to the artist alone, no secondary type. What was found is kept on this device. An artist's first look announces nothing.
+New official albums, EPs and singles from followed artists and the ten artists played most in the last 90 days. About once a day, when MusicBrainz is on, Platter asks MusicBrainz's release group search for a few artists at a time (by MusicBrainz id, first released in the last 90 days or later), through the shared one-a-second limiter, with answers cached for 18 hours. Only release groups that pass the same rules as a request are kept: at least one official release, album, EP or single, credited to the artist alone, no secondary type. What was found is kept on this device. An artist's first look announces nothing, and gets only what comes out after it for a followed artist.
 
 Every followed artist is looked at (up to 500), then the ones played most while there are fewer than 60.
 
@@ -3084,6 +3096,7 @@ Music that isn't in the library, from MusicBrainz (the shared one-a-second limit
 | `catalogue_album` | `{ releaseGroupId }` | `CatalogueAlbumPage` |
 | `catalogue_fans_also_like` | `{ artistId, name }` | `CatArtist[]` outside the library for a library artist (empty while `fansAlsoLikeCatalogue` is off) |
 | `new_to_you` | – | `{ shown, artists: { mbid, name, because: string[] }[] }`; worked out at most twice a day from the artists played most |
+| `songs_to_try` | – | `{ shown, songs: (CatSong & { because: string \| null })[], more }`; best known songs the library lacks, another list each day: up to two each by `new_to_you` artists (`because` is the artist played that led there) and one each by artists played most (`because` null). `releaseGroupId` is always null. While `more`, ask again: the next answer starts with the same songs. Follows `homeNewToYou` |
 | `import_missing_albums` | – | `MissingAlbum[]`: albums added to Missing by hand, with `links` and `libraryAlbumId` once one arrives |
 | `import_missing_album_add` | `{ album: { releaseGroupId, title, artist, artistMbid } }` | the list |
 | `import_missing_album_remove` | `{ releaseGroupId }` | the list |
@@ -3594,6 +3607,11 @@ index is made on first use from the user's own lyrics, and a missing or
 damaged index finds nothing that time and is mended in the background,
 keeping what songs already showed where it can.
 
+A name's own songs come first: guests in a title ("Song (feat. X)") count
+as names, not as words of the title, so searching for X lists X's songs, the
+ones played most first, before songs X is on. A title and its artist or album
+typed together, in either order, find that song ("low tide mara venn").
+
 Matching is forgiving (`db/searchtext.rs` holds the rules and the table of
 spellings): case, accents, apostrophes and most punctuation fold away, "$"
 inside a word reads as "s", "&" and "+" as "and", and shorthand matches its
@@ -3768,6 +3786,21 @@ What each mix is:
 - `daylist`: songs you play around this hour on this kind of day (weekday or
   weekend), named "<genres and moods> <weekday> <part of day>", made again
   every `daylistHours`. `nextUpdateAt` says when.
+
+A song the library has more than once (the single, the album, a live take)
+goes in once: the liked copy, else the one played most, else a released one,
+else the plain one. Radio leaves out every version of a song already queued.
+Among songs you haven't played, an artist's best known ones come first when
+the worldwide Popular list is on.
+
+Radio, similar songs after the queue ends and artist radio also use what
+sounds like the seed: the server's answer when it has one (Plex sonic
+analysis, Jellyfin instant mix, OpenSubsonic similar songs), else the song
+analysis the sound map is made from. A slow server never holds a radio up for
+more than about two seconds. Songs heard in the last three days or skipped in
+the last two weeks come up less in what's added as you listen (a radio's own
+page is the same each time for one `salt`). While only music on this device can play,
+radio is made of that music.
 
 Skips under 30 s count against a song and plays for it. No artist plays more
 than twice in a row. The explicit filter, hidden fan edits, `mixUnreleased`

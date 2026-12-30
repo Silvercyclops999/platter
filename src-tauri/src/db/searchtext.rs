@@ -207,6 +207,48 @@ pub fn canonical_of(ws: &[Word]) -> String {
     ws.iter().map(|w| canon(&w.text)).collect::<Vec<_>>().join(" ")
 }
 
+/// Words that open a credit inside a title, folded.
+const CREDIT_WORDS: &[&str] = &["feat", "ft", "featuring"];
+
+/// A title apart from the guests it credits: "Runaway (feat. Pusha T)" is
+/// "Runaway" and "Pusha T". The guests are names, not words of the title.
+/// "(with X)" is a credit too. Outside brackets only "feat.", "ft." and
+/// "featuring" open one, so "Six Ft Under" stays whole.
+pub fn split_credit(title: &str) -> (String, Option<String>) {
+    let opens = |s: &str, bracketed: bool| {
+        let word: String = s.chars().take_while(|c| c.is_alphanumeric()).collect::<String>().to_ascii_lowercase();
+        let rest = &s[word.len()..];
+        let ends = rest.starts_with('.') || ((bracketed || word == "featuring") && rest.starts_with([' ', ':']));
+        (ends && (CREDIT_WORDS.contains(&word.as_str()) || (bracketed && word == "with")))
+            .then(|| rest.trim_start_matches(['.', ':', ' ']).to_string())
+    };
+    // Every credit opens after a bracket or a space ("Song feat. X").
+    for (i, ch) in title.char_indices().skip(1) {
+        let bracketed = matches!(ch, '(' | '[' | '{');
+        if !bracketed && !ch.is_whitespace() {
+            continue;
+        }
+        let after = &title[i + ch.len_utf8()..];
+        let Some(credit) = opens(after, bracketed) else { continue };
+        let (credit, tail) = if bracketed {
+            match credit.find([')', ']', '}']) {
+                Some(end) => (credit[..end].to_string(), credit[end + 1..].to_string()),
+                None => (credit, String::new()),
+            }
+        } else {
+            // Up to a version note: "Song feat. X (Remix)", "Song feat. X - Live".
+            let end = [" (", " [", " - "].iter().filter_map(|m| credit.find(m)).min().unwrap_or(credit.len());
+            (credit[..end].to_string(), credit[end..].to_string())
+        };
+        let base = format!("{}{}", title[..i].trim_end(), if tail.trim().is_empty() { String::new() } else { format!(" {}", tail.trim_start()) });
+        if base.trim().is_empty() || credit.trim().is_empty() {
+            return (title.to_string(), None);
+        }
+        return (base, Some(credit));
+    }
+    (title.to_string(), None)
+}
+
 /// A word's letters without its vowels: "world" and "wrld" are both "wrld".
 fn skeleton(w: &str) -> String {
     w.chars().filter(|c| !matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y')).collect()
@@ -310,6 +352,23 @@ mod tests {
 
     fn chars(s: &str) -> Vec<char> {
         s.chars().collect()
+    }
+
+    #[test]
+    fn a_title_stands_apart_from_its_guests() {
+        let s = |t: &str| {
+            let (a, b) = split_credit(t);
+            (a, b.unwrap_or_default())
+        };
+        let is = |t: &str, a: &str, b: &str| assert_eq!(s(t), (a.to_string(), b.to_string()), "{t}");
+        is("Low Tide (feat. Mara Venn)", "Low Tide", "Mara Venn");
+        is("Low Tide [Ft. Mara Venn & Juno] (Remix)", "Low Tide (Remix)", "Mara Venn & Juno");
+        is("Low Tide feat. Mara Venn - Live", "Low Tide - Live", "Mara Venn");
+        is("Low Tide (with Mara Venn)", "Low Tide", "Mara Venn");
+        is("Low Tide featuring Mara Venn", "Low Tide", "Mara Venn");
+        for whole in ["Dancing With Myself", "Ft. Worth Blues", "Feature Film", "Left Feather", "Six Ft Under", "A Great Feat of Strength", "(feat. Nobody)", "Low Tide (feat.)", "É ft"] {
+            assert_eq!(split_credit(whole), (whole.to_string(), None), "{whole}");
+        }
     }
 
     #[test]

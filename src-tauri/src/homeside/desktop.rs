@@ -119,6 +119,9 @@ pub struct Seen {
     /// It can keep a connected streaming account in step.
     #[serde(default)]
     pub imports: bool,
+    /// It does a whole Lidarr job in one message.
+    #[serde(default)]
+    pub asks: bool,
     /// Since when (unix s) its lyrics work has waited on a busy server.
     #[serde(default)]
     pub lyrics_busy_since: Option<i64>,
@@ -600,7 +603,8 @@ impl Desktop {
         }
         let now = self.now_s();
         let link = self.wire.links.links().into_iter().find(|l| self.seen(&l.id).last_seen.is_some_and(|t| now - t < ONLINE_S))?;
-        Some(Arc::new(BridgeRoute { wire: self.wire.clone(), link, pending: self.pending.clone() }))
+        let asks = self.seen(&link.id).asks;
+        Some(Arc::new(BridgeRoute { wire: self.wire.clone(), link, pending: self.pending.clone(), asks }))
     }
 
     /// The staging folder the answering Bridge uses.
@@ -886,7 +890,7 @@ impl Desktop {
         let now = self.now_s();
         self.set_seen(&link.id, |s| s.last_seen = Some(now));
         match msg {
-            Msg::Hello { name, version, music, waves, radar, imports, device } => {
+            Msg::Hello { name, version, music, waves, radar, imports, asks, device } => {
                 let mut learned = false;
                 let _ = self.wire.links.update(&link.id, |p| {
                     p.name = name.chars().take(60).collect();
@@ -905,6 +909,7 @@ impl Desktop {
                     s.waves = waves;
                     s.radar = radar;
                     s.imports = imports;
+                    s.asks = asks;
                 });
                 if imports {
                     self.imports_news.notify_one();
@@ -984,7 +989,7 @@ impl Desktop {
                 self.wire.links.unpaired(&link.id);
                 let _ = self.forget(&link.id);
             }
-            Msg::Config(_) | Msg::Get { .. } | Msg::Write { .. } | Msg::WavesPlan(_) | Msg::RadarPlan(_) | Msg::Import { .. } | Msg::LyricsHave { .. } | Msg::LyricsWant { .. } => {}
+            Msg::Config(_) | Msg::Get { .. } | Msg::Write { .. } | Msg::Ask { .. } | Msg::WavesPlan(_) | Msg::RadarPlan(_) | Msg::Import { .. } | Msg::LyricsHave { .. } | Msg::LyricsWant { .. } => {}
             // Device link messages and kinds from a newer build.
             Msg::SyncHello(_) | Msg::SyncDiff { .. } | Msg::SyncWant { .. } | Msg::SyncEntries { .. } | Msg::SyncCopyWant { .. } | Msg::SyncCopy { .. } | Msg::SyncBye | Msg::Unknown => {}
         }
@@ -1131,7 +1136,7 @@ impl crate::import::server::device::Courier for Desktop {
     async fn ask(&self, link: &str, ask: crate::import::server::Request) -> Result<serde_json::Value, crate::import::server::device::Miss> {
         use crate::import::server::device::Miss;
         let Some(link) = self.wire.links.link(link) else { return Err(Miss::NotSent("Your server isn't linked any more.".into())) };
-        let route = BridgeRoute { wire: self.wire.clone(), link, pending: self.pending.clone() };
+        let route = BridgeRoute { wire: self.wire.clone(), link, pending: self.pending.clone(), asks: false };
         let r = route.import(ask).await?;
         serde_json::from_slice(&r.body).map_err(|_| Miss::Refused("Your server's answer couldn't be read.".into()))
     }

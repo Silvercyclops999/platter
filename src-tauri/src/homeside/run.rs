@@ -606,6 +606,7 @@ impl Bridge {
             waves: true,
             radar: self.radar.read().is_some(),
             imports: self.imports.read().is_some(),
+            asks: true,
             device: self.plex_id(),
         }
     }
@@ -844,7 +845,7 @@ impl Bridge {
                 }
                 let _ = Outbox::new(&self.p.db, &link.id).mark(&entries);
             }
-            Msg::Get { id, .. } | Msg::Write { id, .. } if !self.lidarr_on() => {
+            Msg::Get { id, .. } | Msg::Write { id, .. } | Msg::Ask { id, .. } if !self.lidarr_on() => {
                 let _ = self.wire.send(link, &Msg::Failed { id, message: LIDARR_OFF.into() }).await;
             }
             Msg::Get { .. } | Msg::Write { .. } => {
@@ -853,6 +854,14 @@ impl Bridge {
                 if let Some(answer) = route::serve(home.as_ref(), &staging, &msg).await {
                     let _ = self.wire.send(link, &answer).await;
                 }
+            }
+            Msg::Ask { id, ask } => {
+                // Searching the indexers takes a while: other messages don't wait for it.
+                let (lidarr, wire, link) = (self.p.lidarr.clone(), self.wire.clone(), link.clone());
+                tokio::spawn(async move {
+                    let answer = route::serve_ask(&lidarr, id, &ask).await;
+                    let _ = wire.send(&link, &answer).await;
+                });
             }
             Msg::Unpair => {
                 tracing::info!("Unpaired by the desktop.");

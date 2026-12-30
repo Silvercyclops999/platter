@@ -14,6 +14,9 @@
 //! mix and radio (see [`filler_shape`]), unless the user likes one or plays
 //! it on its own (not as part of playing its album).
 //!
+//! A song in the library more than once (the single, the album, a deluxe
+//! edition, a live take) goes in as one copy (see [`Lib::faces`]).
+//!
 //! Co-listening comes from the local listen log: songs (and their artists)
 //! played near each other in one listening session.
 
@@ -21,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::Connection;
 
+use crate::db::popular;
 use crate::error::AppResult;
 
 use super::MixOptions;
@@ -38,6 +42,8 @@ const FILLER_NAMED_MS: u64 = 150_000;
 const SHORT_ALBUM_MS: u64 = 120_000;
 /// Plays on its own that bring a filler track back into mixes.
 const FILLER_SOLO_PLAYS: u32 = 3;
+/// Songs of an artist's Popular list that count as well known.
+const HITS: usize = 40;
 /// A Plex history entry this close to a local play of the same song is that
 /// play reported to Plex, not another one.
 const SAME_PLAY_MS: i64 = 10 * 60 * 1000;
@@ -75,8 +81,17 @@ pub struct TrackRow {
     /// May go in a mix (not hidden by the explicit filter, fan edit setting,
     /// exclusions, the unreleased setting or Hide, and not filler).
     pub eligible: bool,
+    /// Whether it could have, were it not for a better copy of the song:
+    /// this one can stand in when that one can't play.
+    pub spare: bool,
     /// An intro, skit or snippet the user doesn't play on its own.
     pub filler: bool,
+    /// The song this is a copy or version of (an index of its own): the
+    /// single, the album cut, the deluxe edition and the live take share one.
+    pub song: u32,
+    /// How well known the song is among its artist's songs, 0 to 1 (from the
+    /// cached Popular list; 0 when it isn't on it).
+    pub hit: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +121,10 @@ pub struct Lib {
     pub index: HashMap<String, u32>,
     pub by_artist: Vec<Vec<u32>>,
     pub by_tag: Vec<Vec<u32>>,
+    /// The copy each song goes into mixes as, by [`TrackRow::song`]: the one
+    /// liked, else the one played most, else a released one, else
+    /// the plain one. None when no copy may.
+    pub faces: Vec<Option<u32>>,
     /// Tracks played near each other, both ways.
     pub co_tracks: HashMap<u32, Vec<(u32, f32)>>,
     /// Artists played near each other (smaller index first).
@@ -124,6 +143,8 @@ pub struct Raw {
     /// Plays from elsewhere (the server's history, Tautulli, Last.fm, a
     /// history file): track id, played ms.
     pub history: Vec<(String, i64)>,
+    /// Each artist's best known songs (normalised titles), best first.
+    pub popular: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -153,6 +174,10 @@ pub struct RawTrack {
     pub explicit: bool,
     pub edit: bool,
     pub unreleased: bool,
+    /// The song's versions group (`archive::versions`), if it's in one.
+    pub group: Option<String>,
+    /// The title notes another version ("Live", "Remix").
+    pub noted: bool,
 }
 
 fn json_vec(s: &str) -> Vec<String> {
@@ -224,7 +249,8 @@ pub fn read_raw(c: &Connection) -> AppResult<Raw> {
     {
         let mut st = c.prepare(
             "SELECT t.id, t.artist_id, t.album_id, t.track_number, t.duration_ms, t.genres, t.user_rating,
-                    t.view_count, t.last_viewed_at, coalesce(f.explicit, (SELECT x.explicit FROM explicit_found x WHERE x.track_id = t.id)), f.flags, coalesce(f.version, f.release), t.title
+                    t.view_count, t.last_viewed_at, coalesce(f.explicit, (SELECT x.explicit FROM explicit_found x WHERE x.track_id = t.id)), f.flags, coalesce(f.version, f.release), t.title,
+                    (SELECT v.group_key FROM versions v WHERE v.track_id = t.id)
              FROM tracks t LEFT JOIN file_tags f ON f.part_key = t.part_key AND f.status = 'ok'",
         )?;
         let mut rows = st.query([])?;
@@ -232,6 +258,7 @@ pub fn read_raw(c: &Connection) -> AppResult<Raw> {
             let flags: Option<String> = r.get(10)?;
             let version: Option<String> = r.get(11)?;
             let id: String = r.get(0)?;
+            let title: String = r.get(12)?;
             // A song's own mark decides for it; its album's status comes from the album row.
             let marked = crate::db::release::mark_of(&crate::db::release::mark_key("track", &id));
             let tagged = version.as_deref().is_some_and(crate::db::release::version_is_unreleased);
@@ -242,7 +269,6 @@ pub fn read_raw(c: &Connection) -> AppResult<Raw> {
             };
             raw.tracks.push(RawTrack {
                 id,
-                title: r.get(12)?,
                 artist_id: r.get(1)?,
                 album_id: r.get(2)?,
                 track_number: r.get(3)?,
@@ -254,7 +280,20 @@ pub fn read_raw(c: &Connection) -> AppResult<Raw> {
                 explicit: r.get::<_, Option<i64>>(9)? == Some(1),
                 edit: crate::tags::is_edit(flags.as_deref()),
                 unreleased,
+                noted: !crate::identity::fold::fold_title(&title).version.is_empty(),
+                title,
+                group: r.get(13)?,
             });
+        }
+    }
+    {
+        let mut st = c.prepare("SELECT artist_id, data FROM artist_info WHERE source = ?1 AND data IS NOT NULL")?;
+        let rows = st.query_map([popular::GLOBAL_ROW], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (artist, data) = row?;
+            if let Ok(top) = serde_json::from_str::<popular::GlobalTop>(&data) {
+                raw.popular.insert(artist, top.songs.iter().take(HITS).map(|s| popular::normalize_title(&s.title)).collect());
+            }
         }
     }
     {
@@ -392,6 +431,21 @@ impl Lib {
             let medians = album_medians(&raw.tracks);
             raw.tracks.iter().map(|t| filler_shape(&t.title, t.duration_ms, medians.get(t.album_id.as_str()).copied().unwrap_or(0))).collect()
         };
+        let hits: HashMap<&str, HashMap<&str, f32>> = raw
+            .popular
+            .iter()
+            .map(|(a, titles)| {
+                let n = titles.len().max(1) as f32;
+                let mut by: HashMap<&str, f32> = HashMap::with_capacity(titles.len());
+                for (i, t) in titles.iter().enumerate() {
+                    by.entry(t.as_str()).or_insert(1.0 - i as f32 / n);
+                }
+                (a.as_str(), by)
+            })
+            .collect();
+        let mut song_ix: HashMap<String, u32> = HashMap::new();
+        let mut songs: u32 = 0;
+        let mut standing: Vec<(bool, bool)> = Vec::with_capacity(raw.tracks.len());
         for (t, filler) in raw.tracks.into_iter().zip(filler) {
             let artist = match artist_ix.get(&t.artist_id) {
                 Some(&a) => a,
@@ -431,6 +485,16 @@ impl Lib {
                 && !ex_albums.contains(t.album_id.as_str())
                 && !excluded_genre
                 && !opts.hidden.hides(&t.id, &t.artist_id);
+            let mut next_song = || {
+                songs += 1;
+                songs - 1
+            };
+            let song = match t.group {
+                Some(g) => *song_ix.entry(g).or_insert_with(next_song),
+                None => next_song(),
+            };
+            let hit = hits.get(t.artist_id.as_str()).and_then(|h| h.get(popular::normalize_title(&t.title).as_str())).copied().unwrap_or(0.0);
+            standing.push((!unreleased, !t.noted));
             lib.index.insert(t.id.clone(), lib.tracks.len() as u32);
             lib.tracks.push(TrackRow {
                 id: t.id,
@@ -444,7 +508,10 @@ impl Lib {
                 skips: 0,
                 last_played_ms: t.last_viewed_at.map(|s| s * 1000),
                 eligible,
+                spare: false,
                 filler,
+                song,
+                hit,
             });
         }
         lib.read_plays(raw.listens, raw.history);
@@ -455,6 +522,7 @@ impl Lib {
             }
             tr.eligible &= !tr.filler;
         }
+        lib.pick_faces(songs as usize, &standing);
         lib.by_artist = vec![Vec::new(); lib.artists.len()];
         lib.by_tag = vec![Vec::new(); lib.tags.len()];
         for (i, t) in lib.tracks.iter().enumerate() {
@@ -528,6 +596,47 @@ impl Lib {
             tr.plays = tr.plays.max(n);
         }
         self.plays = events;
+    }
+
+    /// One copy of each song may go in mixes: the liked one, else the one
+    /// played most, else a released one, else the plain one over a live take
+    /// or a remix (`standing`: released, plain). A play of any copy counts as
+    /// hearing the song.
+    fn pick_faces(&mut self, songs: usize, standing: &[(bool, bool)]) {
+        let mut faces: Vec<Option<u32>> = vec![None; songs];
+        let mut heard: Vec<Option<i64>> = vec![None; songs];
+        for (i, t) in self.tracks.iter().enumerate() {
+            let s = t.song as usize;
+            heard[s] = heard[s].max(t.last_played_ms);
+            if !t.eligible {
+                continue;
+            }
+            let rank = |k: u32| {
+                let t = &self.tracks[k as usize];
+                (t.liked, t.plays, standing[k as usize])
+            };
+            // Equal copies: the first one, so the pick holds still.
+            if faces[s].is_none_or(|f| rank(i as u32) > rank(f)) {
+                faces[s] = Some(i as u32);
+            }
+        }
+        for (i, t) in self.tracks.iter_mut().enumerate() {
+            let s = t.song as usize;
+            t.spare = t.eligible && faces[s] != Some(i as u32);
+            t.eligible &= !t.spare;
+            t.last_played_ms = heard[s];
+        }
+        self.faces = faces;
+    }
+
+    /// The copy of this song that goes in mixes (itself when none may).
+    pub fn face(&self, t: u32) -> u32 {
+        self.faces.get(self.tracks[t as usize].song as usize).copied().flatten().unwrap_or(t)
+    }
+
+    /// The songs these ids are copies of.
+    pub fn songs_of<'a>(&self, ids: impl IntoIterator<Item = &'a String>) -> HashSet<u32> {
+        ids.into_iter().filter_map(|i| self.index.get(i)).map(|t| self.tracks[*t as usize].song).collect()
     }
 
     /// Plays of each track on its own: not next to a play of another song

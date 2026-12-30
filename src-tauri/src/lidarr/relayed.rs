@@ -442,7 +442,8 @@ mod tests {
         m.insert("/config/naming".into(), json!({"id": 1, "renameTracks": true, "standardTrackFormat": "{Track Title}"}));
         m.insert("/queue".into(), json!({"totalRecords": 2, "records": [
             {"id": 77, "albumId": 9, "trackedDownloadState": "importFailed"},
-            {"id": 78, "albumId": 10, "trackedDownloadState": "downloading"}]}));
+            {"id": 78, "albumId": 10, "trackedDownloadState": "downloading"},
+            {"id": 80, "albumId": 11, "trackedDownloadState": "importBlocked"}]}));
         Fake(m)
     }
 
@@ -450,6 +451,7 @@ mod tests {
     async fn only_a_download_lidarr_couldnt_import_is_cleared() {
         let q = |id: i64| format!("/queue/{id}?removeFromClient=true&blocklist=true&skipRedownload=true");
         assert!(vetted("DELETE", &q(77), Value::Null).await.is_ok());
+        assert!(vetted("DELETE", &q(80), Value::Null).await.is_err(), "waiting for someone to import it by hand: theirs to decide");
         assert!(vetted("DELETE", &q(78), Value::Null).await.is_err(), "still downloading");
         assert!(vetted("DELETE", &q(79), Value::Null).await.is_err(), "not in the queue");
         assert!(RelayedWrite::check("DELETE", "/queue/77", "").is_err(), "only with the options Platter uses");

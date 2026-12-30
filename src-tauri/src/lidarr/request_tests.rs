@@ -114,8 +114,12 @@ pub(super) struct State {
     pub(super) fail_search: bool,
     /// What the indexers have for any album (`GET /release`).
     pub(super) releases: Vec<Value>,
-    /// The download client turns grabs down.
-    pub(super) refuse_grab: bool,
+    /// The download client turns this many grabs down.
+    pub(super) refuse_grabs: usize,
+    /// The indexers take too long for the list of copies.
+    pub(super) releases_down: bool,
+    /// When the catalog says albums come out.
+    pub(super) comes_out: Option<String>,
     /// Clearing a queue item answers with a server error.
     pub(super) refuse_clear: bool,
     /// Releases sent to the download client (guids).
@@ -196,6 +200,10 @@ impl FakeLidarr {
                         return (500, json!({"message": "Internal error"}));
                     }
                     return (200, Value::Array(st.albums.iter().filter(|a| a["foreignAlbumId"] == f.as_str()).cloned().collect()));
+                }
+                let out = st.comes_out.clone();
+                for a in st.albums.iter_mut() {
+                    a["releaseDate"] = json!(out);
                 }
                 let aid: i64 = q("artistId").and_then(|a| a.parse().ok()).unwrap_or(-1);
                 if st.albums_delay > 0 {
@@ -293,8 +301,12 @@ impl FakeLidarr {
                 st.albums.push(album.clone());
                 (201, album)
             }
+            (Method::Get, "/release") if st.releases_down => (504, json!({"message": "Gateway timeout"})),
             (Method::Get, "/release") => (200, Value::Array(st.releases.clone())),
-            (Method::Post, "/release") if st.refuse_grab => (400, json!({"message": "Download client isn't accepting downloads"})),
+            (Method::Post, "/release") if st.refuse_grabs > 0 => {
+                st.refuse_grabs -= 1;
+                (400, json!({"message": "Download client isn't accepting downloads"}))
+            }
             (Method::Post, "/release") => {
                 let b: Value = serde_json::from_str(body).unwrap();
                 st.grabbed.push(b["guid"].as_str().unwrap_or_default().to_string());
@@ -584,12 +596,13 @@ async fn a_red_check_stops_every_request() {
 async fn lidarr_metadata_down_or_album_unknown() {
     let r = rig();
     r.web.st.lock().lookup_down = true;
-    let e = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap_err();
-    assert!(e.to_string().contains("Lidarr can't look up albums right now"), "{e}");
+    let rec = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap();
+    assert_eq!((rec.state, rec.message.as_deref()), (RequestState::Queued, Some(super::request::CATALOG_DOWN_NOTE)));
     r.web.st.lock().lookup_down = false;
     r.web.st.lock().lookup_empty = true;
-    let e = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap_err();
-    assert!(e.to_string().contains("Lidarr doesn't know this album"), "{e}");
+    let rec = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap();
+    assert_eq!((rec.state, rec.message.as_deref()), (RequestState::Queued, Some(super::request::CATALOG_NOTE)));
+    assert_eq!(r.lidarr.requests().len(), 1);
     assert!(r.web.writes().is_empty());
 }
 
@@ -728,6 +741,11 @@ async fn status_follows_lidarrs_queue_and_history() {
         st.queue.clear();
         st.history.push(json!({"albumId": id, "eventType": "downloadFailed"}));
     }
+    // One bad copy isn't the end of it: another is looked for.
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(l[0].state, RequestState::Searching);
+    assert!(l[0].message.as_deref().unwrap().contains("Getting another"), "{:?}", l[0].message);
+    r.web.st.lock().albums.clear();
     let l = r.lidarr.refresh_statuses().await.unwrap();
     assert_eq!(l[0].state, RequestState::Failed);
     assert!(l[0].message.is_some());
@@ -828,9 +846,11 @@ async fn an_album_lidarr_already_had_is_never_cleared() {
     let r = rig();
     r.web.st.lock().albums.push(json!({"id": 9, "artistId": 5, "title": "Second Wind", "foreignAlbumId": RG_SECOND, "monitored": true}));
     r.web.st.lock().artists.push(json!({"id": 5, "artistName": "Northlight", "foreignArtistId": ARTIST, "path": "/downloads/lidarr/Northlight", "monitored": true}));
+    r.web.st.lock().queue.push(json!({"albumId": 9, "status": "downloading", "trackedDownloadState": "downloading"}));
     let rec = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap();
     assert!(rec.already_in_lidarr);
-    r.web.st.lock().queue.push(one_file_cd(9, 77));
+    for_real(&r);
+    r.web.st.lock().queue = vec![one_file_cd(9, 77)];
     r.lidarr.refresh_statuses().await.unwrap();
     assert!(cleared(&r).is_empty(), "Lidarr's own download is Lidarr's");
 }
@@ -1107,9 +1127,9 @@ async fn asking_by_hand_for_a_release_waiting_on_the_catalog_tries_it_now() {
     r.web.st.lock().lookup_empty = true;
     let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
     assert!(rec.wait_until.is_some());
-    // Still not listed: the user hears why, and it goes back to waiting.
-    let e = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap_err();
-    assert!(e.to_string().contains("Lidarr doesn't know this album"), "{e}");
+    // Still not listed: it says why, and goes back to waiting.
+    let still = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap();
+    assert_eq!(still.message.as_deref(), Some(super::request::CATALOG_NOTE));
     let list = r.lidarr.requests();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].state, RequestState::Queued);
@@ -1125,14 +1145,14 @@ async fn asking_by_hand_for_a_release_waiting_on_the_catalog_tries_it_now() {
 
 #[tokio::test]
 async fn an_auto_request_the_catalog_never_lists_fails_after_a_month() {
-    use super::request::{CATALOG_GIVE_UP, CATALOG_WAIT};
+    use super::request::{CATALOG_GIVE_UP, CATALOG_WAIT, CATALOG_WAIT_LATER};
     let r = rig();
     r.web.st.lock().lookup_empty = true;
     let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
     *r.now.lock() += CATALOG_GIVE_UP - CATALOG_WAIT;
     r.lidarr.retry_queued().await.unwrap();
     assert_eq!(r.lidarr.requests()[0].state, RequestState::Queued);
-    *r.now.lock() += CATALOG_WAIT;
+    *r.now.lock() += CATALOG_WAIT_LATER;
     r.lidarr.retry_queued().await.unwrap();
     let now = r.lidarr.requests().into_iter().find(|x| x.id == rec.id).unwrap();
     assert_eq!(now.state, RequestState::Failed);
@@ -1141,12 +1161,186 @@ async fn an_auto_request_the_catalog_never_lists_fails_after_a_month() {
 }
 
 #[tokio::test]
-async fn a_request_by_hand_still_says_at_once_that_lidarr_doesnt_know_the_album() {
+async fn a_get_by_hand_waits_for_lidarrs_catalog_too() {
+    use super::request::{CATALOG_NOTE, CATALOG_SOON, CATALOG_WAIT, CATALOG_WAIT_LATER};
     let r = rig();
     r.web.st.lock().lookup_empty = true;
-    let e = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap_err();
-    assert!(e.to_string().contains("Lidarr doesn't know this album"), "{e}");
-    assert!(r.lidarr.requests().is_empty());
+    let got = r.lidarr.get(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap();
+    assert!(got.needs.is_none(), "nothing for the user to do");
+    let rec = got.record.unwrap();
+    assert_eq!((rec.state, rec.message.as_deref()), (RequestState::Queued, Some(CATALOG_NOTE)));
+    // While it isn't listed, a try is one look at the catalog, not the whole check.
+    *r.now.lock() += CATALOG_WAIT;
+    let before = r.web.log.lock().len();
+    r.lidarr.retry_queued().await.unwrap();
+    let asked: Vec<String> = r.web.log.lock()[before..].iter().map(|(_, p, _)| p.split('?').next().unwrap().to_string()).collect();
+    assert!(asked.iter().any(|p| p == "/api/v1/album/lookup") && !asked.iter().any(|p| p == "/api/v1/rootfolder"), "{asked:?}");
+    // Every hour at first, less often after a couple of days.
+    *r.now.lock() += CATALOG_SOON;
+    r.lidarr.retry_queued().await.unwrap();
+    assert_eq!(r.lidarr.requests()[0].wait_until, Some(*r.now.lock() + CATALOG_WAIT_LATER));
+    r.web.st.lock().lookup_empty = false;
+    *r.now.lock() += CATALOG_WAIT_LATER;
+    assert_eq!(r.lidarr.retry_queued().await.unwrap(), 1);
+    assert_eq!(r.lidarr.requests()[0].state, RequestState::Searching);
+    // It took a while, so it's told when it's here.
+    r.lidarr.take_notices();
+    let id = r.lidarr.requests()[0].lidarr_album_id.unwrap();
+    r.web.st.lock().albums.iter_mut().find(|a| a["id"] == id).unwrap()["statistics"] = json!({"trackFileCount": 10, "trackCount": 10, "percentOfTracks": 100.0});
+    r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(r.lidarr.take_notices(), [("It's here".to_string(), "Second Wind by Northlight is on your server now.".to_string())]);
+}
+
+/// A request that went out, and its album's id in Lidarr.
+async fn sent(r: &Rig) -> i64 {
+    let rec = r.lidarr.request(input(RG_SECOND, "Second Wind", Some("Second Wind"))).await.unwrap();
+    r.lidarr.take_notices();
+    rec.lidarr_album_id.unwrap()
+}
+
+fn broke(album: i64, n: i64) -> Value {
+    json!({"id": n, "albumId": album, "downloadId": format!("bad{n}"), "eventType": "downloadFailed", "date": crate::jellyfin::types::iso(1_800_000_000 + 60 * n),
+        "data": {"message": "Aborted, cannot be completed - https://example.org/not-complete"}})
+}
+
+fn album_searches(r: &Rig) -> usize {
+    r.web.writes().iter().filter(|(m, p, b)| *m == Method::Post && p == "/api/v1/command" && b.contains("AlbumSearch")).count()
+}
+
+#[tokio::test]
+async fn a_broken_download_is_followed_by_another_copy() {
+    let r = rig();
+    let id = sent(&r).await;
+    r.web.st.lock().history = vec![broke(id, 1)];
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(l[0].state, RequestState::Searching);
+    assert_eq!(l[0].message.as_deref(), Some("That copy was broken (Aborted, cannot be completed). Getting another."));
+    assert_eq!(r.lidarr.take_notices()[0].0, "Getting another copy");
+    assert_eq!(album_searches(&r), 1, "Lidarr looks for another itself first");
+    // It didn't: Platter asks, once.
+    *r.now.lock() += super::recover::LIDARR_FIRST_S;
+    r.lidarr.refresh_statuses().await.unwrap();
+    r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(album_searches(&r), 2);
+    assert_eq!(r.lidarr.requests()[0].bad, ["bad1"]);
+    assert!(r.lidarr.take_notices().is_empty(), "told once");
+    assert!(cleared(&r).is_empty(), "nothing is deleted");
+    assert_only_allowed_writes(&r.web);
+}
+
+#[tokio::test]
+async fn three_broken_copies_in_a_row_end_it_and_getting_it_again_starts_over() {
+    let r = rig();
+    let id = sent(&r).await;
+    for n in 1..=3 {
+        *r.now.lock() += 60;
+        r.web.st.lock().history.insert(0, broke(id, n));
+        r.lidarr.refresh_statuses().await.unwrap();
+    }
+    let l = r.lidarr.requests();
+    assert_eq!(l[0].state, RequestState::Failed);
+    assert_eq!(l[0].message.as_deref(), Some("3 copies in a row came down broken (Aborted, cannot be completed). Get it again to try once more."));
+    // Again, later: the old failures don't count, and it's searched for.
+    *r.now.lock() += 3600;
+    let searched = album_searches(&r);
+    let rec = r.lidarr.request(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    assert_eq!((rec.state, rec.already_in_lidarr, rec.had), (RequestState::Searching, false, false), "{:?}", rec.message);
+    assert_eq!(album_searches(&r), searched + 1);
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(l[0].state, RequestState::Searching, "{:?}", l[0].message);
+}
+
+#[tokio::test]
+async fn a_failed_download_still_in_the_queue_counts_once() {
+    let r = rig();
+    let id = sent(&r).await;
+    r.web.st.lock().queue.push(json!({"id": 4, "albumId": id, "downloadId": "bad1", "status": "failed", "trackedDownloadState": "downloadFailedPending", "errorMessage": "Unpacking failed"}));
+    r.lidarr.refresh_statuses().await.unwrap();
+    r.lidarr.refresh_statuses().await.unwrap();
+    {
+        let mut st = r.web.st.lock();
+        st.queue.clear();
+        st.history = vec![broke(id, 1)];
+    }
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!((l[0].state, l[0].bad.len()), (RequestState::Searching, 1));
+}
+
+#[tokio::test]
+async fn a_download_waiting_for_a_hand_import_is_said_and_never_cleared() {
+    let r = rig();
+    let id = sent(&r).await;
+    for_real(&r);
+    let mut cd = one_file_cd(id, 77);
+    cd["trackedDownloadState"] = json!("importBlocked");
+    r.web.st.lock().queue.push(cd);
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!((l[0].state, l[0].message.as_deref()), (RequestState::Importing, None), "it may still sort itself out");
+    for wait in [super::recover::BLOCKED_AFTER_S, 86_400] {
+        *r.now.lock() += wait;
+        let l = r.lidarr.refresh_statuses().await.unwrap();
+        assert_eq!(l[0].state, RequestState::Importing);
+        assert_eq!(l[0].message.as_deref(), Some("It's downloaded, but Lidarr wants someone to add it by hand (Has missing tracks). Lidarr's Activity page has it."));
+        assert!(cleared(&r).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_import_that_doesnt_happen_says_why_and_is_never_cleared() {
+    let r = rig();
+    let id = sent(&r).await;
+    for_real(&r);
+    r.web.st.lock().queue.push(json!({"id": 4, "albumId": id, "downloadId": "d1", "status": "completed", "added": "2027-01-15T08:00:30Z",
+        "trackedDownloadStatus": "warning", "trackedDownloadState": "importPending", "statusMessages": [{"title": "x", "messages": ["No files found are eligible for import in /downloads/x"]}]}));
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!((l[0].state, l[0].message.as_deref()), (RequestState::Importing, None));
+    *r.now.lock() += super::recover::STUCK_AFTER_S;
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    let m = l[0].message.clone().unwrap();
+    assert!(m.contains("can't add it yet (No files found are eligible for import in /downloads/x)"), "{m}");
+    let told = r.lidarr.take_notices();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].0, "Not added yet");
+    r.lidarr.refresh_statuses().await.unwrap();
+    assert!(r.lidarr.take_notices().is_empty(), "told once");
+    assert!(cleared(&r).is_empty());
+}
+
+#[tokio::test]
+async fn a_download_that_vanishes_ends_plainly_instead_of_downloading_forever() {
+    let r = rig();
+    let id = sent(&r).await;
+    r.web.st.lock().history = vec![json!({"id": 1, "albumId": id, "downloadId": "d1", "eventType": "grabbed", "date": "2027-01-15T08:00:10Z"})];
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(l[0].state, RequestState::Downloading);
+    *r.now.lock() += super::recover::GONE_AFTER_S;
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!((l[0].state, l[0].message.as_deref()), (RequestState::Failed, Some(super::recover::GONE_NOTE)));
+    // Taken out of Lidarr by hand: said at once.
+    let r = rig();
+    let id = sent(&r).await;
+    r.web.st.lock().history = vec![json!({"id": 1, "albumId": id, "downloadId": "d1", "eventType": "downloadIgnored", "date": "2027-01-15T08:00:10Z"})];
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!((l[0].state, l[0].message.as_deref()), (RequestState::Failed, Some(super::recover::REMOVED_NOTE)));
+}
+
+#[tokio::test]
+async fn an_album_that_isnt_out_yet_is_searched_for_on_its_day() {
+    let r = rig();
+    // The rig's clock starts on 2027-01-15.
+    r.web.st.lock().comes_out = Some("2027-01-22T00:00:00Z".into());
+    let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    assert_eq!((rec.state, rec.message.as_deref()), (RequestState::Searching, Some("Comes out January 22. Platter gets it then.")));
+    assert_eq!(album_searches(&r), 0);
+    r.lidarr.check().await.unwrap();
+    *r.now.lock() += 5 * 24 * 3600;
+    r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(album_searches(&r), 0);
+    *r.now.lock() += 2 * 24 * 3600;
+    let l = r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(album_searches(&r), 1);
+    assert_eq!((l[0].message.as_deref(), l[0].comes_out), (None, None));
+    assert_eq!(l[0].next_search_at, Some(*r.now.lock() + 3600), "and again on the usual schedule from there");
 }
 
 #[tokio::test]

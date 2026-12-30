@@ -15,6 +15,7 @@ use crate::bridge::{PlexArt, PlexLibrary, PlexSearch, PlexStreams, StreamPrefs};
 use crate::db::DbHandle;
 use crate::db::source::{ArtFetcher, LibrarySource, RemoteSearch};
 use crate::downloads::DownloadSource;
+use crate::error::AppResult;
 use crate::likes::LikeRemote;
 use crate::playlists::PlaylistRemote;
 use crate::plex::PlexState;
@@ -23,10 +24,22 @@ use crate::tags::scan::PartSource;
 use crate::tracking::PlayReporter;
 
 /// Everything Platter uses from Plex. Plex has no way to save a queue for
-/// later on the server, to date a play, or to make radio of its own that
-/// Platter uses.
+/// later on the server or to date a play.
 pub fn plex_caps() -> Caps {
-    Caps::all() - Caps::RESUME_QUEUE - Caps::BACKDATED_SCROBBLE - Caps::SERVER_RADIO
+    Caps::all() - Caps::RESUME_QUEUE - Caps::BACKDATED_SCROBBLE
+}
+
+/// Songs that sound like a song, from Plex's sonic analysis (made by the
+/// server when it's on in the library's settings; without it there are none).
+pub struct PlexRadio(pub PlexState);
+
+#[async_trait]
+impl super::server::ServerRadio for PlexRadio {
+    async fn mix(&self, seed_id: &str, n: usize) -> AppResult<Vec<String>> {
+        let near = self.0.client_for(seed_id).await?.nearest(seed_id, n).await?;
+        // An artist seed answers with artists: only songs count here.
+        Ok(near.into_iter().filter(|m| m.kind.as_deref() == Some("track")).map(|m| m.rating_key).collect())
+    }
 }
 
 pub struct PlexServer {
@@ -156,6 +169,10 @@ impl MusicServer for PlexServer {
 
     fn mbids(&self) -> Arc<dyn crate::artistinfo::service::MbidLookup> {
         self.mbids.clone()
+    }
+
+    fn radio(&self) -> Option<Arc<dyn super::server::ServerRadio>> {
+        Some(Arc::new(PlexRadio(self.plex.clone())))
     }
 
     fn lyrics(&self) -> Option<Arc<dyn crate::lyrics::ServerLyrics>> {

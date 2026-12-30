@@ -129,9 +129,9 @@ describe("the request dialog (Ask before each Get)", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const card = screen.getByLabelText("Paper Lanterns, not in your library");
     // The card's pill fits it: a short label, the full one as its name and tooltip.
-    const pill = await within(card).findByRole("status", { name: "Looking on your indexers" });
+    const pill = await within(card).findByRole("status", { name: "Looking for a copy" });
     expect(pill).toHaveTextContent("Searching");
-    expect(pill).toHaveAttribute("title", expect.stringContaining("Looking on your indexers"));
+    expect(pill).toHaveAttribute("title", expect.stringContaining("Looking for a copy"));
     expect(mock.lidarr.requests[0].state).toBe("searching");
 
     // The next request doesn't ask again.
@@ -209,7 +209,7 @@ describe("Request from the Missing list", () => {
     await within(dialog).findByText("/downloads/lidarr/Harbor Lights");
     await user.type(within(dialog).getByRole("textbox"), "Low Water");
     await user.click(within(dialog).getByRole("button", { name: "Request" }));
-    await within(rowFor(screen.getByRole("list", { name: "Missing songs" }), "Paper Boats")).findByText("Looking on your indexers");
+    await within(rowFor(screen.getByRole("list", { name: "Missing songs" }), "Paper Boats")).findByText("Looking for a copy");
     expect(mock.lidarr.requests[0]).toMatchObject({ title: "Low Water", artist: "Harbor Lights", releaseGroupId: "7a2d0c55-0000-4000-8000-000000000011" });
   });
 

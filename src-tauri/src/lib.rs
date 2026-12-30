@@ -667,6 +667,7 @@ pub fn run() {
             );
             mix_service.set_hidden_ids(hidden.ids());
             mix_service.set_events(Arc::new(app.handle().clone()));
+            mix_service.set_sounds_like(Arc::new(bridge::SoundsAlike { servers: backends.clone(), db: db.clone() }));
             *live.mixes.lock() = Some(mix_service.clone());
             let artist_info = artistinfo::ArtistInfoService::new(
                 db.clone(),
@@ -2290,6 +2291,7 @@ pub fn run() {
             discover::commands::catalogue_album,
             discover::commands::catalogue_fans_also_like,
             discover::commands::new_to_you,
+            discover::commands::songs_to_try,
             discover::commands::catalogue_search_part,
             discover::commands::catalogue_artist_photo,
             discover::commands::featured_artist,

@@ -319,13 +319,13 @@ fn radio_refills_without_repeating_and_starts_with_its_song() {
     let lib = lib_of(raw(), &opts());
     let taste = Taste::new(&lib);
     let seed = Seed::Track("r0-al0-t0".into());
-    let first = radio::batch(&lib, &taste, &seed, &HashSet::new(), radio::RADIO_BATCH, 1, true, radio::LEAN_PLAIN);
+    let first = radio::batch(&lib, &taste, &seed, &[], &HashSet::new(), radio::RADIO_BATCH, 1, true, radio::LEAN_PLAIN);
     assert_eq!(lib.tracks[first[0] as usize].id, "r0-al0-t0");
     assert_eq!(first.len(), radio::RADIO_BATCH);
     let rock = first.iter().filter(|t| artist_of(&lib, **t).starts_with('r')).count();
     assert!(rock * 2 > first.len(), "mostly like the seed: {rock} of {}", first.len());
     let mut avoid: HashSet<String> = first.iter().map(|t| lib.tracks[*t as usize].id.clone()).collect();
-    let next = radio::batch(&lib, &taste, &seed, &avoid, radio::RADIO_BATCH, 2, false, radio::LEAN_PLAIN);
+    let next = radio::batch(&lib, &taste, &seed, &[], &avoid, radio::RADIO_BATCH, 2, false, radio::LEAN_PLAIN);
     assert!(!next.is_empty());
     for t in &next {
         assert!(avoid.insert(lib.tracks[*t as usize].id.clone()), "repeated {}", lib.tracks[*t as usize].id);
@@ -333,8 +333,8 @@ fn radio_refills_without_repeating_and_starts_with_its_song() {
     let seed_artist = next.iter().filter(|t| artist_of(&lib, **t) == "r0").count();
     assert!(seed_artist <= radio::RADIO_BATCH / 3);
     // Artist radio and similar music after a context.
-    assert!(!radio::batch(&lib, &taste, &Seed::Artist("j1".into()), &HashSet::new(), 10, 3, true, radio::LEAN_PLAIN).is_empty());
-    let after = radio::batch(&lib, &taste, &Seed::Tracks(vec!["h0-al0-t0".into()]), &HashSet::new(), 10, 4, false, radio::LEAN_PLAIN);
+    assert!(!radio::batch(&lib, &taste, &Seed::Artist("j1".into()), &[], &HashSet::new(), 10, 3, true, radio::LEAN_PLAIN).is_empty());
+    let after = radio::batch(&lib, &taste, &Seed::Tracks(vec!["h0-al0-t0".into()]), &[], &HashSet::new(), 10, 4, false, radio::LEAN_PLAIN);
     assert!(after.iter().all(|t| lib.tracks[*t as usize].id != "h0-al0-t0"));
     assert_eq!(Seed::parse("artist:5"), Some(Seed::Artist("5".into())));
     assert_eq!(Seed::parse("album:5"), None);
@@ -398,7 +398,7 @@ fn hidden_songs_and_artists_stay_out_of_mixes_and_radio() {
     // Radio and "keep playing similar music" (a radio of the last songs).
     let taste = Taste::new(&lib);
     for seed in [Seed::Track("r0-al0-t0".into()), Seed::Artist("r0".into()), Seed::Tracks(vec!["r0-al0-t0".into()])] {
-        let b = radio::batch(&lib, &taste, &seed, &HashSet::new(), 40, 5, true, radio::LEAN_PLAIN);
+        let b = radio::batch(&lib, &taste, &seed, &[], &HashSet::new(), 40, 5, true, radio::LEAN_PLAIN);
         assert!(!b.is_empty());
         assert!(b.iter().all(|t| !banned(&lib.tracks[*t as usize].id)));
     }
@@ -453,7 +453,7 @@ fn exclusions_and_filters_keep_songs_out() {
         }
     }
     let taste = Taste::new(&lib);
-    for t in radio::batch(&lib, &taste, &Seed::Track("r0-al0-t0".into()), &HashSet::new(), 20, 5, true, radio::LEAN_PLAIN) {
+    for t in radio::batch(&lib, &taste, &Seed::Track("r0-al0-t0".into()), &[], &HashSet::new(), 20, 5, true, radio::LEAN_PLAIN) {
         assert!(!banned(&lib.tracks[t as usize].id));
     }
     // Shown again when allowed.
@@ -723,9 +723,9 @@ pub(crate) fn big_raw() -> Raw {
     raw
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "benchmark: 100k songs; run with --ignored --nocapture"]
-fn bench_daily_regeneration_on_100k_songs() {
+async fn bench_daily_regeneration_on_100k_songs() {
     let dir = tempfile::tempdir().unwrap();
     let db = crate::db::DbHandle::open(dir.path().join("big.db")).unwrap();
     fill_db(&db, &big_raw());
@@ -736,7 +736,7 @@ fn bench_daily_regeneration_on_100k_songs() {
     let n = db.read(store::count).unwrap();
     // A radio batch on the cached snapshot.
     let t = std::time::Instant::now();
-    let ids = s.radio_ids(&Seed::Track("t5-0".into()), &HashSet::new(), 20, true).unwrap();
+    let ids = s.radio_ids(Seed::Track("t5-0".into()), HashSet::new(), None, 20, true).await.unwrap();
     let radio = t.elapsed();
     println!("daily regeneration (load + make + store) of {n} mixes on 100k songs: {full:?}; radio batch: {radio:?}");
     assert_eq!(ids.len(), 20);
@@ -898,7 +898,7 @@ fn intros_and_skits_played_with_their_album_stay_out_of_every_mix_and_radio() {
     }
     let taste = Taste::new(&lib);
     for seed in [Seed::Track("r0-al0-t0".into()), Seed::Artist("r0".into()), Seed::Tracks(vec!["r0-al0-t1".into()])] {
-        for t in radio::batch(&lib, &taste, &seed, &HashSet::new(), 40, 5, true, radio::LEAN_PLAIN) {
+        for t in radio::batch(&lib, &taste, &seed, &[], &HashSet::new(), 40, 5, true, radio::LEAN_PLAIN) {
             let id = &lib.tracks[t as usize].id;
             assert!(!FILLER.contains(&id.as_str()), "radio has {id}");
         }
@@ -942,4 +942,225 @@ fn skits_from_the_cache_are_left_out_by_title() {
     for id in FILLER {
         assert!(!in_mixes.contains(id), "{id}");
     }
+}
+
+// ------------------------------------------------------- copies, hits, moods
+
+/// [`raw`] with r2's first song also on an album of its own and as a live
+/// take, in one versions group.
+fn raw_with_copies() -> Raw {
+    let mut raw = raw();
+    let song = raw.tracks.iter_mut().find(|t| t.id == "r2-al0-t0").unwrap();
+    song.group = Some("g1".into());
+    song.title = "Low Tide".into();
+    let base = song.clone();
+    for (id, noted) in [("r2-live", true), ("r2-single", false)] {
+        raw.tracks.insert(0, RawTrack { id: id.into(), album_id: "r2-al1".into(), noted, ..base.clone() });
+    }
+    raw
+}
+
+fn ids(lib: &Lib, ts: &[u32]) -> Vec<String> {
+    ts.iter().map(|t| lib.tracks[*t as usize].id.clone()).collect()
+}
+
+fn may_play(lib: &Lib, id: &str) -> bool {
+    lib.tracks[lib.index[id] as usize].eligible
+}
+
+#[test]
+fn a_song_you_have_twice_goes_in_once_as_the_copy_you_play() {
+    let copies = ["r2-live", "r2-single", "r2-al0-t0"];
+    let picked = |raw: Raw| {
+        let lib = lib_of(raw, &opts());
+        copies.iter().filter(|c| may_play(&lib, c)).map(|c| c.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(picked(raw_with_copies()), ["r2-single"], "the plain one over the live take");
+    let set = |id: &str, f: &dyn Fn(&mut RawTrack)| {
+        let mut raw = raw_with_copies();
+        f(raw.tracks.iter_mut().find(|t| t.id == id).unwrap());
+        raw
+    };
+    assert_eq!(picked(set("r2-al0-t0", &|t| t.view_count = 2)), ["r2-al0-t0"], "the one played");
+    let mut liked = set("r2-live", &|t| t.rating = Some(10.0));
+    liked.tracks.iter_mut().find(|t| t.id == "r2-al0-t0").unwrap().view_count = 9;
+    assert_eq!(picked(liked), ["r2-live"], "a like says which");
+    assert_eq!(picked(set("r2-single", &|t| t.unreleased = true)), ["r2-al0-t0"], "a released one first");
+    // Every mix and every radio batch has one copy at most.
+    let lib = lib_of(raw_with_copies(), &opts());
+    for g in engine::generate_all(&lib, &ctx()) {
+        assert!(g.tracks.iter().filter(|(t, _)| copies.contains(&lib.tracks[*t as usize].id.as_str())).count() <= 1, "{}", g.title);
+    }
+}
+
+#[test]
+fn radio_leaves_out_every_version_of_a_song_already_there() {
+    let lib = lib_of(raw_with_copies(), &opts());
+    let taste = Taste::new(&lib);
+    let run = |seed: Seed, avoid: &[&str], first| {
+        let avoid = avoid.iter().map(|s| s.to_string()).collect();
+        ids(&lib, &radio::batch(&lib, &taste, &seed, &[], &avoid, 60, 1, first, radio::LEAN_PLAIN))
+    };
+    // Queued as the live take: no other copy follows.
+    let after = run(Seed::Artist("r2".into()), &["r2-live"], false);
+    assert!(!after.is_empty() && after.iter().all(|i| i != "r2-single" && i != "r2-al0-t0" && i != "r2-live"), "{after:?}");
+    // A radio from the live take opens with it, not with the single too.
+    let from = run(Seed::Track("r2-live".into()), &[], true);
+    assert_eq!(from[0], "r2-live");
+    assert!(from[1..].iter().all(|i| i != "r2-single" && i != "r2-al0-t0" && i != "r2-live"), "{from:?}");
+}
+
+#[test]
+fn new_songs_start_with_the_ones_an_artist_is_known_for() {
+    let mut raw = raw();
+    for (i, t) in raw.tracks.iter_mut().enumerate() {
+        t.title = format!("Song {i}");
+    }
+    // An artist you've never played: two of the twenty are well known.
+    let known: Vec<(String, String)> = raw.tracks.iter().filter(|t| t.id == "r2-al0-t7" || t.id == "r2-al1-t3").map(|t| (t.id.clone(), t.title.clone())).collect();
+    raw.popular.insert("r2".into(), known.iter().map(|k| crate::db::popular::normalize_title(&k.1)).collect());
+    let lib = lib_of(raw, &opts());
+    let a = lib.artists.iter().position(|a| a.id == "r2").unwrap() as u32;
+    assert_eq!(ids(&lib, &radio::artist_songs(&lib, a, 2)), [known[0].0.clone(), known[1].0.clone()]);
+    assert_eq!(lib.tracks[lib.index[&known[0].0] as usize].hit, 1.0);
+}
+
+#[test]
+fn songs_just_heard_or_skipped_come_up_less_in_radio() {
+    let mut raw = raw();
+    raw.listens.clear();
+    raw.listens.push(("r2-al0-t1".into(), NOW - HOUR, false));
+    raw.listens.push(("r2-al0-t2".into(), NOW - 2 * DAY, false));
+    raw.listens.push(("r3-al0-t1".into(), NOW - HOUR, true));
+    raw.listens.push(("j2-al0-t1".into(), NOW - 7 * DAY, true));
+    raw.listens.push(("j3-al0-t1".into(), NOW - 20 * DAY, true));
+    raw.listens.sort_by_key(|l| l.1);
+    let lib = lib_of(raw, &opts());
+    let taste = Taste::at(&lib, NOW);
+    let t = |id: &str| taste.tired(lib.index[id]);
+    assert!(t("r2-al0-t1") > t("r2-al0-t2") && t("r2-al0-t2") > 0.0, "the more recent, the more");
+    assert_eq!(t("r2-al0-t3"), 0.0, "playing a song says nothing against its artist");
+    assert!(t("r3-al0-t1") > t("r3-al0-t2") && t("r3-al0-t2") > 0.0, "a skip now counts a little against the artist");
+    assert!(t("j2-al0-t1") > 0.0 && t("j2-al0-t1") < t("r3-al0-t1"), "and fades");
+    assert_eq!(t("j2-al0-t2"), 0.0);
+    assert_eq!(t("j3-al0-t1"), 0.0, "until it's forgotten");
+    assert_eq!(Taste::new(&lib).tired(lib.index["r2-al0-t1"]), 0.0);
+}
+
+#[test]
+fn a_daily_mix_changes_from_day_to_day_and_holds_still_within_one() {
+    let mut raw = raw();
+    // Forty favourites by one artist's neighbours: more than a mix takes.
+    for i in 0..80u32 {
+        raw.tracks.push(RawTrack { id: format!("fav{i}"), artist_id: format!("r{}", i % 2), album_id: "r0-al0".into(), duration_ms: 200_000, view_count: 5 + i % 7, last_viewed_at: Some((NOW - 5 * DAY) / 1000), ..Default::default() });
+    }
+    let lib = lib_of(raw, &opts());
+    let taste = Taste::new(&lib);
+    let on = |seed| {
+        let m = engine::daily_mixes(&lib, &taste, &Ctx { seed, ..ctx() }, &HashSet::new());
+        m[0].tracks.iter().filter(|(_, f)| *f).map(|(t, _)| *t).collect::<HashSet<u32>>()
+    };
+    let (today, tomorrow) = (on(7), on(8));
+    assert_eq!(today, on(7));
+    let same = today.intersection(&tomorrow).count();
+    assert!(same * 10 < today.len() * 9, "{same} of {} favourites are the same", today.len());
+}
+
+#[test]
+fn a_copy_on_this_device_stands_in_for_the_one_you_usually_play() {
+    let mut raw = raw_with_copies();
+    raw.tracks.iter_mut().find(|t| t.id == "r2-single").unwrap().view_count = 9;
+    let lib = lib_of(raw, &opts());
+    let play = |here: &[&str]| {
+        let here: HashSet<String> = here.iter().map(|s| s.to_string()).collect();
+        let taste = Taste::new(&lib).only(&lib, Some(&here));
+        let got = radio::batch(&lib, &taste, &Seed::Artist("r2".into()), &[], &HashSet::new(), 9, 1, true, radio::LEAN_PLAIN);
+        got.into_iter().map(|t| lib.tracks[taste.playing(t) as usize].id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(play(&["r2-al0-t0"]), ["r2-al0-t0"], "the album cut, with the single out of reach");
+    assert_eq!(play(&["r2-al0-t0", "r2-single"]), ["r2-single"]);
+    assert!(play(&[]).is_empty());
+}
+
+/// A server that says what sounds alike, or doesn't.
+struct Ears {
+    near: Vec<String>,
+    wait: std::time::Duration,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl service::SoundsLike for Ears {
+    async fn near(&self, _id: &str, _n: usize) -> Vec<String> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tokio::time::sleep(self.wait).await;
+        self.near.clone()
+    }
+}
+
+fn ears(near: &[&str], wait_ms: u64) -> std::sync::Arc<Ears> {
+    std::sync::Arc::new(Ears { near: near.iter().map(|s| s.to_string()).collect(), wait: std::time::Duration::from_millis(wait_ms), asked: Default::default() })
+}
+
+#[tokio::test]
+async fn songs_the_server_hears_as_alike_join_the_radio_if_they_may_play() {
+    let (s, db, _d) = service();
+    // Nothing else ties these jazz songs to the rock seed.
+    let near = ["j3-al1-t9", "h3-al1-t9", "j3-al1-t8", "not-here"];
+    let e = ears(&near, 0);
+    s.set_sounds_like(e.clone());
+    s.set_options(MixOptions { exclude_artists: vec!["h3".into()], ..MixOptions::default() });
+    let seed = Seed::Track("r0-al0-t0".into());
+    let got = s.radio_ids(seed.clone(), HashSet::new(), None, 20, true).await.unwrap();
+    assert_eq!(got[0], "r0-al0-t0");
+    assert!(got.contains(&"j3-al1-t9".to_string()) && got.contains(&"j3-al1-t8".to_string()), "{got:?}");
+    assert!(!got.contains(&"h3-al1-t9".to_string()), "an artist left out of mixes stays out");
+    // The refill asks the server nothing new, and leaves out what's queued.
+    let more = s.radio_ids(seed, got.iter().cloned().collect(), None, 20, false).await.unwrap();
+    assert!(!more.is_empty() && more.iter().all(|i| !got.contains(i)));
+    assert_eq!(e.asked.load(std::sync::atomic::Ordering::Relaxed), 1);
+    drop(db);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_server_does_not_hold_up_the_radio() {
+    let (s, _db, _d) = service();
+    s.set_sounds_like(ears(&["j3-al1-t9"], 60_000));
+    let before = tokio::time::Instant::now();
+    let got = s.radio_ids(Seed::Track("r0-al0-t0".into()), HashSet::new(), None, 20, true).await.unwrap();
+    assert_eq!(got.len(), 20, "Platter's own picks");
+    assert!(before.elapsed() < std::time::Duration::from_secs(5), "{:?}", before.elapsed());
+}
+
+#[tokio::test]
+async fn radio_away_from_the_server_is_made_of_the_songs_on_this_device() {
+    let (s, _db, _d) = service();
+    let here: HashSet<String> = (0..10).flat_map(|t| [format!("r2-al0-t{t}"), format!("j0-al0-t{t}")]).collect();
+    let got = s.radio_ids(Seed::Artist("r0".into()), HashSet::new(), Some(here.clone()), 8, true).await.unwrap();
+    assert_eq!(got.len(), 8, "a full batch, not what's left of one");
+    assert!(got.iter().all(|i| here.contains(i)), "{got:?}");
+    let more = s.suggestion_ids(&["r0-al0-t0".into()], &HashSet::new(), &HashSet::new(), Some(&here), 5).unwrap();
+    assert!(!more.is_empty() && more.iter().all(|i| here.contains(i)), "{more:?}");
+}
+
+#[test]
+fn copies_and_popular_songs_come_from_the_cache() {
+    let (s, db, _d) = service();
+    db.write(|c| {
+        for id in ["r2-al0-t0", "r2-al1-t0"] {
+            c.execute("INSERT OR REPLACE INTO versions (track_id, group_key, artist_id, status) VALUES (?1, 'g', 'r2', 'released')", [id])?;
+        }
+        c.execute("UPDATE tracks SET title = 'Low Tide' WHERE id = 'r2-al1-t0'", [])?;
+        c.execute("UPDATE tracks SET title = 'Low Tide (Live)' WHERE id = 'r2-al0-t0'", [])?;
+        let top = crate::db::popular::GlobalTop { songs: vec![crate::db::popular::GlobalSong { title: "Low Tide".into(), listens: 9, releases: vec![] }], ..Default::default() };
+        c.execute(
+            "INSERT INTO artist_info (artist_id, source, data, fetched_at, expires_at) VALUES ('r2', ?1, ?2, 0, 0)",
+            rusqlite::params![crate::db::popular::GLOBAL_ROW, serde_json::to_string(&top).unwrap()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let lib = s.lib().unwrap();
+    assert!(may_play(&lib, "r2-al1-t0") && !may_play(&lib, "r2-al0-t0"));
+    assert_eq!(lib.tracks[lib.index["r2-al1-t0"] as usize].hit, 1.0);
 }

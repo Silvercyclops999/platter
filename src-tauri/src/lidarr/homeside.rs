@@ -268,7 +268,7 @@ impl Lidarr {
     }
 
     pub(super) fn bridge_route(&self) -> Option<Arc<dyn LidarrRoute>> {
-        if self.bridge_mode() || !self.is_owner() {
+        if self.bridge_mode() || self.for_device.is_some() || !self.is_owner() {
             return None;
         }
         self.home.route.read().as_ref().and_then(|f| f())
@@ -281,7 +281,7 @@ impl Lidarr {
     }
 
     pub(super) fn computer_route(&self) -> Option<Arc<dyn LidarrRoute>> {
-        if self.bridge_mode() || !self.is_owner() {
+        if self.bridge_mode() || self.for_device.is_some() || !self.is_owner() {
             return None;
         }
         self.home.computer.read().as_ref().and_then(|f| f())

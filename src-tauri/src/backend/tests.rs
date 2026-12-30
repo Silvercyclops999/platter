@@ -399,7 +399,7 @@ fn plex_has_every_capability_platter_uses_from_it() {
     let with_db = plex::PlexServer::new(plex.clone(), Arc::default(), Some(db));
     let caps = with_db.caps();
     for (name, c) in Caps::NAMED {
-        let expected = !matches!(*name, "resumeQueue" | "backdatedScrobble" | "serverRadio");
+        let expected = !matches!(*name, "resumeQueue" | "backdatedScrobble");
         assert_eq!(caps.has(*c), expected, "{name}");
     }
     assert!(with_db.smart().is_some() && with_db.activity().is_some() && with_db.lyrics().is_some());

@@ -1,12 +1,14 @@
 //! Radio: an endless run of songs like a seed (a song, an artist, or what
 //! was just playing), 20 at a time. Neighbours come from shared tags, artist
 //! similarity (tags, co-listening, Plex similar artists) and songs played
-//! together. Songs already in the queue or played lately are left out, and
-//! the seed artist keeps to about a third of each batch.
+//! together; songs the server says sound like the seed (Plex's sonic
+//! analysis) join in when it has any. Songs already in the queue are left
+//! out in every version of them, songs heard or skipped lately come up less,
+//! and the seed artist keeps to about a third of each batch.
 
 use std::collections::{HashMap, HashSet};
 
-use super::engine::{Taste, jitter, space_artists};
+use super::engine::{KNOWN, Taste, jitter, space_artists};
 use super::library::Lib;
 
 /// Songs added per refill.
@@ -19,6 +21,8 @@ pub const LEAN_FAMILIAR: f32 = 0.7;
 pub const LEAN_NEW: f32 = -0.4;
 /// Best candidates a batch is drawn from (so batches differ).
 const RADIO_POOL: usize = 300;
+/// What sounding most like the seed adds to a song's score.
+const SOUNDS_ALIKE: f32 = 0.5;
 /// Most songs by one artist in a batch (the seed artist may have more).
 const PER_ARTIST: usize = 3;
 
@@ -43,21 +47,17 @@ impl Seed {
 
 /// The next batch. `avoid`: track ids already queued or just played.
 /// `first`: this starts the radio (a song radio opens with its song).
-/// `lean`: what being a favourite adds to a song's score.
+/// `lean`: what being a favourite adds to a song's score. `near`: songs the
+/// server says sound like the seed, closest first.
 #[allow(clippy::too_many_arguments)]
-pub fn batch(lib: &Lib, taste: &Taste, seed: &Seed, avoid: &HashSet<String>, n: usize, salt: u64, first: bool, lean: f32) -> Vec<u32> {
+pub fn batch(lib: &Lib, taste: &Taste, seed: &Seed, near: &[String], avoid: &HashSet<String>, n: usize, salt: u64, first: bool, lean: f32) -> Vec<u32> {
     let seeds: Vec<u32> = match seed {
         Seed::Track(id) => lib.index.get(id).copied().into_iter().collect(),
         Seed::Artist(id) => lib
             .artists
             .iter()
             .position(|a| a.id == *id)
-            .map(|a| {
-                let mut ts = lib.by_artist[a].clone();
-                ts.sort_by(|x, y| lib.affinity(*y).total_cmp(&lib.affinity(*x)).then(x.cmp(y)));
-                ts.truncate(10);
-                ts
-            })
+            .map(|a| artist_songs(lib, a as u32, 10))
             .unwrap_or_default(),
         Seed::Tracks(ids) => ids.iter().filter_map(|i| lib.index.get(i).copied()).collect(),
     };
@@ -65,12 +65,15 @@ pub fn batch(lib: &Lib, taste: &Taste, seed: &Seed, avoid: &HashSet<String>, n: 
         return Vec::new();
     }
     let seed_artists: HashSet<u32> = seeds.iter().map(|t| lib.tracks[*t as usize].artist).collect();
-    let mut scored = score(lib, taste, &seeds, &[], avoid, salt, first, lean);
+    let mut scored = score(lib, taste, &seeds, &[], near, avoid, salt, first, lean);
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     scored.truncate(RADIO_POOL);
     let mut out: Vec<u32> = Vec::with_capacity(n);
+    // The song a radio starts with, in whatever version was asked for.
+    let mut opener = None;
     if first && let Seed::Track(_) = seed {
         out.push(seeds[0]);
+        opener = Some(lib.tracks[seeds[0] as usize].song);
     }
     let seed_cap = (n / 3).max(1);
     let mut per: HashMap<u32, usize> = HashMap::new();
@@ -78,7 +81,7 @@ pub fn batch(lib: &Lib, taste: &Taste, seed: &Seed, avoid: &HashSet<String>, n: 
         if out.len() >= n {
             break;
         }
-        if out.contains(&t) {
+        if Some(lib.tracks[t as usize].song) == opener {
             continue;
         }
         let a = lib.tracks[t as usize].artist;
@@ -95,7 +98,7 @@ pub fn batch(lib: &Lib, taste: &Taste, seed: &Seed, avoid: &HashSet<String>, n: 
         if out.len() >= n {
             break;
         }
-        if !out.contains(&t) {
+        if !out.contains(&t) && Some(lib.tracks[t as usize].song) != opener {
             out.push(t);
         }
     }
@@ -106,15 +109,26 @@ pub fn batch(lib: &Lib, taste: &Taste, seed: &Seed, avoid: &HashSet<String>, n: 
     spaced.into_iter().map(|(t, _)| t).collect()
 }
 
+/// An artist's songs to start from: favourites first, then the best known.
+pub fn artist_songs(lib: &Lib, artist: u32, n: usize) -> Vec<u32> {
+    let mut ts = lib.by_artist[artist as usize].clone();
+    let score = |t: u32| lib.affinity(t) + KNOWN * lib.tracks[t as usize].hit;
+    ts.sort_by(|x, y| score(*y).total_cmp(&score(*x)).then(x.cmp(y)));
+    ts.truncate(n);
+    ts
+}
+
 /// Every candidate near the seed songs with its score (unsorted), plus the
-/// songs of `extra_artists`. Songs in `avoid`, songs that may not go in mixes
-/// and the seeds themselves (unless `first`) are left out.
+/// songs of `extra_artists` and `near`. Songs in `avoid` (in any version),
+/// songs that may not go in mixes and the seeds themselves (unless `first`)
+/// are left out.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn score(
     lib: &Lib,
     taste: &Taste,
     seeds: &[u32],
     extra_artists: &[u32],
+    near: &[String],
     avoid: &HashSet<String>,
     salt: u64,
     first: bool,
@@ -131,7 +145,7 @@ pub(super) fn score(
     let mut co: HashMap<u32, f32> = HashMap::new();
     for t in seeds {
         for (o, w) in lib.co_tracks.get(t).map(Vec::as_slice).unwrap_or(&[]) {
-            *co.entry(*o).or_default() += w;
+            *co.entry(lib.face(*o)).or_default() += w;
         }
     }
     // Artist closeness to the seed, once per artist.
@@ -150,12 +164,19 @@ pub(super) fn score(
         cand.extend(lib.by_artist[*a as usize].iter().copied());
     }
     cand.extend(co.keys().copied());
-    let seed_set: HashSet<u32> = seeds.iter().copied().collect();
+    // Closest first: the closest adds the most.
+    let mut alike: HashMap<u32, f32> = HashMap::new();
+    for (i, t) in near.iter().filter_map(|id| lib.index.get(id)).enumerate() {
+        alike.entry(lib.face(*t)).or_insert(SOUNDS_ALIKE * (1.0 - 0.7 * i as f32 / near.len() as f32));
+    }
+    cand.extend(alike.keys().copied());
+    let seed_songs: HashSet<u32> = seeds.iter().map(|t| lib.tracks[*t as usize].song).collect();
+    let avoid = lib.songs_of(avoid);
     cand
         .into_iter()
         .filter(|t| {
             let tr = &lib.tracks[*t as usize];
-            tr.eligible && !avoid.contains(&tr.id) && !(seed_set.contains(t) && !first) && lib.affinity(*t) > -1.0
+            tr.eligible && taste.can_play(*t) && !avoid.contains(&tr.song) && !(seed_songs.contains(&tr.song) && !first) && lib.affinity(*t) > -1.0
         })
         .map(|t| {
             let tr = &lib.tracks[t as usize];
@@ -163,8 +184,9 @@ pub(super) fn score(
                 / (norm * (tr.tags.len() as f32).sqrt().max(1.0));
             let close = closeness(tr.artist);
             let together = (co.get(&t).copied().unwrap_or(0.0) / 2.0).min(1.0);
-            let known = if lib.familiar(t) { lean } else { 0.0 };
-            (t, 0.45 * shared + 0.35 * close + 0.25 * together + known + 0.3 * jitter(salt, t))
+            let known = if lib.familiar(t) { lean } else { 0.5 * KNOWN * tr.hit };
+            let alike = alike.get(&t).copied().unwrap_or(0.0);
+            (t, 0.45 * shared + 0.35 * close + 0.25 * together + alike + known - taste.tired(t) + 0.3 * jitter(salt, t))
         })
         .collect()
 }
@@ -191,7 +213,7 @@ pub fn suggestions(
     let mut near: Vec<u32> = own.iter().flat_map(|a| taste.similar_to(*a).iter().copied()).collect();
     near.sort_unstable();
     near.dedup();
-    let mut scored: Vec<(u32, f32)> = score(lib, taste, &seeds, &near, avoid, salt, false, LEAN_NEW)
+    let mut scored: Vec<(u32, f32)> = score(lib, taste, &seeds, &near, &[], avoid, salt, false, LEAN_NEW)
         .into_iter()
         .filter(|(t, _)| {
             let a = lib.tracks[*t as usize].artist;

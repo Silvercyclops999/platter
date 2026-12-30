@@ -42,6 +42,12 @@ const CLUSTER_JOIN: f32 = 0.3;
 /// Neighbouring artists a Daily Mix borrows fresh songs from.
 const NEIGHBOURS: usize = 8;
 const NEIGHBOUR_MIN: f32 = 0.3;
+/// How far chance moves a favourite in a day's ranking, so tomorrow's mix
+/// isn't the same thirty most played songs (affinity runs from about 1 to 6).
+const SHAKE: f32 = 2.5;
+/// What being an artist's best known song adds to a song you haven't played:
+/// a first listen starts better with it than with track nine.
+pub(super) const KNOWN: f32 = 0.4;
 const DAY_MS: i64 = 24 * 3600 * 1000;
 const ON_REPEAT_WINDOW_MS: i64 = 30 * DAY_MS;
 const NEW_WINDOW_S: i64 = 30 * 24 * 3600;
@@ -283,7 +289,25 @@ pub struct Taste {
     pub profile: TagVec,
     /// Plex similar artists of each artist, as library artists.
     similar: Vec<Vec<u32>>,
+    /// What just being heard or skipped takes off a song's radio score
+    /// ([`Taste::at`]); empty when the time doesn't matter.
+    tired: HashMap<u32, f32>,
+    /// Songs that can't play right now ([`Taste::only`]).
+    out: HashSet<u32>,
+    /// The copy that plays instead of a song's usual one ([`Taste::only`]).
+    stand_in: HashMap<u32, u32>,
 }
+
+/// Taken off a song's radio score by a play this recent: hours, points.
+const HEARD: [(i64, f32); 3] = [(4, 0.7), (24, 0.4), (72, 0.15)];
+/// Taken off by a skip in the last two weeks, fading out over them.
+const SKIPPED: f32 = 0.8;
+const SKIP_FADES_MS: i64 = 14 * DAY_MS;
+/// Each song of an artist's skipped in the last two hours takes this off
+/// all their songs, up to the most.
+const ARTIST_SKIPPED: f32 = 0.2;
+const ARTIST_SKIPPED_MOST: f32 = 0.6;
+const SITTING_MS: i64 = 2 * 3_600_000;
 
 impl Taste {
     pub fn new(lib: &Lib) -> Taste {
@@ -314,7 +338,73 @@ impl Taste {
             .iter()
             .map(|a| a.similar.iter().filter_map(|n| by_title.get(&n.trim().to_lowercase()).copied()).collect())
             .collect();
-        Taste { artist_score, artist_tags, profile, similar }
+        Taste { artist_score, artist_tags, profile, similar, tired: HashMap::new(), out: HashSet::new(), stand_in: HashMap::new() }
+    }
+
+    /// Taste as of now: songs heard in the last few days and songs just
+    /// skipped (and what else their artists made) come up less in radio.
+    pub fn at(lib: &Lib, now_ms: i64) -> Taste {
+        let mut taste = Taste::new(lib);
+        let mut skipped_artists: HashMap<u32, f32> = HashMap::new();
+        // Oldest first: the walk back stops where nothing counts any more.
+        for e in lib.plays.iter().rev() {
+            let ago = (now_ms - e.at_ms).max(0);
+            if ago > SKIP_FADES_MS {
+                break;
+            }
+            let off = if e.skipped {
+                if ago <= SITTING_MS {
+                    let a = skipped_artists.entry(lib.tracks[e.track as usize].artist).or_default();
+                    *a = (*a + ARTIST_SKIPPED).min(ARTIST_SKIPPED_MOST);
+                }
+                SKIPPED * (1.0 - ago as f32 / SKIP_FADES_MS as f32)
+            } else {
+                HEARD.iter().find(|(h, _)| ago <= h * 3_600_000).map_or(0.0, |(_, p)| *p)
+            };
+            if off > 0.0 {
+                let t = taste.tired.entry(lib.face(e.track)).or_default();
+                *t = t.max(off);
+            }
+        }
+        for (a, off) in skipped_artists {
+            for t in &lib.by_artist[a as usize] {
+                *taste.tired.entry(*t).or_default() += off;
+            }
+        }
+        taste
+    }
+
+    /// Radio from these songs alone (the ones on this device while the
+    /// server is out of reach); None for the whole library.
+    pub fn only(mut self, lib: &Lib, ids: Option<&HashSet<String>>) -> Taste {
+        if let Some(ids) = ids {
+            let here = |t: &u32| ids.contains(&lib.tracks[*t as usize].id);
+            let all = 0..lib.tracks.len() as u32;
+            // The downloaded album cut plays for the single you usually do.
+            for t in all.clone().filter(here).filter(|t| lib.tracks[*t as usize].spare) {
+                let face = lib.face(t);
+                if !here(&face) {
+                    self.stand_in.entry(face).or_insert(t);
+                }
+            }
+            self.out = all.filter(|t| !here(t) && !self.stand_in.contains_key(t)).collect();
+        }
+        self
+    }
+
+    /// Whether a song can play now ([`Taste::only`]).
+    pub fn can_play(&self, t: u32) -> bool {
+        !self.out.contains(&t)
+    }
+
+    /// The copy of this song to play now ([`Taste::only`]).
+    pub fn playing(&self, t: u32) -> u32 {
+        self.stand_in.get(&t).copied().unwrap_or(t)
+    }
+
+    /// See [`Taste::at`].
+    pub fn tired(&self, t: u32) -> f32 {
+        self.tired.get(&t).copied().unwrap_or(0.0)
     }
 
     /// Plex's similar artists of `a` that are in the library.
@@ -405,10 +495,10 @@ fn daily_mix(lib: &Lib, taste: &Taste, ctx: &Ctx, group: &[u32], n: usize, seed:
                 continue;
             }
             if own && lib.familiar(t) {
-                fav.push((t, lib.affinity(t) + jitter(seed, t)));
+                fav.push((t, lib.affinity(t) + SHAKE * jitter(seed, t)));
             } else if lib.fresh(t) {
                 let close = cosine(&track_vec(lib, t), &centroid);
-                fresh.push((t, close + if own { 0.3 } else { 0.0 } + 0.5 * jitter(seed, t)));
+                fresh.push((t, close + if own { 0.3 } else { 0.0 } + KNOWN * lib.tracks[t as usize].hit + 0.5 * jitter(seed, t)));
             }
         }
     }
@@ -457,7 +547,7 @@ pub fn discover(lib: &Lib, taste: &Taste, ctx: &Ctx) -> Option<Generated> {
             let known = taste.artist_score[a as usize] / max_score;
             let like = like[a as usize];
             let tags = cosine(&track_vec(lib, t), &taste.profile);
-            (t, 0.5 * tags + 0.3 * like.max(0.7 * known) + 0.35 * jitter(seed, t))
+            (t, 0.5 * tags + 0.3 * like.max(0.7 * known) + 0.5 * KNOWN * lib.tracks[t as usize].hit + 0.35 * jitter(seed, t))
         })
         .collect();
     if scored.is_empty() {
@@ -504,7 +594,8 @@ pub fn on_repeat(lib: &Lib, ctx: &Ctx) -> Option<Generated> {
     let since = ctx.now_ms - ON_REPEAT_WINDOW_MS;
     let mut count: HashMap<u32, (u32, i64)> = HashMap::new();
     for e in lib.plays.iter().filter(|e| !e.skipped && e.at_ms >= since) {
-        let c = count.entry(e.track).or_insert((0, 0));
+        // Any copy of a song counts for it.
+        let c = count.entry(lib.face(e.track)).or_insert((0, 0));
         c.0 += 1;
         c.1 = c.1.max(e.at_ms);
     }
@@ -526,7 +617,7 @@ pub fn rediscover(lib: &Lib, ctx: &Ctx) -> Option<Generated> {
             let tr = &lib.tracks[*t as usize];
             tr.eligible && tr.plays >= REDISCOVER_MIN_PLAYS && tr.last_played_ms.is_some_and(|l| l < before)
         })
-        .map(|t| (t, lib.affinity(t) + 0.5 * jitter(seed, t)))
+        .map(|t| (t, lib.affinity(t) + SHAKE * jitter(seed, t)))
         .collect();
     v.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     let ranked: Vec<u32> = v.into_iter().map(|(t, _)| t).collect();
@@ -542,8 +633,8 @@ fn tag_mix(lib: &Lib, ctx: &Ctx, tag: u16, kind: MixKind, color: usize, share: f
     let name = lib.tags[tag as usize].clone();
     let seed = ctx.seed ^ str_hash(&format!("tag{name}"));
     let pool: Vec<u32> = lib.by_tag[tag as usize].iter().copied().filter(|t| lib.tracks[*t as usize].eligible).collect();
-    let mut fav: Vec<(u32, f32)> = pool.iter().filter(|t| lib.familiar(**t)).map(|t| (*t, lib.affinity(*t) + jitter(seed, *t))).collect();
-    let mut fresh: Vec<(u32, f32)> = pool.iter().filter(|t| !lib.familiar(**t) && lib.tracks[**t as usize].skips < 2).map(|t| (*t, jitter(seed, *t))).collect();
+    let mut fav: Vec<(u32, f32)> = pool.iter().filter(|t| lib.familiar(**t)).map(|t| (*t, lib.affinity(*t) + SHAKE * jitter(seed, *t))).collect();
+    let mut fresh: Vec<(u32, f32)> = pool.iter().filter(|t| !lib.familiar(**t) && lib.tracks[**t as usize].skips < 2).map(|t| (*t, jitter(seed, *t) + KNOWN * lib.tracks[*t as usize].hit)).collect();
     fav.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     fresh.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     let fav: Vec<u32> = fav.into_iter().map(|(t, _)| t).collect();
@@ -625,7 +716,7 @@ pub fn daylist(lib: &Lib, ctx: &Ctx) -> Option<Generated> {
         let same_kind = (ctx.weekday(e.at_ms) >= 5) == weekend;
         let age_days = ((ctx.now_ms - e.at_ms).max(0) / DAY_MS) as f32;
         let w = if same_kind { 1.0 } else { 0.4 } * if d == 0 { 1.0 } else { 0.6 } * 0.5f32.powf(age_days / 30.0);
-        *score.entry(e.track).or_default() += w;
+        *score.entry(lib.face(e.track)).or_default() += w;
     }
     let mut fav: Vec<(u32, f32)> = score.into_iter().filter(|(t, _)| lib.tracks[*t as usize].eligible).map(|(t, s)| (t, s + 0.1 * jitter(seed, t))).collect();
     fav.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -647,7 +738,7 @@ pub fn daylist(lib: &Lib, ctx: &Ctx) -> Option<Generated> {
     }
     let lead = tag_w.into_iter().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).map(|(g, _)| g);
     let mut fresh: Vec<(u32, f32)> = match lead {
-        Some(g) => lib.by_tag[g as usize].iter().copied().filter(|t| lib.tracks[*t as usize].eligible && lib.fresh(*t)).map(|t| (t, jitter(seed, t))).collect(),
+        Some(g) => lib.by_tag[g as usize].iter().copied().filter(|t| lib.tracks[*t as usize].eligible && lib.fresh(*t)).map(|t| (t, jitter(seed, t) + KNOWN * lib.tracks[t as usize].hit)).collect(),
         None => Vec::new(),
     };
     fresh.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));

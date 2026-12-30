@@ -39,7 +39,7 @@ use serde::Serialize;
 
 use super::clock;
 use crate::db::DbHandle;
-use crate::homeside::computer::{Answers, HomeServe, Limits, NOT_CHECKED, Served, Turn, kept, request_id, too_many};
+use crate::homeside::computer::{Answers, HomeServe, Limits, NOT_CHECKED, Served, Turn, kept, only_reads, request_id, too_many, wait_for};
 use crate::homeside::link::Link;
 use crate::homeside::links::{Links, Outbox, batches};
 use crate::homeside::wire::{Apart, Msg, PROTO, SyncHello};
@@ -101,6 +101,8 @@ pub struct PeerSeen {
     pub held_keys: std::collections::BTreeSet<String>,
     /// It answers Lidarr requests for this device (its last hello).
     pub lidarr: bool,
+    /// And does a whole Lidarr job in one message (its last hello).
+    pub lidarr_asks: bool,
     /// It writes lyrics down for this device when asked (its last hello).
     pub lyrics: bool,
     /// When anything last came from it (this device's clock, ms).
@@ -424,6 +426,7 @@ impl SyncPeer {
             apart: None,
             partial: false,
             lidarr: self.offers_lidarr(),
+            lidarr_asks: self.offers_lidarr(),
             lyrics: self.offers_lyrics(),
         })))
     }
@@ -454,7 +457,7 @@ impl SyncPeer {
                 self.answers.resolve(&link.id, id, Err(message.chars().take(300).collect()));
                 Vec::new()
             }
-            m @ (Msg::Get { .. } | Msg::Write { .. }) => self.on_home_request(link, m).await,
+            m @ (Msg::Get { .. } | Msg::Write { .. } | Msg::Ask { .. }) => self.on_home_request(link, m).await,
             Msg::LyricsWant { ids } => {
                 self.on_lyrics_want(link, ids);
                 Vec::new()
@@ -545,6 +548,7 @@ impl SyncPeer {
         let catching_up = apart.is_some();
         self.set_seen(&link.id, |s| {
             s.lidarr = h.lidarr;
+            s.lidarr_asks = h.lidarr_asks;
             s.lyrics = h.lyrics;
             s.catching_up = apart;
             s.name = name.clone();
@@ -677,7 +681,7 @@ impl SyncPeer {
             vec![Msg::Failed { id, message: too_many(&name) }]
         };
         let not_set_up = || Msg::Failed { id, message: crate::homeside::computer::NOT_SET_UP.into() };
-        if matches!(m, Msg::Get { .. }) {
+        if only_reads(&m) {
             let Some(_permit) = self.limits.take(&link.id, self.d.store.now()) else { return refused() };
             return vec![home.answer(&m).await.unwrap_or_else(not_set_up)];
         }
@@ -694,7 +698,7 @@ impl SyncPeer {
             }
             Turn::Again(mut rx) => {
                 // Answered already (or being answered): the same answer.
-                let got = tokio::time::timeout(crate::homeside::route::ANSWER_WAIT, rx.wait_for(Option::is_some)).await;
+                let got = tokio::time::timeout(wait_for(&m), rx.wait_for(Option::is_some)).await;
                 match got {
                     Ok(Ok(a)) => a.clone().into_iter().collect(),
                     _ => Vec::new(),

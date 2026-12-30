@@ -510,6 +510,139 @@ async fn new_to_you_comes_from_what_is_played_most() {
     assert!(!r.d.new_to_you().await.unwrap().shown);
 }
 
+/// Best known songs by artist; an artist missing here can't be asked about.
+#[derive(Default)]
+struct Songs {
+    map: Mutex<HashMap<String, Vec<KnownSong>>>,
+    calls: Mutex<Vec<String>>,
+    slow: bool,
+}
+
+#[async_trait]
+impl CatalogueInfo for Songs {
+    async fn bio(&self, _: &str, _: &str) -> Option<CatalogueBio> {
+        None
+    }
+    async fn known_songs(&self, mbid: &str) -> AppResult<Vec<KnownSong>> {
+        // Like the real one: an answer is kept, so only the first look waits.
+        if self.slow && !self.calls.lock().iter().any(|c| c == mbid) {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+        self.calls.lock().push(mbid.to_string());
+        self.map.lock().get(mbid).cloned().ok_or_else(|| AppError::Server("down".into()))
+    }
+}
+
+fn known(titles: &[&str]) -> Vec<KnownSong> {
+    titles.iter().map(|t| KnownSong { recording: format!("rec-{t}"), title: t.to_string(), album: Some("LP".into()), duration_ms: Some(200_000), cover_release: Some(REL_A.into()) }).collect()
+}
+
+/// [`rig`]'s Discover with these songs, and a clock to turn.
+fn with_songs(r: &Rig, slow: bool) -> (Discover, Arc<Songs>, Arc<Mutex<i64>>) {
+    let songs = Arc::new(Songs { slow, ..Default::default() });
+    for (m, t) in [
+        (ARTIST, &["Tides", "Lanterns", "Slow Ferry"][..]),
+        (COLD, &["First Frost", "Weatherglass"]),
+        (FEN, &["Reeds"]),
+        (HARBOR, &["Pier Song", "Breakwater", "Gull"]),
+    ] {
+        songs.map.lock().insert(m.into(), known(t));
+    }
+    let clock = Arc::new(Mutex::new(NOW));
+    let c = clock.clone();
+    let d = Discover::new(DiscoverDeps {
+        db: r.db.clone(),
+        mb: r.mb.clone(),
+        similar: r.similar.clone(),
+        mbids: Arc::new(Mbids),
+        top: Arc::new(Top(Mutex::new(vec![RadarArtist { id: Some("ar-h".into()), name: "Harbor Sound".into() }]))),
+        info: songs.clone(),
+        requests: r.requests.clone(),
+        prefs: r.prefs.clone(),
+        lookup: r.lookup.clone(),
+        offline: r.offline.clone(),
+        clock: Arc::new(move || *c.lock()),
+    });
+    (d, songs, clock)
+}
+
+fn titles(t: &SongsToTry) -> HashSet<&str> {
+    t.songs.iter().map(|s| s.song.title.as_str()).collect()
+}
+
+#[tokio::test]
+async fn songs_to_try_are_known_songs_you_dont_have() {
+    let r = rig();
+    let (d, songs, clock) = with_songs(&r, false);
+    let t = d.songs_to_try().await.unwrap();
+    assert!(t.shown && !t.more);
+    let got = titles(&t);
+    // Two each by artists new to you, and one by an artist you play: not
+    // the one the library has.
+    assert_eq!(got, HashSet::from(["Tides", "Lanterns", "First Frost", "Weatherglass", "Reeds", "Breakwater"]), "{got:?}");
+    let by = |title: &str| t.songs.iter().find(|s| s.song.title == title).unwrap().clone();
+    assert_eq!(by("Tides").because.as_deref(), Some("Harbor Sound"));
+    assert_eq!(by("Breakwater").because, None);
+    assert_eq!(by("Tides").song.artist, "Northlight");
+    assert!(by("Tides").song.thumb.unwrap().ends_with(&format!("/release/{REL_A}/front-250")));
+    // The same list all day, without asking again.
+    let asked = songs.calls.lock().len();
+    assert_eq!(d.songs_to_try().await.unwrap(), t);
+    assert_eq!(songs.calls.lock().len(), asked);
+    // One that arrived and an artist said no to leave at once.
+    r.db.write(|c| {
+        c.execute("INSERT INTO song_index (track_id, artist_fold, title_fold, artist_id) VALUES ('t-n', 'northlight', 'tides', 'ar-n')", [])?;
+        Ok(())
+    })
+    .unwrap();
+    r.prefs.0.lock().dismissed.insert(COLD.into());
+    let now = d.songs_to_try().await.unwrap();
+    assert_eq!(titles(&now), HashSet::from(["Lanterns", "Reeds", "Breakwater"]));
+    // Tomorrow: what hasn't come up yet goes first.
+    *clock.lock() += 24 * 3600;
+    let next = d.songs_to_try().await.unwrap();
+    assert!(titles(&next).contains("Slow Ferry") && titles(&next).contains("Gull"), "{:?}", titles(&next));
+    r.prefs.0.lock().new_to_you = false;
+    assert_eq!(d.songs_to_try().await.unwrap(), SongsToTry::default());
+}
+
+#[tokio::test]
+async fn songs_to_try_keep_the_last_list_when_nobody_answers() {
+    let r = rig();
+    let (d, songs, clock) = with_songs(&r, false);
+    let t = d.songs_to_try().await.unwrap();
+    *clock.lock() += 24 * 3600;
+    let all = std::mem::take(&mut *songs.map.lock());
+    assert_eq!(titles(&d.songs_to_try().await.unwrap()), titles(&t), "ListenBrainz down");
+    r.offline.store(true, Ordering::SeqCst);
+    assert_eq!(titles(&d.songs_to_try().await.unwrap()), titles(&t), "offline");
+    // One artist answers before ListenBrainz goes quiet: not a day's list.
+    r.offline.store(false, Ordering::SeqCst);
+    songs.map.lock().insert(HARBOR.into(), all[HARBOR].clone());
+    assert_eq!(titles(&d.songs_to_try().await.unwrap()), titles(&t), "one song doesn't replace the list");
+    // Back again: the new day's list, not yesterday's for the whole day.
+    *songs.map.lock() = all;
+    assert_ne!(titles(&d.songs_to_try().await.unwrap()), titles(&t));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_look_for_songs_answers_in_parts() {
+    let r = rig();
+    let (d, _songs, _clock) = with_songs(&r, true);
+    let first = d.songs_to_try().await.unwrap();
+    assert!(first.more && !first.songs.is_empty(), "{first:?}");
+    let mut last = first.clone();
+    for _ in 0..5 {
+        if !last.more {
+            break;
+        }
+        let next = d.songs_to_try().await.unwrap();
+        assert!(next.songs.starts_with(&last.songs), "what's shown stays in place");
+        last = next;
+    }
+    assert!(!last.more && last.songs.len() == 6, "{last:?}");
+}
+
 #[tokio::test]
 async fn listenbrainz_similar_artists_are_parsed_cached_and_kept_when_down() {
     let dir = tempfile::tempdir().unwrap();

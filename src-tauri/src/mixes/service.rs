@@ -11,9 +11,10 @@
 //! the library, the listen log and the likes stay the same, so radio refills
 //! don't reload it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -40,6 +41,24 @@ impl<R: tauri::Runtime> MixEvents for tauri::AppHandle<R> {
     }
 }
 
+/// Songs a server says sound like one of its songs or artists.
+#[async_trait::async_trait]
+pub trait SoundsLike: Send + Sync {
+    /// Song ids, closest first (empty when the server can't say).
+    async fn near(&self, id: &str, n: usize) -> Vec<String>;
+}
+
+/// Songs asked for per seed, and the most seeds asked about.
+const NEAR_N: usize = 60;
+const NEAR_SEEDS: usize = 3;
+/// Radio doesn't wait longer than this for the server's picks.
+const NEAR_WAIT: Duration = Duration::from_millis(2500);
+/// Answers are kept this long, so a radio page and the radio it starts hold
+/// the same songs; a seed that got none is asked again sooner.
+const NEAR_KEEP: Duration = Duration::from_secs(60 * 60);
+const NEAR_KEEP_NONE: Duration = Duration::from_secs(5 * 60);
+const NEAR_KEPT: usize = 100;
+
 /// What a cached snapshot was built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SnapKey {
@@ -64,6 +83,10 @@ struct Inner {
     tz: AtomicI32,
     /// Hidden songs and artists (skipped by mixes, radio and autoplay).
     hidden: Mutex<crate::hidden::HiddenIds>,
+    /// Asks the music servers what sounds alike.
+    sounds: Mutex<Option<Arc<dyn SoundsLike>>>,
+    /// Their answers by seed id.
+    near: Mutex<HashMap<String, (Instant, Vec<String>)>>,
 }
 
 #[derive(Clone)]
@@ -135,12 +158,65 @@ impl MixService {
                 events: Mutex::new(None),
                 tz: AtomicI32::new(tz),
                 hidden: Mutex::new(Default::default()),
+                sounds: Mutex::new(None),
+                near: Mutex::new(HashMap::new()),
             }),
         }
     }
 
     pub fn set_events(&self, events: Arc<dyn MixEvents>) {
         *self.inner.events.lock() = Some(events);
+    }
+
+    /// Lets radio ask the music servers what sounds like a song.
+    pub fn set_sounds_like(&self, s: Arc<dyn SoundsLike>) {
+        *self.inner.sounds.lock() = Some(s);
+    }
+
+    /// Songs the server says sound like the seed, closest first. Empty when
+    /// it has none, can't be reached or takes too long.
+    async fn near(&self, seed: &Seed) -> Vec<String> {
+        let Some(sounds) = self.inner.sounds.lock().clone() else { return Vec::new() };
+        let ids: Vec<String> = match seed {
+            Seed::Track(id) => vec![id.clone()],
+            // The artist, and their best known songs for servers that only
+            // compare songs.
+            Seed::Artist(id) => {
+                let (s, artist) = (self.clone(), id.clone());
+                let songs = blocking(move || {
+                    let lib = s.lib()?;
+                    let a = lib.artists.iter().position(|a| a.id == artist);
+                    let songs = a.map(|a| radio::artist_songs(&lib, a as u32, NEAR_SEEDS - 1)).unwrap_or_default();
+                    Ok(songs.into_iter().map(|t| lib.tracks[t as usize].id.clone()).collect::<Vec<_>>())
+                })
+                .await
+                .unwrap_or_default();
+                std::iter::once(id.clone()).chain(songs).collect()
+            }
+            Seed::Tracks(ids) => ids.iter().rev().take(NEAR_SEEDS).cloned().collect(),
+        };
+        let lists = futures::future::join_all(ids.iter().map(|id| self.near_one(sounds.as_ref(), id))).await;
+        // The seeds' lists in turn, each song once.
+        let mut seen = HashSet::new();
+        let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+        (0..longest).flat_map(|i| lists.iter().filter_map(move |l| l.get(i))).filter(|id| seen.insert((*id).clone())).cloned().collect()
+    }
+
+    async fn near_one(&self, sounds: &dyn SoundsLike, id: &str) -> Vec<String> {
+        if let Some((at, list)) = self.inner.near.lock().get(id)
+            && at.elapsed() < if list.is_empty() { NEAR_KEEP_NONE } else { NEAR_KEEP }
+        {
+            return list.clone();
+        }
+        let list = tokio::time::timeout(NEAR_WAIT, sounds.near(id, NEAR_N)).await.unwrap_or_default();
+        let mut kept = self.inner.near.lock();
+        if kept.len() >= NEAR_KEPT
+            && let Some(oldest) = kept.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone())
+        {
+            kept.remove(&oldest);
+        }
+        kept.insert(id.to_string(), (Instant::now(), list.clone()));
+        list
     }
 
     /// New mix settings. Mixes are made again on the next check.
@@ -412,15 +488,21 @@ impl MixService {
         Ok(page)
     }
 
-    /// Radio songs (blocking): ids of the next `n`, none in `avoid`.
-    pub fn radio_ids(&self, seed: &Seed, avoid: &HashSet<String>, n: usize, first: bool) -> AppResult<Vec<String>> {
-        let lib = self.lib()?;
-        let taste = engine::Taste::new(&lib);
-        let salt = now_ms() as u64;
-        Ok(radio::batch(&lib, &taste, seed, avoid, n, salt, first, radio::LEAN_PLAIN)
-            .into_iter()
-            .map(|t| lib.tracks[t as usize].id.clone())
-            .collect())
+    /// Radio songs: ids of the next `n`, none in `avoid`. `only`: the songs
+    /// that can play while the server is out of reach.
+    pub async fn radio_ids(&self, seed: Seed, avoid: HashSet<String>, only: Option<HashSet<String>>, n: usize, first: bool) -> AppResult<Vec<String>> {
+        let near = if only.is_some() { Vec::new() } else { self.near(&seed).await };
+        let s = self.clone();
+        blocking(move || {
+            let lib = s.lib()?;
+            let now = now_ms();
+            let taste = engine::Taste::at(&lib, now).only(&lib, only.as_ref());
+            Ok(radio::batch(&lib, &taste, &seed, &near, &avoid, n, now as u64, first, radio::LEAN_PLAIN)
+                .into_iter()
+                .map(|t| lib.tracks[taste.playing(t) as usize].id.clone())
+                .collect())
+        })
+        .await
     }
 
     /// Smart shuffle suggestions (see [`radio::suggestions`]), as track ids.
@@ -429,14 +511,15 @@ impl MixService {
         seed_ids: &[String],
         avoid: &HashSet<String>,
         avoid_artists: &HashSet<String>,
+        only: Option<&HashSet<String>>,
         n: usize,
     ) -> AppResult<Vec<String>> {
         let lib = self.lib()?;
-        let taste = engine::Taste::new(&lib);
+        let taste = engine::Taste::at(&lib, now_ms()).only(&lib, only);
         let salt = now_ms() as u64;
         Ok(radio::suggestions(&lib, &taste, seed_ids, avoid, avoid_artists, n, salt)
             .into_iter()
-            .map(|t| lib.tracks[t as usize].id.clone())
+            .map(|t| lib.tracks[taste.playing(t) as usize].id.clone())
             .collect())
     }
 }
@@ -469,9 +552,10 @@ impl MixService {
     /// fresh each time it opens; the same `salt` gives the same page; a
     /// steering chip leans it one way).
     pub async fn radio_page(&self, seed_id: String, steer: Option<MixSteer>, salt: Option<u64>) -> AppResult<MixPage> {
+        let seed = Seed::parse(&seed_id).ok_or_else(|| AppError::Invalid(format!("not a radio: {seed_id}")))?;
+        let near = self.near(&seed).await;
         let s = self.clone();
         blocking(move || {
-            let seed = Seed::parse(&seed_id).ok_or_else(|| AppError::Invalid(format!("not a radio: {seed_id}")))?;
             let lib = s.lib()?;
             let taste = engine::Taste::new(&lib);
             let lean = match steer {
@@ -480,7 +564,7 @@ impl MixService {
                 None => radio::LEAN_PLAIN,
             };
             let salt = salt.unwrap_or_else(|| now_ms() as u64);
-            let picked = radio::batch(&lib, &taste, &seed, &HashSet::new(), radio::RADIO_PAGE_LEN, salt, true, lean);
+            let picked = radio::batch(&lib, &taste, &seed, &near, &HashSet::new(), radio::RADIO_PAGE_LEN, salt, true, lean);
             let ids: Vec<String> = picked.iter().map(|t| lib.tracks[*t as usize].id.clone()).collect();
             let familiar: std::collections::HashMap<&str, bool> =
                 picked.iter().map(|t| (lib.tracks[*t as usize].id.as_str(), lib.familiar(*t))).collect();

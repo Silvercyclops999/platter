@@ -306,10 +306,10 @@ export class MockLidarr {
   }
 
   /** Test hook: what Lidarr is doing with a request now. */
-  advance(releaseGroupId: string, state: LidarrRequestState, progress: number | null = null, message: string | null = null) {
+  advance(releaseGroupId: string, state: LidarrRequestState, progress: number | null = null, message: string | null = null, more: Partial<LidarrRequest> = {}) {
     this.requests = this.requests.map((r) =>
       r.releaseGroupId === releaseGroupId
-        ? { ...r, state, progress, message: message ?? (state === "notFound" ? "Nothing turned up on your indexers yet. Search again, or try another edition." : null) }
+        ? { ...r, state, progress, ...more, message: message ?? (state === "notFound" ? "Nothing turned up yet. Search again, or try another edition." : null) }
         : r,
     );
   }

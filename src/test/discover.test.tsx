@@ -20,6 +20,7 @@ import { ArtistPage } from "../pages/ArtistPage";
 import { DismissedArtists } from "../pages/DiscoverSettings";
 import { ImportPage } from "../pages/ImportPage";
 import { NewToYouPage, NewToYouShelf } from "../pages/NewToYou";
+import { PhoneNewToYou } from "../phone/pages/NewToYou";
 import { SearchPage, interleave } from "../pages/SearchPage";
 import { resetCatalogueCache } from "../pages/SearchCatalogue";
 import { resetArtistPhotos } from "../lib/artistPhotos";
@@ -256,10 +257,48 @@ describe("Fans also like and New to you", () => {
     expect(container).toBeEmptyDOMElement();
     render(<NewToYouPage />);
     expect(screen.getByText("New to you is off")).toBeInTheDocument();
-    // Its button turns it on right there, with no trip through Settings.
+    expect(screen.getByText(/asks ListenBrainz and MusicBrainz about those artists/), "says what it sends before it's on").toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Turn on" }));
     await waitFor(() => expect(useSettings.getState().settings?.homeNewToYou).toBe(true));
-    await waitFor(() => expect(screen.queryByText("New to you is off")).toBeNull());
+    expect(await screen.findByRole("list", { name: "New to you" }, SLOW)).toBeInTheDocument();
+  });
+
+  it("Songs to try fill in as they're found, say why, and a tap gets one", async () => {
+    await setUp({}, "ready");
+    const tap = vi.spyOn(mock, "lidarrTap").mockResolvedValue({ tap: null, needs: null, trackId: null } as never);
+    render(<NewToYouPage />);
+    const list = await screen.findByRole("list", { name: "Songs to try" }, SLOW);
+    await waitFor(() => expect(within(list).getAllByRole("listitem").length).toBe(8), SLOW);
+    expect(list.getAttribute("aria-busy")).toBe("false");
+    expect(within(list).getAllByText(`Cold Coast · like ${mock.fx.artists[0].title}`).length).toBeGreaterThan(0);
+    expect(within(list).getByText(`${mock.fx.artists[0].title} · you play them`)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "See more" }));
+    expect(within(list).getAllByRole("listitem").length).toBeGreaterThan(8);
+    await userEvent.click(within(list).getByRole("button", { name: "Paper Boats" }));
+    expect(tap).toHaveBeenCalledWith(expect.objectContaining({ title: "Paper Boats", artist: mock.fx.artists[0].title }));
+    // The first request ever is confirmed on a page: the artist's, since these don't know their album's.
+    tap.mockResolvedValue({ tap: null, needs: { kind: "firstTime", reason: "Confirm" }, trackId: null } as never);
+    await userEvent.click(within(list).getAllByRole("button", { name: "Low Tide Radio" })[0]);
+    await waitFor(() => expect(route()).toEqual({ name: "catalogueArtist", mbid: COLD }));
+    // Not interested in an artist takes their songs off too.
+    await userEvent.click(screen.getByRole("button", { name: "Not interested in Cold Coast" }));
+    await waitFor(() => expect(within(list).queryByText(/^Cold Coast/)).toBeNull());
+  });
+
+  it("without songs to try, or when looking fails, the artists still show", async () => {
+    vi.spyOn(mock, "songsToTry").mockRejectedValueOnce({ kind: "network", message: "down" });
+    render(<NewToYouPage />);
+    expect(await screen.findByRole("list", { name: "New to you" }, SLOW)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Songs to try" })).toBeNull(), SLOW);
+  });
+
+  it("the phone's page has the same songs, and turns on from there", async () => {
+    await setUp({ homeNewToYou: false }, "ready");
+    render(<PhoneNewToYou />);
+    await userEvent.click(screen.getByRole("button", { name: "Turn on" }));
+    const list = await screen.findByRole("list", { name: "Songs to try" }, SLOW);
+    await waitFor(() => expect(within(list).getAllByRole("listitem").length).toBe(10), SLOW);
+    expect(within(list).getByRole("button", { name: /^Paper Boats, song by .*a tap gets it and plays it$/ })).toBeInTheDocument();
   });
 });
 

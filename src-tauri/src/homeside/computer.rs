@@ -20,18 +20,20 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
 use tokio::sync::{oneshot, watch};
 
 use super::link::Link;
-use super::route::{self, ANSWER_WAIT};
+use super::route::{self, ANSWER_WAIT, LONG_ANSWER_WAIT};
 use super::wire::Msg;
 use crate::artistinfo::http::HttpResponse;
 use crate::error::{AppError, AppResult};
 use crate::lidarr::Lidarr;
-use crate::lidarr::api::{LidarrGet, Route};
+use crate::lidarr::api::{LOOK_EVERY_COMPUTER, LOOK_EVERY_RELAY, LidarrGet, Route};
+use crate::lidarr::homeask::HomeAsk;
 use crate::lidarr::relayed;
 use crate::lidarr::write::{LidarrWrite, WriteCall};
 use crate::plex::token::Token;
@@ -70,8 +72,26 @@ pub struct ComputerServes {
 /// The id a `Get` or `Write` carries.
 pub fn request_id(msg: &Msg) -> Option<u64> {
     match msg {
-        Msg::Get { id, .. } | Msg::Write { id, .. } => Some(*id),
+        Msg::Get { id, .. } | Msg::Write { id, .. } | Msg::Ask { id, .. } => Some(*id),
         _ => None,
+    }
+}
+
+/// Whether asking again changes nothing (so an answer isn't kept).
+pub fn only_reads(msg: &Msg) -> bool {
+    match msg {
+        Msg::Get { .. } => true,
+        Msg::Ask { ask, .. } => !matches!(**ask, HomeAsk::Send(_)),
+        _ => false,
+    }
+}
+
+/// How long the answer to a request may take.
+pub fn wait_for(msg: &Msg) -> Duration {
+    match msg {
+        Msg::Get { path, .. } if path == "/release" => LONG_ANSWER_WAIT,
+        Msg::Ask { ask, .. } => ask.wait(),
+        _ => ANSWER_WAIT,
     }
 }
 
@@ -226,7 +246,10 @@ impl HomeServe for ComputerServes {
         };
         let staging = crate::settings::load(&self.db).lidarr_staging_folder;
         // The Bridge's own checks, one code path.
-        let out = route::serve(Some(&home), &staging, msg).await?;
+        let out = match msg {
+            Msg::Ask { id, ask } => route::serve_ask(&self.lidarr, *id, ask).await,
+            m => route::serve(Some(&home), &staging, m).await?,
+        };
         tracing::debug!(kind = msg.kind(), answer = out.kind(), "home side: answered another device");
         Some(cap(scrub(out, &secrets)))
     }
@@ -347,17 +370,23 @@ pub struct ComputerRoute {
     pub link: Link,
     /// The computer's name, for messages.
     pub name: String,
+    /// It does whole jobs (its last hello).
+    pub asks: bool,
+    /// It last answered on the local network, not through the relay.
+    pub near: bool,
 }
 
 impl ComputerRoute {
-    async fn ask(&self, make: impl FnOnce(u64) -> Msg) -> AppResult<HttpResponse> {
+    async fn send(&self, make: impl FnOnce(u64) -> Msg) -> AppResult<HttpResponse> {
         let answers = &self.sync.peer.answers;
         let (id, rx) = answers.add(&self.link.id);
-        if let Err(e) = self.sync.ask_home(&self.link, &self.name, make(id)).await {
+        let msg = make(id);
+        let wait = wait_for(&msg);
+        if let Err(e) = self.sync.ask_home(&self.link, &self.name, msg).await {
             answers.drop_id(id);
             return Err(e);
         }
-        match tokio::time::timeout(ANSWER_WAIT, rx).await {
+        match tokio::time::timeout(wait, rx).await {
             Ok(Ok(Ok(r))) => Ok(r),
             Ok(Ok(Err(why))) => Err(AppError::Network(why)),
             _ => {
@@ -371,13 +400,27 @@ impl ComputerRoute {
 #[async_trait]
 impl LidarrGet for ComputerRoute {
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> AppResult<HttpResponse> {
-        let path = path.to_string();
-        let query: Vec<(String, String)> = query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        self.ask(|id| Msg::Get { id, path, query }).await
+        let (path, query) = route::owned(path, query);
+        self.send(|id| Msg::Get { id, path, query }).await
     }
 
     fn route(&self) -> Route {
         Route::Computer
+    }
+
+    fn whole_asks(&self) -> bool {
+        self.asks
+    }
+
+    async fn ask(&self, ask: &HomeAsk) -> Option<AppResult<HttpResponse>> {
+        if !self.asks {
+            return None;
+        }
+        Some(self.send(|id| Msg::Ask { id, ask: Box::new(ask.clone()) }).await)
+    }
+
+    fn pace(&self) -> Duration {
+        if self.near { LOOK_EVERY_COMPUTER } else { LOOK_EVERY_RELAY }
     }
 }
 
@@ -385,7 +428,7 @@ impl LidarrGet for ComputerRoute {
 impl LidarrWrite for ComputerRoute {
     async fn write(&self, call: &WriteCall) -> AppResult<HttpResponse> {
         let (method, path, body) = (call.method().as_str().to_string(), call.path(), call.body());
-        self.ask(|id| Msg::Write { id, method, path, body }).await
+        self.send(|id| Msg::Write { id, method, path, body }).await
     }
 
     fn route(&self) -> Route {

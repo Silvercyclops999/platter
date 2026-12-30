@@ -3431,6 +3431,8 @@ export interface LidarrRequest {
   nextSearchAt?: number | null;
   /** A waiting automatic request isn't tried before this (Lidarr's catalog doesn't list its album yet). */
   waitUntil?: number | null;
+  /** When an album that isn't out yet comes out (unix seconds): it's searched for then. */
+  comesOut?: number | null;
   /** Once imported: what Lidarr got ("FLAC, 13 tracks"), and whether it keeps looking for better. */
   grabbed?: { line: string; upgradeNote: string | null } | null;
 }
@@ -5150,6 +5152,18 @@ export interface NewArtist {
 export interface NewToYou {
   shown: boolean;
   artists: NewArtist[];
+}
+
+/** One of "Songs to try": `because` is an artist you play that led to it, null when it's by one of them. */
+export interface TrySong extends CatSong {
+  because: string | null;
+}
+
+/** `songs_to_try`. While `more`, ask again: the list goes on from here. */
+export interface SongsToTry {
+  shown: boolean;
+  songs: TrySong[];
+  more: boolean;
 }
 
 /** An album added to the Missing list by hand. */

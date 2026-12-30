@@ -33,7 +33,7 @@ use super::fanart::Fanart;
 use super::http::InfoHttp;
 use super::lastfm::Lastfm;
 use super::limit::Limiter;
-use super::listenbrainz::{LbStats, ListenBrainz};
+use super::listenbrainz::{KnownSong, LbStats, ListenBrainz};
 use super::mbdetails::{self, AlbumCredits, CreditsState, LibTrack, MbArtist, MbRelease};
 use super::merge::{self, PlexArtist, Sources};
 use super::musicbrainz::MusicBrainz;
@@ -50,6 +50,12 @@ use crate::plex::keychain::TokenStore;
 const PROBE_MBID: &str = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
 /// How long a Popular list (or "none found") is reused.
 pub const POPULAR_TTL_S: i64 = 7 * 24 * 3600;
+
+/// How long an artist's best known songs are kept for "Songs to try".
+const KNOWN_SONGS_TTL_S: i64 = 30 * 24 * 3600;
+/// "None" may only mean ListenBrainz wants a token: asked again sooner.
+const KNOWN_NONE_TTL_S: i64 = 24 * 3600;
+const KNOWN_SONGS_ROW: &str = "knownSongs";
 
 /// On/off per source (from Settings). Cheap to clone.
 #[derive(Clone)]
@@ -216,6 +222,8 @@ struct Prefetch {
     gap: Duration,
 }
 
+/// Pause between artists asked about on your own server.
+const SIMILAR_GAP: Duration = Duration::from_secs(2);
 /// Pause between prefetched artists: three a minute.
 pub const PREFETCH_GAP: Duration = Duration::from_secs(20);
 /// Artists picked for one prefetch round.
@@ -448,7 +456,7 @@ impl ArtistInfoService {
                 .inner
                 .db
                 .write_async(|c| {
-                    c.execute("DELETE FROM artist_info WHERE source = ?1 AND data IS NULL", [popular::GLOBAL_ROW])?;
+                    c.execute("DELETE FROM artist_info WHERE source IN (?1, ?2) AND data IS NULL", [popular::GLOBAL_ROW, KNOWN_SONGS_ROW])?;
                     Ok(())
                 })
                 .await;
@@ -836,6 +844,44 @@ impl ArtistInfoService {
     /// Wikidata's picture on Wikimedia Commons (found through the artist's
     /// MusicBrainz id), else TheAudioDB (the user's key, else its free
     /// tier). Cached like the other answers; None when neither has one.
+    /// The best known songs of an artist the library may not have, kept for
+    /// [`KNOWN_SONGS_TTL_S`] ("none" for a day). An error when nobody could be
+    /// asked: nothing is kept, and the next look asks again.
+    pub async fn known_songs(&self, mbid: &str) -> AppResult<Vec<KnownSong>> {
+        if !is_mbid(mbid) {
+            return Ok(Vec::new());
+        }
+        const ROW: &str = KNOWN_SONGS_ROW;
+        let key = format!("mb:{}", mbid.to_ascii_lowercase());
+        let now = now_s();
+        let k = key.clone();
+        let row = self.inner.db.read_async(move |c| cache::get(c, &k, ROW)).await?;
+        if let Some(r) = &row
+            && !r.stale(now)
+        {
+            return Ok(r.parse::<Vec<KnownSong>>().unwrap_or_default());
+        }
+        let token = if self.is_rejected(InfoSource::Listenbrainz) { None } else { self.key(InfoSource::Listenbrainz) };
+        let lb = ListenBrainz { http: self.inner.http.as_ref(), limiter: &self.inner.limits.listenbrainz, token: token.as_ref().map(|t| t.expose()) };
+        match lb.songs(mbid).await {
+            Ok(found) => {
+                let kept = found.clone();
+                self.inner.db.write_async(move |c| cache::put(c, &key, ROW, kept.as_ref(), now, if kept.is_some() { KNOWN_SONGS_TTL_S } else { KNOWN_NONE_TTL_S })).await?;
+                Ok(found.unwrap_or_default())
+            }
+            Err(e) => {
+                if e == FetchError::KeyRejected {
+                    self.reject(InfoSource::Listenbrainz);
+                }
+                // Better an old list than none.
+                match row.and_then(|r| r.parse::<Vec<KnownSong>>()) {
+                    Some(old) => Ok(old),
+                    None => Err(AppError::Server("ListenBrainz isn't answering right now.".into())),
+                }
+            }
+        }
+    }
+
     pub async fn catalogue_photo(&self, mbid: &str, name: &str) -> Option<crate::discover::CataloguePhoto> {
         use crate::discover::CataloguePhoto;
         if !is_mbid(mbid) {
@@ -1110,6 +1156,11 @@ impl ArtistInfoService {
                 match self.inner.db.read_async(|c| prefetch_targets(c, now_s())).await {
                     Ok(ids) => {
                         tracing::debug!(n = ids.len(), "popular prefetch queued");
+                        // Who's near these artists, for mixes and radio.
+                        if let Some(source) = self.inner.db.source() {
+                            let (db, ids) = (self.inner.db.clone(), ids.clone());
+                            tokio::spawn(async move { crate::db::similar::warm(&db, source.as_ref(), &ids, SIMILAR_GAP).await });
+                        }
                         self.queue_popular(ids);
                     }
                     Err(e) => tracing::debug!("popular prefetch targets: {e}"),

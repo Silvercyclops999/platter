@@ -11,7 +11,7 @@ import { Check, CircleAlert, Clock, Download, LoaderCircle, RotateCw, Search } f
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Button } from "../components/Button";
 import { backend } from "../lib/backend";
-import type { AppError, LidarrGetOutcome, LidarrRequestInput, LidarrRequestState } from "../lib/types";
+import type { AppError, LidarrGetOutcome, LidarrRequest, LidarrRequestInput, LidarrRequestState } from "../lib/types";
 import { nav } from "../stores/router";
 import { useIsGuest } from "../stores/asks";
 import { upsertRequest, useRequestFor } from "../stores/requests";
@@ -35,7 +35,7 @@ export function getLabel(state: LidarrRequestState, progress?: number | null): s
     case "requested":
       return "Requested";
     case "searching":
-      return "Looking on your indexers";
+      return "Looking for a copy";
     case "downloading":
       return progress != null ? `Downloading ${progress}%` : "Downloading";
     case "importing":
@@ -48,6 +48,16 @@ export function getLabel(state: LidarrRequestState, progress?: number | null): s
       return "Not found yet";
   }
 }
+
+/** Why a request that isn't moving waits, when it's something time fixes. */
+function waitLabel(rec: LidarrRequest | null, short: boolean): string | null {
+  if (rec?.state === "searching" && rec.comesOut) return short ? "Not out" : "Not out yet";
+  if (rec?.state === "queued" && rec.waitUntil) return short ? "Waiting" : "Not listed yet";
+  return null;
+}
+
+/** What a request that waits here says when there's nothing more to tell. */
+const QUEUED_NOTE = "Sends when Platter can reach Lidarr.";
 
 /** The short label a card's narrow pill uses (the full one is its tooltip). */
 export function getShortLabel(state: LidarrRequestState, progress?: number | null): string {
@@ -235,8 +245,8 @@ function OwnerGetButton({ album, known = null, libraryAlbumId = null, refusal = 
     );
   }
   if (state && state !== "failed") {
-    const full = getLabel(state, rec?.progress);
-    const Icon = state === "queued" ? Clock : state === "notFound" ? Search : Download;
+    const full = waitLabel(rec, false) ?? getLabel(state, rec?.progress);
+    const Icon = state === "queued" || waitLabel(rec, false) ? Clock : state === "notFound" ? Search : Download;
     return (
       <span className="get-row">
         <span
@@ -246,9 +256,9 @@ function OwnerGetButton({ album, known = null, libraryAlbumId = null, refusal = 
           aria-label={compact ? full : undefined}
         >
           <Icon size={14} aria-hidden="true" />
-          <span className="get-state__text">{compact ? getShortLabel(state, rec?.progress) : full}</span>
+          <span className="get-state__text">{compact ? (waitLabel(rec, true) ?? getShortLabel(state, rec?.progress)) : full}</span>
         </span>
-        {!compact && rec?.message && state !== "queued" && <span className="get-note">{rec.message}</span>}
+        {!compact && rec?.message && rec.message !== QUEUED_NOTE && <span className="get-note">{rec.message}</span>}
         {state === "notFound" && rec && (
           <>
             <Button size="sm" variant="secondary" icon={<RotateCw size={14} />} onClick={() => void searchAgain()} aria-label={`Search again for ${name}`}>
