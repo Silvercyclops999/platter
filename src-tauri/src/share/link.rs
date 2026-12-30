@@ -166,11 +166,18 @@ pub fn parse_open(raw: &str) -> Option<String> {
     let q = u.query()?;
     let at = if q.starts_with("url=") { Some(4) } else { q.find("&url=").map(|i| i + 5) };
     let text = match at {
-        Some(i) => percent_encoding::percent_decode_str(&q[i..]).decode_utf8_lossy().into_owned(),
+        Some(i) => {
+            // A `#` in a link that wasn't encoded ends the query; it's still the link's.
+            let rest = match u.fragment() {
+                Some(f) => format!("{}#{f}", &q[i..]),
+                None => q[i..].to_string(),
+            };
+            percent_encoding::percent_decode_str(&rest).decode_utf8_lossy().into_owned()
+        }
         None => u.query_pairs().find(|(k, _)| k == "text").map(|(_, v)| v.into_owned())?,
     };
     // Shared text can come in lines ("Listen to this" over the link).
     let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let text = text.trim();
-    (!text.is_empty() && text.len() <= MAX_OPEN_TEXT).then(|| text.to_string())
+    (!text.is_empty() && text.chars().count() <= MAX_OPEN_TEXT).then(|| text.to_string())
 }

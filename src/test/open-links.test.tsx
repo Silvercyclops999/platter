@@ -1,14 +1,16 @@
 /**
  * A music link another app sent, opened in Platter through a platter://open
  * link (the phone's share shortcut makes one): Search looks up what it
- * points at, on the computer and the phone, even when Search is already open.
+ * points at, with the player out of the way, even when Search is already open.
  */
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backend } from "../lib/backend";
 import type { MockBackend } from "../lib/mock";
 import { DEFAULT_SETTINGS, type DeepLinkOpen } from "../lib/types";
+import { usePhoneForm } from "../phone/form";
 import { PhoneSearch } from "../phone/pages/Search";
+import { usePhoneUi } from "../phone/phoneUi";
 import { linkIn, useMusicLinks } from "../stores/musicLinks";
 import { nav, useRouter } from "../stores/router";
 import { useSettings } from "../stores/settings";
@@ -58,6 +60,29 @@ describe("opening it", () => {
     const want = await mock.musicLinkFind(LINK);
     await act(() => openDeepLink(opened(LINK)));
     await waitFor(() => expect(field).toHaveValue(want.query), SLOW);
+  });
+
+  it("on the phone the player and sheets step aside so Search shows", async () => {
+    usePhoneForm.setState({ phone: true });
+    usePhoneUi.setState({ nowPlaying: true, lyrics: true, sheets: [{ kind: "queue" }] });
+    try {
+      await openDeepLink(opened(LINK));
+      expect(usePhoneUi.getState()).toMatchObject({ nowPlaying: false, lyrics: false, sheets: [] });
+      expect(route()).toEqual({ name: "search", query: LINK });
+    } finally {
+      usePhoneForm.setState({ phone: false });
+    }
+  });
+
+  it("the same link sent again after clearing the box shows again", async () => {
+    nav.go({ name: "search", query: LINK });
+    useSettings.setState({ settings: { ...DEFAULT_SETTINGS, musicLinks: false } });
+    render(<PhoneSearch />);
+    const field = screen.getByRole("searchbox", { name: "Search your library" });
+    act(() => void fireEvent.change(field, { target: { value: "" } }));
+    expect(field).toHaveValue("");
+    await act(() => openDeepLink(opened(LINK)));
+    expect(field).toHaveValue(LINK);
   });
 
   it("a link nobody knows says so on Search instead of failing quietly", async () => {

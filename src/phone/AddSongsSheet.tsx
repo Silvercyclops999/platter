@@ -21,36 +21,31 @@ export const ADD_SEARCH_LIMIT = 30;
 
 export function AddSongsSheet({ playlist }: { playlist: Playlist }) {
   const [query, setQuery] = useState("");
-  const [songs, setSongs] = useState<Track[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  // Each answer keeps the words it was for, so an old one never shows under new words.
+  const [found, setFound] = useState<{ q: string; songs: Track[]; failed: boolean } | null>(null);
   // Added while the sheet is open, so the check shows before the page reloads.
   const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
   const page = useLoad(() => backend.playlistPage(playlist.id), [playlist.id]);
   const have = new Set(page.data?.tracks.map((t) => t.id) ?? []);
+  // Until the playlist's songs are known, + waits, so nothing is added twice.
+  const ready = !!page.data;
   const seq = useRef(0);
 
   useEffect(() => {
     const q = query.trim();
     const n = ++seq.current;
-    setFailed(false);
-    if (!q) {
-      setSongs(null);
-      return;
-    }
+    if (!q) return;
     const t = setTimeout(() => {
       backend.search({ query: q, filter: "songs", limit: ADD_SEARCH_LIMIT }).then(
-        (r) => n === seq.current && setSongs(r.songs),
-        () => {
-          if (n !== seq.current) return;
-          setSongs([]);
-          setFailed(true);
-        },
+        (r) => n === seq.current && setFound({ q, songs: r.songs, failed: false }),
+        () => n === seq.current && setFound({ q, songs: [], failed: true }),
       );
     }, ADD_SEARCH_MS);
     return () => clearTimeout(t);
   }, [query]);
 
   const add = async (t: Track) => {
+    if (!ready || have.has(t.id) || added.has(t.id)) return;
     tap("success");
     setAdded((s) => new Set(s).add(t.id));
     const ok = await addNow(playlist, [t.id]);
@@ -58,6 +53,8 @@ export function AddSongsSheet({ playlist }: { playlist: Playlist }) {
   };
 
   const q = query.trim();
+  const songs = found && found.q === q ? found.songs : null;
+  const failed = !!found && found.q === q && found.failed;
   return (
     <SheetFrame title="Add to this playlist" subtitle={playlist.title} onClose={phone.pop} tall className="ph-add-songs">
       <label className="ph-field">
@@ -74,6 +71,11 @@ export function AddSongsSheet({ playlist }: { playlist: Playlist }) {
         />
       </label>
       {!q && <p className="ph-rows__note">Find songs in your library and tap + to add them.</p>}
+      {page.error && !page.data && (
+        <button type="button" className="ph-row ph-row--text" onClick={page.retry}>
+          Couldn't load this playlist's songs. Try again
+        </button>
+      )}
       {q && songs && songs.length === 0 && (
         <p className="ph-rows__note" role="status">
           {failed ? "Couldn't search right now. Try again in a moment." : `No songs match "${q}".`}
@@ -92,15 +94,15 @@ export function AddSongsSheet({ playlist }: { playlist: Playlist }) {
                     <span className="ph-row__sub">{trackArtistLine(t)}</span>
                   </span>
                 </div>
-                {already ? (
-                  <span className="ph-icon-btn ph-add-songs__done" role="img" aria-label={`${t.title} is in ${playlist.title}`}>
-                    <Check size={22} aria-hidden="true" />
-                  </span>
-                ) : (
-                  <button type="button" className="ph-icon-btn" aria-label={`Add ${t.title} to ${playlist.title}`} onClick={() => void add(t)}>
-                    <CirclePlus size={24} aria-hidden="true" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className={`ph-icon-btn ${already ? "ph-add-songs__done" : ""}`}
+                  aria-label={already ? `${t.title} is in ${playlist.title}` : `Add ${t.title} to ${playlist.title}`}
+                  aria-disabled={already || !ready}
+                  onClick={() => void add(t)}
+                >
+                  {already ? <Check size={22} aria-hidden="true" /> : <CirclePlus size={24} aria-hidden="true" />}
+                </button>
               </li>
             );
           })}

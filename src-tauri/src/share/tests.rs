@@ -473,6 +473,10 @@ async fn an_open_link_carries_another_apps_music_link_to_search() {
     assert_eq!(o.search.as_deref(), Some("Night Drive Artist"));
     let o = f.share.resolve("platter://open?url=Listen%20to%20this%0Ahttps%3A%2F%2Fx.example%2Ftrack%2F1%0A").await;
     assert_eq!(o.search.as_deref(), Some("Listen to this https://x.example/track/1"), "lines become spaces");
+    let o = f.share.resolve("platter://open?url=https://x.example/a?b=1#t=30").await;
+    assert_eq!(o.search.as_deref(), Some("https://x.example/a?b=1#t=30"), "a # stays part of the link");
+    let o = f.share.resolve(&format!("platter://open?text={}", "é".repeat(link::MAX_OPEN_TEXT))).await;
+    assert_eq!(o.status, DeepLinkStatus::Open, "the limit counts characters, not bytes");
     let o = f.share.resolve(&format!("platter://open?from=shortcut&url={sent}")).await;
     assert_eq!(o.search.as_deref(), Some(sent));
     // Nothing to look up, too much, or a broken link.

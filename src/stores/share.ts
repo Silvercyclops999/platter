@@ -14,7 +14,9 @@ import { formatDuration } from "../lib/format";
 import type { AppError, DeepLinkOpen, ShareKind } from "../lib/types";
 import { player, usePlayer } from "./player";
 import { linkIn } from "./musicLinks";
-import { nav } from "./router";
+import { nav, useRouter } from "./router";
+import { usePhoneForm } from "../phone/form";
+import { usePhoneUi } from "../phone/phoneUi";
 import { joinSession, listenAlong } from "./social";
 import { openShareLink } from "./sharing";
 import { toast, useToasts, type ToastArt } from "./toasts";
@@ -210,8 +212,14 @@ export async function openDeepLink(o: DeepLinkOpen, b: Backend = backend): Promi
     return;
   }
   if (o.search) {
-    // A music link another app sent: Search looks up what it points at.
-    nav.go({ name: "search", query: linkIn(o.search) });
+    // A music link another app sent: Search looks up what it points at. On
+    // the phone the player and any sheet step aside so Search shows, and a
+    // Search already open takes the new words even if they match its last ones.
+    if (usePhoneForm.getState().phone) usePhoneUi.setState({ nowPlaying: false, lyrics: false, sheets: [] });
+    const to = { name: "search", query: linkIn(o.search) } as const;
+    const r = useRouter.getState();
+    if (r.entries[r.index].route.name === "search") r.replace(to);
+    else nav.go(to);
     return;
   }
   if (o.status === "notInLibrary") {

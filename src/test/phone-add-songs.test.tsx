@@ -62,7 +62,7 @@ describe("adding songs to your playlist on the phone", () => {
     const list = await screen.findByRole("list", { name: "Songs found" }, SLOW);
     fireEvent.click(within(list).getAllByRole("button", { name: `Add ${other.title} to Road trip` })[0]);
     await waitFor(() => expect(add).toHaveBeenCalledWith(pl.id, [expect.any(String)]));
-    expect(await within(list).findAllByRole("img", { name: `${other.title} is in Road trip` })).not.toHaveLength(0);
+    expect(await within(list).findAllByRole("button", { name: `${other.title} is in Road trip` })).not.toHaveLength(0);
     // The sheet stays open for the next one.
     expect(screen.getByRole("searchbox", { name: "Search for songs" })).toBeInTheDocument();
   });
@@ -73,7 +73,7 @@ describe("adding songs to your playlist on the phone", () => {
     const field = await openSheet("Road trip");
     fireEvent.change(field, { target: { value: inIt.title } });
     const list = await screen.findByRole("list", { name: "Songs found" }, SLOW);
-    await waitFor(() => expect(within(list).getAllByRole("img", { name: `${inIt.title} is in Road trip` }).length).toBeGreaterThan(0), SLOW);
+    await waitFor(() => expect(within(list).getAllByRole("button", { name: `${inIt.title} is in Road trip` }).length).toBeGreaterThan(0), SLOW);
   });
 
   it("a failed add says so and offers + again", async () => {
@@ -86,6 +86,28 @@ describe("adding songs to your playlist on the phone", () => {
     fireEvent.click(within(list).getAllByRole("button", { name: `Add ${other.title} to Road trip` })[0]);
     await waitFor(() => expect(useToasts.getState().toasts.some((t) => t.kind === "error" && /Couldn't add to Road trip/.test(t.message))).toBe(true));
     expect(within(list).getAllByRole("button", { name: `Add ${other.title} to Road trip` }).length).toBeGreaterThan(0);
+  });
+
+  it("adding waits until the playlist's songs are known, and a failed load offers to try again", async () => {
+    const { pl, other } = await setUp();
+    page(pl.id);
+    const field = await openSheet("Road trip");
+    const load = vi.spyOn(mock, "playlistPage").mockRejectedValue({ kind: "network", message: "offline" });
+    const add = vi.spyOn(mock, "playlistAdd");
+    // The sheet loads the playlist on its own: close and open it again with the load failing.
+    act(() => usePhoneUi.setState({ sheets: [] }));
+    const again = await openSheet("Road trip");
+    expect(field).not.toBe(again);
+    expect(await screen.findByRole("button", { name: "Couldn't load this playlist's songs. Try again" }, SLOW)).toBeInTheDocument();
+    fireEvent.change(again, { target: { value: other.title } });
+    const list = await screen.findByRole("list", { name: "Songs found" }, SLOW);
+    const plus = within(list).getAllByRole("button", { name: `Add ${other.title} to Road trip` })[0];
+    expect(plus).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(plus);
+    expect(add).not.toHaveBeenCalled();
+    load.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: "Couldn't load this playlist's songs. Try again" }));
+    await waitFor(() => expect(within(list).getAllByRole("button", { name: `Add ${other.title} to Road trip` })[0]).toHaveAttribute("aria-disabled", "false"), SLOW);
   });
 
   it("a search that fails says so", async () => {
