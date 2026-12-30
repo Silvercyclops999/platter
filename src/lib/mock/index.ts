@@ -469,7 +469,7 @@ export class MockBackend implements Backend {
   readonly archive: MockArchive;
   /** Smooth transitions (player state). */
   private smoothFor: string | null = null;
-  /** Friend activity, follows, What's New, listening sessions (test hooks: access, guestJoins, hostGone, hostEnds, addRelease). */
+  /** Friend activity, follows, What's new, listening sessions (test hooks: access, guestJoins, hostGone, hostEnds, addRelease). */
   readonly social: MockSocial;
   /** Shared playlists and Blends (test hooks: relay, ownerOffline, memberAdds, ownerDeletes, failNextJoin, joinWaits, ring, personJoins, blendJoins). */
   readonly circle: MockCircle;

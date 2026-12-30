@@ -1,7 +1,7 @@
 /**
  * Requests ("Ask for music", docs/IPC.md `asks_*`). On a server someone
  * shares with you, Request shows where Get would and the request goes to
- * the owner; the owner sees what people asked for on What's New and says
+ * the owner; the owner sees what people asked for on What's new and says
  * yes (through Get, with every check) or no.
  */
 import { useEffect } from "react";

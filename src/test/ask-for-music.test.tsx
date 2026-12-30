@@ -1,6 +1,6 @@
 /**
  * Requests: someone the server is shared with sees Request where the owner
- * sees Get, the owner answers on What's New, and each person's choice lives
+ * sees Get, the owner answers on What's new, and each person's choice lives
  * on their row in People with access. Lidarr is never reached from the
  * asking side. Invented people and albums; the browser mock's fakes.
  */
@@ -141,7 +141,7 @@ describe("someone the server is shared with", () => {
     expect(mock.lidarr.list()).toEqual([]);
   });
 
-  it("sees their own requests on What's New", async () => {
+  it("sees their own requests on What's new", async () => {
     mock.asks.reset("guest", true);
     await setUp({ lidarrUrl: "" });
     render(<WhatsNewPage />);
@@ -155,7 +155,7 @@ describe("someone the server is shared with", () => {
 });
 
 describe("the owner", () => {
-  it("sees what people requested on What's New and answers with one tap", async () => {
+  it("sees what people requested on What's new and answers with one tap", async () => {
     mock.asks.reset("owner", true);
     render(<WhatsNewPage />);
     const section = await screen.findByRole("region", { name: "Requested" }, SLOW);
@@ -183,10 +183,10 @@ describe("the owner", () => {
   it("gets a dot on the bell for requests waiting", async () => {
     mock.asks.reset("owner", true);
     render(<WhatsNewButton />);
-    expect(await screen.findByRole("button", { name: "What's New, 3 requests waiting" }, SLOW)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "What's new, 3 requests waiting" }, SLOW)).toBeInTheDocument();
     const arrived: IncomingAsk = { ...mock.asks.incoming[0], id: "in-99", state: "requested", createdAt: Date.now() };
     mock.asks.incomingArrives(arrived);
-    expect(await screen.findByRole("button", { name: "What's New, 4 requests waiting" }, SLOW)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "What's new, 4 requests waiting" }, SLOW)).toBeInTheDocument();
   });
 
   it("chooses per person: Asks first, Straight away or Can't ask", async () => {

@@ -1,7 +1,7 @@
 /**
  * Social: the friend activity panel (rows, short times, hover play, the
  * owner-only and offline states), the Follow pill and the Followed chip,
- * What's New with its New and Earlier groups and the bell's dot, the
+ * What's new with its New and Earlier groups and the bell's dot, the
  * listening session strip (host, guest, host gone, ended, removed, relay
  * trouble), the one-time invite with its QR code, joining from an
  * invite link, the session card, and the Settings rows.
@@ -206,12 +206,12 @@ describe("following artists", () => {
   });
 });
 
-describe("What's New", () => {
+describe("What's new", () => {
   it("the bell has a dot for unseen releases that goes once the page is seen", async () => {
     render(<TopBar />);
-    const bell = screen.getByRole("button", { name: /^What's New/ });
+    const bell = screen.getByRole("button", { name: /^What's new/ });
     await waitFor(() => expect(screen.getByTestId("whats-new-dot")).toBeInTheDocument());
-    expect(bell).toHaveAccessibleName("What's New, 2 new");
+    expect(bell).toHaveAccessibleName("What's new, 2 new");
     await userEvent.click(bell);
     expect(route()).toEqual({ name: "whatsNew" });
     render(<WhatsNewPage />);

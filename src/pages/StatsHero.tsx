@@ -70,7 +70,7 @@ export function StatsHeroSkeleton() {
         <Skeleton width="60%" height={32} />
         <Skeleton width={180} height={14} style={{ marginTop: 12 }} />
       </div>
-      <Skeleton width="100%" height={220} radius="row" />
+      <Skeleton width={132} height={132} radius="row" />
     </div>
   );
 }

@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backend } from "../lib/backend";
-import { DEFAULT_SETTINGS, type SearchArgs, type SearchResults, type Track } from "../lib/types";
+import type { MockBackend } from "../lib/mock";
+import { DEFAULT_SETTINGS, type SearchArgs, type SearchHit, type SearchResults, type Track } from "../lib/types";
 import { MAX_QUERY, SearchPage } from "../pages/SearchPage";
 import { SearchBox } from "../shell/SearchBox";
 import { dropdownHits, mixedHits, typedPrefixLength } from "../shell/searchModel";
@@ -144,7 +145,33 @@ describe("results page", () => {
     spy.mockClear();
     rerender(<SearchPage query="    " />);
     expect(spy).not.toHaveBeenCalled();
-    expect(screen.getByRole("heading", { name: "Search your library" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Search" })).toBeInTheDocument();
+  });
+
+  it("with nothing typed, starts from recent searches and the library's genres", async () => {
+    useSettings.setState({ settings: { ...DEFAULT_SETTINGS } });
+    const album = (backend as MockBackend).fx.albums[0];
+    vi.spyOn(backend, "searchRecents").mockResolvedValue([{ kind: "album", album } as SearchHit]);
+    render(<SearchPage query="" />);
+    const recent = (await screen.findByRole("heading", { name: "Recent searches" })).closest("section")!;
+    expect(within(recent).getByRole("button", { name: album.title })).toBeInTheDocument();
+    const genres = (await screen.findByRole("heading", { name: "Browse your genres" })).closest("section")!;
+    await userEvent.click(within(genres).getAllByRole("button")[0]);
+    expect(useRouter.getState().entries[useRouter.getState().index].route).toMatchObject({ name: "crate", kind: "genre" });
+  });
+
+  it("keeps recent searches off the start page when they're turned off, and says what search does when there's nothing to show", async () => {
+    useSettings.setState({ settings: { ...DEFAULT_SETTINGS, searchRecents: false } });
+    const recents = vi.spyOn(backend, "searchRecents");
+    const { unmount } = render(<SearchPage query="" />);
+    await screen.findByRole("heading", { name: "Browse your genres" });
+    expect(screen.queryByRole("heading", { name: "Recent searches" })).toBeNull();
+    expect(recents).not.toHaveBeenCalled();
+    unmount();
+    // Genres can't be read either: the plain words, never a blank page.
+    vi.spyOn(backend, "crates").mockRejectedValue({ kind: "internal", message: "boom" });
+    render(<SearchPage query="" />);
+    expect(await screen.findByRole("heading", { name: "Search your library" })).toBeInTheDocument();
   });
 
   it("shows a calm message when search fails", async () => {

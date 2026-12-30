@@ -69,7 +69,7 @@ change. Long imported lists and the Missing list draw only the rows near the
 viewport, as the Library and Liked Songs already did.
 
 Settings, Library import, the smart playlist editor, the lyrics editor, the
-share card, the Plex edit dialogs, Bookmarks, What's New and the miniplayer
+share card, the Plex edit dialogs, Bookmarks, What's new and the miniplayer
 load the first time they are opened. Followed artists, listen along and
 transcription status load after the first paint. The unused JS opener package was dropped, and the
 caches for title widths and artwork colours now have a size limit.

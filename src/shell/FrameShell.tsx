@@ -245,7 +245,7 @@ function NowPlayingSpot() {
 
 /**
  * The window's own row over the page: back and forward, then the account,
- * What's New and, on Windows, the window buttons. It's the drag area.
+ * What's new and, on Windows, the window buttons. It's the drag area.
  */
 function FrameBar({ logo = false, search = false }: { logo?: boolean; search?: boolean }) {
   const canBack = useCanGoBack();

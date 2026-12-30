@@ -1257,7 +1257,7 @@ export interface Settings {
   showFriendActivity: boolean;
   /** Tell Plex what's playing now, so friends on the server see it live. */
   shareActivity: boolean;
-  /** The bell's dot for unseen releases on What's New. */
+  /** The bell's dot for unseen releases on What's new. */
   whatsNewAnnouncements: boolean;
   /** A desktop notification when a followed artist gets new music. */
   notifyNewReleases: boolean;
@@ -2725,7 +2725,7 @@ export interface FollowedArtist {
 
 export interface NewRelease {
   album: Album;
-  /** Added since What's New was last seen. */
+  /** Added since What's new was last seen. */
   new: boolean;
 }
 
@@ -4859,7 +4859,7 @@ export interface EventMap {
   "mixes://changed": null;
   /** The follow list changed. */
   "follows://changed": FollowedArtist[];
-  /** How many What's New items are unseen. */
+  /** How many What's new items are unseen. */
   "whatsnew://changed": { unseen: number };
   /** The release radar found something, or a look started or ended. */
   "radar://changed": null;

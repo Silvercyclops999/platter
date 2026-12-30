@@ -124,16 +124,14 @@
 :root[data-identity] .artist-banner::after {
   background: linear-gradient(
     180deg,
-    rgba(0, 0, 0, 0.28) 0,
-    transparent 30%,
-    transparent 45%,
-    color-mix(in srgb, var(--color-bg-raised) 70%, transparent) 80%,
+    transparent 22%,
+    color-mix(in srgb, var(--color-bg-raised) 58%, transparent) 42%,
+    color-mix(in srgb, var(--color-bg-raised) 84%, transparent) 66%,
     var(--color-bg-raised) 100%
   );
-  box-shadow: inset 0 -1px 0 var(--engrave-dark);
 }
 :root[data-identity] .artist-banner ~ .detail-body { background: none; }
-:root[data-identity="sleeve"] .artist-banner__text { text-shadow: none; }
+:root[data-identity] .artist-banner__text { text-shadow: none; }
 
 /* Big names elsewhere: set in the display face, never poster-sized. */
 :root[data-identity] .profile-head__name { font-size: clamp(36px, 5.5cqi, 56px); letter-spacing: -0.01em; line-height: 1.05; }

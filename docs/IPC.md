@@ -389,7 +389,7 @@ artists, albums and tracks in the music library), are gathered for 2 seconds
 and written straight into the cache: changed items are read again in one
 `/library/metadata/{k1},{k2},…` call, gone ones are dropped, and
 `library://changed` fires once for the batch. New albums by followed artists
-reach What's New and its notification the same way. A batch of more than 200
+reach What's new and its notification the same way. A batch of more than 200
 items (a big scan) runs an incremental sync instead, as do the socket
 connecting, missed events and a scan ending. While the socket is down an
 incremental sync runs every 15 minutes.
@@ -2244,7 +2244,7 @@ shows the copy here of each song that has one.
 `ListenOp = { op: "play" } | { op: "pause" } | { op: "next" } | { op: "previous" } | { op: "seek", ms } | { op: "add", ids } | { op: "move", from, to }`
 
 Events: `follows://changed` → `FollowedArtist[]`, `whatsnew://changed` →
-`{ unseen }` (0 while What's New announcements are off), `listen://state`
+`{ unseen }` (0 while What's new announcements are off), `listen://state`
 → `ListenView` whenever a session starts, someone joins or leaves, the
 shared queue or the relay's state changes, or it ends, and `listen://notice`
 → `{ message }` when the host turns a guest's request down.
@@ -2258,7 +2258,7 @@ token may read these, so anyone else gets `notAdmin`.
 Follows are artist ids (a library artist, or a credited artist's `credit:`
 id), kept in the sync store (the `follows` namespace, see Sync, folders and
 keys), so they travel in the sync file when it's on. A list kept by an older
-build moves over once at startup. What's New lists albums added
+build moves over once at startup. What's new lists albums added
 in the last 90 days by followed artists (credited artists bring the albums of
 songs that credit them), or everything recently added while nothing is
 followed, at most 60, newest first. `new` means added since `whats_new_seen`
@@ -4334,7 +4334,7 @@ The rest of the fields, with their defaults:
 | `goOffline` | bool, false | No network use: no requests to the server or plex.tv, no artist info, LRCLIB, share link lookups, Discord status, Listen on discovery or update checks. Health shows `offline` with the `goneOffline` banner and `cachedOnly`, so only music on this computer plays. Off reconnects as at startup. This device only. |
 | `showFriendActivity` | bool, true | The top bar's friend activity button and panel. |
 | `shareActivity` | bool, false | Send Plex now-playing timelines, so friends on the server see you live. Off (and in a private session) none go out; finished plays still reach Plex's history. |
-| `whatsNewAnnouncements` | bool, true | The bell's dot for unseen What's New items. |
+| `whatsNewAnnouncements` | bool, true | The bell's dot for unseen What's new items. |
 | `notifyNewReleases` | bool, false | A desktop notification when a followed artist gets new music in the library. This device only. |
 | `listenGuestsControl` | bool, true | "Let others change what's playing": guests in a session you host can play, pause, skip, seek and reorder. Off, they can only add songs. |
 | `listenInviteHours` | 1, 24 or 168, 24 | How long an invite works (each works once). |

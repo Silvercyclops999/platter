@@ -427,6 +427,7 @@ export function PlaylistPage({ id }: { id: string }) {
               onClick={() => openCircleDialog({ kind: "invite", playlistId: pl.id, title: pl.title })}
             />
           )}
+          {own && pl && !empty && <MixPill mixed={mixed} onToggle={mixSwitch.toggle} />}
           <IconButton
             label={`More options for ${pl?.title ?? "playlist"}`}
             size="lg"
@@ -488,11 +489,6 @@ export function PlaylistPage({ id }: { id: string }) {
               </button>
             ))}
         </div>
-        {own && pl && !empty && (
-          <div className="pl-mix-row">
-            <MixPill mixed={mixed} onToggle={mixSwitch.toggle} />
-          </div>
-        )}
         {empty && pl ? (
           !own && (
             <div className="empty-state">
