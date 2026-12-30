@@ -6,6 +6,7 @@
 //! - [`itunes`]   the iTunes Search request and reply
 //! - [`link`]     building and reading `platter://` links
 //! - [`cache`]    the `share_links` table (30 days for a found link)
+//! - [`elsewhere`] reading music links from other apps (pasted into Search)
 //! - [`commands`] Tauri commands and the deep link handler (docs/IPC.md "Sharing")
 //!
 //! A public link is found by searching the iTunes store for the song or
@@ -17,6 +18,7 @@
 pub mod cache;
 pub mod card;
 pub mod commands;
+pub mod elsewhere;
 pub mod itunes;
 pub mod link;
 pub mod matching;
@@ -296,6 +298,11 @@ impl ShareService {
         let item = self.item(kind, id).await?.ok_or_else(|| AppError::NotFound(MSG_NOT_IN_LIBRARY.into()))?;
         let tag = self.inner.server.machine_id().await.map(|m| link::server_tag(&m));
         Ok(ShareInfo { app_link: link::for_item(kind, id, at_seconds, tag.as_deref()), public: self.status(&item) })
+    }
+
+    /// What a music link from another app points at (see [`elsewhere`]).
+    pub async fn link_find(&self, text: &str) -> AppResult<elsewhere::LinkFind> {
+        elsewhere::find(self.inner.http.as_ref(), text).await
     }
 
     /// Find the public link for a released song or album.

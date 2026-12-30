@@ -221,6 +221,8 @@ describe("following gets new albums", () => {
     expect(item).toHaveAttribute("aria-checked", "false");
     await user.click(item);
     await waitFor(async () => expect((await mock.followsList())[0].justShow).toBe(true));
+    // The page says plainly that nothing comes in by itself now.
+    expect(await screen.findByText("Set to just show new releases, so nothing comes in by itself.")).toBeInTheDocument();
     menu = await openMenu(user);
     expect(within(menu).getByRole("menuitemradio", { name: "Just show new albums" })).toHaveAttribute("aria-checked", "true");
     // The second follow doesn't say it again.

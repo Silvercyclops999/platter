@@ -5,7 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tauri::State;
 
-use super::{Radar, RadarPage};
+use super::{FollowStatus, Radar, RadarPage};
 use crate::error::{AppError, AppResult};
 use crate::lidarr::ArtistMbid;
 use crate::lidarr::mbpick::Picker;
@@ -46,4 +46,11 @@ pub async fn release_radar_check(radar: State<'_, Radar>) -> AppResult<RadarPage
     let r = radar.inner().clone();
     r.check().await?;
     blocking(move || r.page()).await
+}
+
+/// Whether a followed artist's new music comes in by itself, and if not, why.
+#[tauri::command]
+pub async fn follow_status(radar: State<'_, Radar>, id: String) -> AppResult<FollowStatus> {
+    let r = radar.inner().clone();
+    blocking(move || Ok(r.follow_status(&id))).await
 }

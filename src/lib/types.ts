@@ -1001,6 +1001,8 @@ export interface Settings {
   searchSuggestions: boolean;
   /** Search forgives typos when the words as typed find little. */
   searchTypos: boolean;
+  /** A music link from another app pasted into Search is looked up and Search shows what it points at. */
+  musicLinks: boolean;
   /** Remember items opened from search (shown when the empty box is focused). */
   searchRecents: boolean;
   /** Media keys work while Platter is in the background. This device only. */
@@ -1023,6 +1025,8 @@ export interface Settings {
   notifyTrackChange: boolean;
   /** Ask before adding a song that's already in the playlist. */
   playlistAskDuplicates: boolean;
+  /** "Songs that fit": library songs in a playlist's style at the end of your own playlists. */
+  playlistFits: boolean;
   /** Name for new playlists; "#N" becomes the next free number. */
   playlistNewName: string;
   /** Artist info from Wikipedia and Wikidata. */
@@ -1483,7 +1487,7 @@ export interface Settings {
   /** New albums from followed artists are got through Lidarr (off just shows them). */
   followGet: boolean;
   /** Singles from followed artists are got too. */
-  followGetSingles: boolean;
+  followSingles: boolean;
   /** Most new albums got a day for followed artists: 1, 2, 3, 5 or 10. */
   autoRequestCap: number;
   /** Fingerprint songs on this computer and look them up on AcoustID (this device). */
@@ -1819,6 +1823,7 @@ export const DEFAULT_SETTINGS: Settings = {
   homeColourWash: true,
   searchSuggestions: true,
   searchTypos: true,
+  musicLinks: true,
   searchRecents: true,
   mediaKeys: true,
   mediaSession: true,
@@ -1830,6 +1835,7 @@ export const DEFAULT_SETTINGS: Settings = {
   volumePercent: true,
   notifyTrackChange: false,
   playlistAskDuplicates: true,
+  playlistFits: true,
   playlistNewName: "My playlist #N",
   infoWikipedia: false,
   infoLastfm: false,
@@ -2074,7 +2080,7 @@ export const DEFAULT_SETTINGS: Settings = {
   releaseRadar: false,
   radarNotify: true,
   followGet: true,
-  followGetSingles: false,
+  followSingles: true,
   autoRequestCap: 3,
   identifyBySound: false,
   soundIdScope: "untagged",
@@ -2662,6 +2668,17 @@ export interface ShareInfo {
   /** platter:// link, with ?t= when a start time was asked for. */
   appLink: string;
   public: PublicLinkState;
+}
+
+/** What a music link from another app points at (pasted into Search). */
+export interface LinkFind {
+  kind: "song" | "album" | "artist";
+  /** The song's or album's title, or the artist's name. */
+  title: string;
+  /** Empty for an artist, or when the service didn't say. */
+  artist: string;
+  /** What Search looks for. */
+  query: string;
 }
 
 /** A platter:// link that was opened (`deep_link_take`). */
@@ -3631,6 +3648,13 @@ export interface RadarItem {
 }
 
 /** `release_radar`. */
+/** follow_status: whether a followed artist's new music comes in, in words. */
+export interface FollowStatus {
+  followed: boolean;
+  getting: boolean;
+  line: string;
+}
+
 export interface RadarPage {
   /** The setting is on. */
   shown: boolean;

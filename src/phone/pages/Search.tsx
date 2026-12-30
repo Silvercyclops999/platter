@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { Art } from "../../components/Art";
 import { backend } from "../../lib/backend";
 import type { CatArtist, CatSong, SearchHit, SearchResults, Track } from "../../lib/types";
+import { LINK_FAILED, LINK_LOOKING, fromLinkText, useLinkSearch } from "../../stores/musicLinks";
 import { useSettings } from "../../stores/settings";
 import { hitInfo, hitOf, lyricQuote, mixedHits, openHit, rememberHit, subtitleWithType } from "../../shell/searchModel";
 import { useLoad } from "../../lib/useLoad";
@@ -68,7 +69,9 @@ export function PhoneSearch() {
   const [focused, setFocused] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   useKeyboardAwayOnDrag(focused, input);
-  const q = query.trim();
+  // A pasted music link: looked up, then searched for by what it points at.
+  const link = useLinkSearch(query, setQuery);
+  const q = link.isLink ? "" : query.trim();
   const offline = useApp((s) => !!s.health?.cachedOnly);
 
   useEffect(() => {
@@ -213,7 +216,17 @@ export function PhoneSearch() {
           ))}
         </div>
       )}
-      {!q && (
+      {link.isLink && (
+        <p className="ph-rows__note" role="status">
+          {link.failed ? LINK_FAILED : LINK_LOOKING}
+        </p>
+      )}
+      {q && link.from && (
+        <p className="ph-rows__note ph-search__from" role="status">
+          {fromLinkText(link.from)}
+        </p>
+      )}
+      {!q && !link.isLink && (
         <section aria-label="Recent searches">
           {recents && recents.length > 0 ? (
             <>

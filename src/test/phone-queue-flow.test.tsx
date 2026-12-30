@@ -15,7 +15,7 @@ import { usePhoneForm } from "../phone/form";
 import { SongRow } from "../phone/pages/common";
 import { PhonePage, PhoneShell } from "../phone/PhoneShell";
 import { phone, usePhoneUi } from "../phone/phoneUi";
-import { QUEUE_SWIPE_PX, SWIPE_MARK_PX, SWIPE_MAX_PX, swipeAdds, swipeFollow, swipeSide } from "../phone/rowSwipe";
+import { HOLD_PX, QUEUE_SWIPE_PX, SWIPE_MARK_PX, SWIPE_MAX_PX, holdsPage, swipeAdds, swipeFollow, swipeSide } from "../phone/rowSwipe";
 import { useLikes } from "../stores/likes";
 import { EDGE_PX } from "../phone/motion";
 import { player, queuedToast, usePlayer } from "../stores/player";
@@ -71,6 +71,13 @@ function row(t: Track) {
   return container.querySelector<HTMLLIElement>("li.ph-song")!;
 }
 
+/** A touchmove on `el` with one finger at (x, y); false when something held the page. */
+function touchMove(el: Element, x: number, y: number) {
+  const e = new Event("touchmove", { bubbles: true, cancelable: true });
+  Object.defineProperty(e, "touches", { value: [{ clientX: x, clientY: y }] });
+  return el.dispatchEvent(e);
+}
+
 /** A press at (x, y) that moves through `path` and lets go at its last point. */
 function swipe(el: Element, from: [number, number], path: [number, number][], opts: { cancel?: boolean } = {}) {
   fireEvent.pointerDown(el, { pointerId: 7, clientX: from[0], clientY: from[1], button: 0, pointerType: "touch" });
@@ -109,6 +116,55 @@ describe("swipe a song row right to queue it", () => {
     expect(add).toHaveBeenCalledWith([t.id], "end");
     expect(buzz).toHaveBeenCalledWith("success");
     await waitFor(() => expect(useToasts.getState().toasts.map((x) => x.message)).toContain("Added to queue"));
+  });
+
+  it("a swipe of 60 px is enough, a shorter one isn't", () => {
+    expect(SWIPE_MARK_PX).toBe(60);
+    expect(swipeAdds("x", 60)).toBe(true);
+    expect(swipeAdds("x", 59)).toBe(false);
+  });
+
+  it("the page is held from the first sideways moves, before the row picks a way", () => {
+    const sides = { right: true, left: true };
+    expect(holdsPage(HOLD_PX, 0, sides)).toBe(true);
+    expect(holdsPage(HOLD_PX - 1, 0, sides)).toBe(false);
+    // Clearly more sideways than up or down only.
+    expect(holdsPage(6, 5, sides)).toBe(false);
+    expect(holdsPage(8, 2, sides)).toBe(true);
+    expect(holdsPage(0, 12, sides)).toBe(false);
+    // Only a way the row acts on.
+    expect(holdsPage(8, 0, { right: false, left: true })).toBe(false);
+    expect(holdsPage(-8, 0, { right: false, left: true })).toBe(true);
+  });
+
+  it("on a touch, the list stops the page scrolling as soon as a row press heads sideways", () => {
+    const li = row(tracks()[2]);
+    const list = li.parentElement!;
+    const move = (x: number, y: number) => touchMove(list, x, y);
+    fireEvent.pointerDown(li, { pointerId: 7, clientX: 100, clientY: 300, button: 0, pointerType: "touch" });
+    // An early sideways move, well inside the 10 px the row waits for: the page is held.
+    expect(move(105, 301)).toBe(false);
+    fireEvent.pointerUp(li, { pointerId: 7, clientX: 105, clientY: 301, pointerType: "touch" });
+    // After letting go nothing is held any more.
+    expect(move(140, 300)).toBe(true);
+    // A press that heads down scrolls as usual.
+    fireEvent.pointerDown(li, { pointerId: 8, clientX: 100, clientY: 300, button: 0, pointerType: "touch" });
+    expect(move(101, 306)).toBe(true);
+    fireEvent.pointerMove(li, { pointerId: 8, clientX: 102, clientY: 330, pointerType: "touch" });
+    expect(move(110, 340)).toBe(true);
+    fireEvent.pointerUp(li, { pointerId: 8, clientX: 110, clientY: 340, pointerType: "touch" });
+  });
+
+  it("if the system takes the touch anyway, the row goes back and nothing is held or queued", () => {
+    const add = vi.spyOn(player, "addToQueue").mockResolvedValue(undefined);
+    const li = row(tracks()[2]);
+    const list = li.parentElement!;
+    fireEvent.pointerDown(li, { pointerId: 7, clientX: 100, clientY: 300, button: 0, pointerType: "touch" });
+    fireEvent.pointerMove(li, { pointerId: 7, clientX: 180, clientY: 300, pointerType: "touch" });
+    fireEvent.pointerCancel(li, { pointerId: 7, clientX: 180, clientY: 300, pointerType: "touch" });
+    expect(add).not.toHaveBeenCalled();
+    expect(li.style.getPropertyValue("--ph-swipe")).toBe("0px");
+    expect(touchMove(list, 200, 300)).toBe(true);
   });
 
   it("short of the mark, the row springs back and nothing is queued", () => {

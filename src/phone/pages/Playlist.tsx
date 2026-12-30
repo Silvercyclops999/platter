@@ -5,7 +5,7 @@
  * playlists made here, playlists shared with you and Blends open the same
  * way, each from its own page data.
  */
-import { MoreHorizontal, Pause, Play, Shuffle } from "lucide-react";
+import { CirclePlus, MoreHorizontal, Pause, Play, RotateCw, Shuffle } from "lucide-react";
 import { Art } from "../../components/Art";
 import { LikedCover } from "../../components/LikedCover";
 import { phone } from "../phoneUi";
@@ -13,7 +13,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PhoneDownload } from "../PhoneDownload";
 import { ListDownloadingFor } from "../DownloadMark";
 import { backend } from "../../lib/backend";
-import { formatLongDuration } from "../../lib/format";
+import { formatLongDuration, trackArtistLine } from "../../lib/format";
+import { usePlaylistFits } from "../../lib/usePlaylistFits";
 import type { DownloadKind, Playlist, Track } from "../../lib/types";
 import { useLoad } from "../../lib/useLoad";
 import { BlendCover } from "../../pages/BlendPage";
@@ -65,6 +66,7 @@ function PhoneOwnPlaylist({ id }: { id: string }) {
       dl={{ kind: "playlist", id: data.playlist.id }}
       play={(start, shuffle, ids) => void player.playPlaylist(data.playlist.id, start, shuffle, ids)}
       inPlaylist={(i) => ({ playlist: data.playlist, itemId: data.itemIds[i], order })}
+      footer={data.playlist.smart ? undefined : <PhoneSongsThatFit playlist={data.playlist} songCount={data.tracks.length} />}
     />
   );
 }
@@ -247,6 +249,7 @@ function SongList({
   inPlaylist,
   note,
   empty,
+  footer,
 }: {
   title: string;
   cover: ReactNode;
@@ -268,6 +271,8 @@ function SongList({
   note?: string;
   /** Said in place of the songs when there are none. */
   empty?: string;
+  /** Under the songs (Songs that fit). */
+  footer?: ReactNode;
 }) {
   const [genre, setGenre] = useState<string | null>(null);
   const genres = useMemo(() => topGenres(tracks), [tracks]);
@@ -338,6 +343,49 @@ function SongList({
           </ul>
         </ListDownloadingFor>
       )}
+      {footer}
     </div>
+  );
+}
+
+/** "Songs that fit" under your own playlist: tap one to hear it, + to add it. */
+function PhoneSongsThatFit({ playlist, songCount }: { playlist: Playlist; songCount: number }) {
+  const fits = usePlaylistFits(playlist, songCount);
+  if (!fits || !fits.songs || (fits.songs.length === 0 && !fits.offered)) return null;
+  return (
+    <section className="ph-fits" aria-labelledby="ph-fits-title" aria-busy={fits.refreshing}>
+      <h2 id="ph-fits-title" className="ph-shelf__title ph-fits__title">
+        Songs that fit
+      </h2>
+      <p className="ph-fits__sub">{fits.songs.length ? "From your library, in the style of this playlist" : "That's all for now. Refresh for others."}</p>
+      <ul className="ph-songs" aria-label="Songs that fit">
+        {fits.songs.map((t) => (
+          <li key={t.id} className="ph-song">
+            <button type="button" className="ph-song__main" onClick={() => void player.playTracks([t.id])}>
+              <Art path={t.thumb} size={48} sleeve={{ title: t.albumTitle, artist: t.artistTitle }} />
+              <span className="ph-row__text">
+                <span className="ph-row__title">{t.title}</span>
+                <span className="ph-row__sub">{trackArtistLine(t)}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="ph-icon-btn"
+              aria-label={`Add ${t.title} to ${playlist.title}`}
+              onClick={() => {
+                tap("success");
+                void fits.add(t);
+              }}
+            >
+              <CirclePlus size={24} aria-hidden="true" />
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button type="button" className="ph-chip ph-fits__refresh" disabled={fits.refreshing} onClick={() => (tap("selection"), fits.refresh())}>
+        <RotateCw size={14} aria-hidden="true" />
+        Refresh
+      </button>
+    </section>
   );
 }

@@ -72,6 +72,7 @@ import { CUSTOM_MAX, CUSTOM_MIN, SLEEP_CHOICES, cancelSleep, sameChoice, sleepLa
 import { Dialog } from "../components/Dialog";
 import { RECENT_LIMIT } from "../shell/QueuePanel";
 import { PersonFace, addedBy } from "../shell/ListenStrip";
+import { useFollowStatus } from "../stores/radar";
 import { setFollow, setJustShow, useJustShow, useSocial } from "../stores/social";
 import { SwipeUnder, useRowSwipe } from "./rowSwipe";
 
@@ -843,6 +844,8 @@ async function queueList(p: Playlist) {
 /** A followed artist whose new albums Lidarr gets: just show them instead, or unfollow. */
 function FollowingSheet({ artist }: { artist: { id: string; title: string; thumb: string | null } }) {
   const justShow = useJustShow(artist.id);
+  // Says plainly whether their new music comes in, and if not, why.
+  const status = useFollowStatus(artist.id, true);
   const act = (f: () => unknown) => () => {
     tap("selection");
     phone.closeSheets();
@@ -853,7 +856,9 @@ function FollowingSheet({ artist }: { artist: { id: string; title: string; thumb
       <Art path={artist.thumb} size={56} kind="artist" monogram={artist.title} />
       <span className="ph-row__text">
         <span className="ph-row__title">Following {artist.title}</span>
-        <span className="ph-row__sub">{justShow ? "New albums show on Release radar." : "New albums come in by themselves."}</span>
+        <span className={status && !status.getting ? "ph-row__sub ph-follow-status is-off" : "ph-row__sub ph-follow-status"}>
+          {status?.line ?? (justShow ? "New albums show on Release radar." : "New albums come in by themselves.")}
+        </span>
       </span>
     </div>
   );

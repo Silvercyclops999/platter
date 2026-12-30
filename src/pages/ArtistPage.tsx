@@ -27,6 +27,7 @@ import "./catalogue.css";
 import { useSettings } from "../stores/settings";
 import { eraRange, filterByEra, showEraCards } from "./era";
 import { usePins } from "../stores/pins";
+import { useFollowStatus } from "../stores/radar";
 import { setFollow, setJustShow, useJustShow, useSocial } from "../stores/social";
 import "../shell/social.css";
 import { player, usePlayer } from "../stores/player";
@@ -193,6 +194,7 @@ function ArtistView({ id, era: eraName }: { id: string; era?: string }) {
 
       <div className="detail-body">
         <ActionRow id={id} data={data} playing={isThisPlaying} onPlay={play} credited={credited} />
+        <FollowStatusLine id={id} />
         {era && <EraFilterChip id={id} era={era} />}
 
         {!data && (
@@ -309,6 +311,7 @@ function ActionRow({
   const getsNew = useSettings((s) => s.settings?.followGet !== false);
   const lidarrReady = useLidarrReady();
   const justShow = useJustShow(id);
+  const followStatus = useFollowStatus(id, following);
   const autoItem = following && getsNew && lidarrReady ? [{ label: "Just show new albums", checked: justShow, onSelect: () => void setJustShow(id, !justShow) }] : [];
   // Get albums: the artist's MusicBrainz id is looked up when it's picked.
   const [getMbid, setGetMbid] = useState<string | null>(null);
@@ -342,6 +345,7 @@ function ActionRow({
         className="follow-pill"
         aria-pressed={following}
         aria-label={following ? `Following ${name}` : `Follow ${name}`}
+        title={followStatus?.line}
         disabled={!artist}
         onClick={toggleFollow}
       >
@@ -388,6 +392,18 @@ function ActionRow({
         }
       />
     </div>
+  );
+}
+
+/** A followed artist whose new music doesn't come in says why, under the buttons. */
+function FollowStatusLine({ id }: { id: string }) {
+  const following = useSocial((s) => s.followIds.has(id));
+  const status = useFollowStatus(id, following);
+  if (!status || status.getting) return null;
+  return (
+    <p className="follow-status" role="status">
+      {status.line}
+    </p>
   );
 }
 

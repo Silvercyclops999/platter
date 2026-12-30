@@ -1164,3 +1164,40 @@ fn copies_and_popular_songs_come_from_the_cache() {
     assert!(may_play(&lib, "r2-al1-t0") && !may_play(&lib, "r2-al0-t0"));
     assert_eq!(lib.tracks[lib.index["r2-al1-t0"] as usize].hit, 1.0);
 }
+
+#[test]
+fn songs_that_fit_stay_in_the_playlists_style_and_skip_what_it_has() {
+    let lib = lib_of(raw(), &opts());
+    let taste = Taste::new(&lib);
+    let playlist: Vec<String> = (0..4).map(|t| format!("r0-al0-t{t}")).collect();
+    let avoid: HashSet<String> = playlist.iter().cloned().collect();
+    let picks = radio::fits(&lib, &taste, &playlist, &avoid, 8, 1);
+    assert_eq!(picks.len(), 8);
+    let ids: Vec<&str> = picks.iter().map(|t| lib.tracks[*t as usize].id.as_str()).collect();
+    assert!(ids.iter().all(|id| !avoid.contains(*id)), "nothing the playlist has: {ids:?}");
+    let rock = ids.iter().filter(|id| id.starts_with('r')).count();
+    assert!(rock * 2 > ids.len(), "mostly in the playlist's style: {ids:?}");
+    // One song once, whatever versions the library has.
+    let songs: HashSet<u32> = picks.iter().map(|t| lib.tracks[*t as usize].song).collect();
+    assert_eq!(songs.len(), picks.len());
+    // Leaving out what's shown brings new songs.
+    let mut more_avoid = avoid.clone();
+    more_avoid.extend(ids.iter().map(|s| s.to_string()));
+    let next = radio::fits(&lib, &taste, &playlist, &more_avoid, 8, 1);
+    assert!(next.iter().all(|t| !picks.contains(t)));
+    // Nothing to start from, nothing to suggest.
+    assert!(radio::fits(&lib, &taste, &[], &HashSet::new(), 8, 1).is_empty());
+}
+
+#[test]
+fn songs_that_fit_read_the_newest_additions_and_a_spread_of_the_rest() {
+    let short: Vec<String> = (0..10).map(|i| i.to_string()).collect();
+    assert_eq!(radio::fits_seeds(&short), short);
+    let long: Vec<String> = (0..500).map(|i| i.to_string()).collect();
+    let seeds = radio::fits_seeds(&long);
+    assert_eq!(seeds.len(), radio::FITS_SEEDS);
+    assert_eq!(seeds.last().unwrap(), "499");
+    assert_eq!(seeds[0], "0");
+    let set: HashSet<&String> = seeds.iter().collect();
+    assert_eq!(set.len(), seeds.len());
+}

@@ -692,7 +692,7 @@ impl Lidarr {
     pub async fn preview(&self, input: &RequestInput) -> AppResult<Preview> {
         let want = self.want(&input.artist, input.artist_id.as_deref(), input.artist_mbid.as_deref()).await;
         let library = self.library(&want).await?;
-        let group = self.picker().vet_group(&input.release_group_id, &want, &library).await?;
+        let group = self.picker().vet_group_lead(&input.release_group_id, &want, &library).await?;
         let mut p = Preview {
             release_group_id: group.id.clone(),
             title: group.title.clone(),
@@ -960,7 +960,9 @@ impl Lidarr {
         let want = self.want(&rec.artist, rec.artist_id.as_deref(), rec.artist_mbid.as_deref()).await;
         let library = self.library(&want).await?;
         let group = match dest {
-            Dest::Library => self.picker().vet_group(&rec.release_group_id, &want, &library).await?,
+            // A release they lead with others ("Artist & Guest") is theirs:
+            // Lidarr files it under the first artist credited.
+            Dest::Library => self.picker().vet_group_lead(&rec.release_group_id, &want, &library).await?,
             Dest::Staging { album_id, .. } => self.picker().vet_upgrade_group(&rec.release_group_id, &want, &library, album_id).await?,
         };
         if !self.allowed(&want, &group.id) {
@@ -1057,7 +1059,28 @@ impl Lidarr {
             rec.had = a.monitored && !own;
         }
 
-        let quick = speed == Speed::Quick && plan.existing.is_none();
+        // The album goes in on its own (with its artist when new, nothing
+        // else monitored) for a song tapped to hear now, and for an artist
+        // Lidarr has already: Lidarr lists an artist's new release only after
+        // its next refresh of them, and a single not at all when the artist's
+        // metadata profile leaves singles out, so waiting for the list would
+        // wait forever. A new artist's album that isn't listed once Lidarr has
+        // read them goes in this way on the next try, as they're known then.
+        let quick = plan.existing.is_none() && (speed == Speed::Quick || plan.in_lidarr);
+        // An artist this request added that Lidarr is still reading: adding
+        // the album now would race the refresh (its "monitor none" undoes
+        // the monitoring), so the request waits for it to end.
+        if quick && plan.in_lidarr && rec.added_artist {
+            let reading = match c.client.commands().await {
+                Ok(cmds) => cmds.iter().any(|x| x.refreshing(plan.artist.id)),
+                Err(_) => true,
+            };
+            if reading {
+                rec.state = RequestState::Queued;
+                rec.message = Some("Lidarr is still reading the artist's albums. Platter will finish the request shortly.".into());
+                return Ok(rec);
+            }
+        }
         let mut quick_album: Option<Album> = None;
         let artist_id = match (plan.in_lidarr, plan.existing.as_ref()) {
             (_, Some(a)) => a.artist_id,
