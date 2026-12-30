@@ -191,11 +191,16 @@ export function Slider({
     >
       <div className="slider__track" ref={trackRef}>
         {bufPct != null && <div className="slider__buffer" style={{ width: `${bufPct}%` }} />}
-        <div className="slider__fill" style={{ width: `${pct}%` }} />
+        {/* Moved, never resized: a bar that follows a song asks for no new layout. */}
+        <div className="slider__played">
+          <div className="slider__fill" style={{ transform: `translateX(${pct - 100}%)` }} />
+        </div>
         {marks?.map((m) => (
           <div key={m} className="slider__mark" aria-hidden="true" style={{ left: `${clamp(((m - min) / range) * 100, 0, 100)}%` }} />
         ))}
-        <div className="slider__thumb" style={{ left: `${pct}%` }} />
+        <div className="slider__at" style={{ transform: `translateX(${pct}%)` }}>
+          <div className="slider__thumb" />
+        </div>
       </div>
     </div>
   );

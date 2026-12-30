@@ -824,6 +824,7 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-lib-grid { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 14px; }
 .ph-lib-grid--round { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 12px; }
 .ph-lib-grid .ph-card-tile { width: 100%; }
+.ph-tiles-spacer { grid-column: 1 / -1; }
 .ph-lib-grid .ph-card-tile .art { width: 100% !important; height: auto !important; aspect-ratio: 1; }
 
 /* ---------------------------------------------------------------- album, playlist, artist */
@@ -1177,8 +1178,8 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-seek .slider__fill { background: var(--color-text-primary); }
 .ph-seek .slider__thumb { width: 14px; height: 14px; margin: -7px 0 0 -7px; opacity: 1; background: var(--color-text-primary); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4); transition: transform var(--ph-quick) var(--ph-ease); }
 .ph-seek .slider.is-dragging .slider__thumb { transform: scale(1.5); }
-.ph-seek .slider:not(.is-dragging) .slider__fill { transition: width 250ms linear; }
-.ph-seek .slider:not(.is-dragging) .slider__thumb { transition: left 250ms linear, transform var(--ph-quick) var(--ph-ease); }
+.ph-seek .slider:not(.is-dragging) .slider__fill,
+.ph-seek .slider:not(.is-dragging) .slider__at { transition: transform 250ms linear; }
 /* Now playing: a finer line, the played part in brass (what's playing), and a knob that always shows. */
 .ph-np .ph-seek .slider__track { height: 3px; background: color-mix(in srgb, var(--color-text-primary) 20%, transparent); }
 .ph-np .ph-seek .slider__fill { background: var(--color-playing, var(--color-accent)); }
@@ -1202,6 +1203,9 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-eq.is-paused span { animation: none; transform: scaleY(0.4); }
 @keyframes ph-eq { from { transform: scaleY(0.3); } to { transform: scaleY(1); } }
 :root[data-reduced-motion="true"] .ph-eq span { animation: none; transform: scaleY(0.6); }
+/* Out of sight, under now playing or another page, nothing keeps moving: it would only use the battery. */
+.phone :is([inert], .is-under, .is-parked) :is(.ph-eq span, .ph-marquee__text) { animation-play-state: paused; }
+.phone [inert] .ph-mini__progress-fill { transition: none; }
 /* Search: Cancel beside the field while typing. */
 .ph-search__bar { display: flex; align-items: center; gap: 8px; }
 .ph-search__bar .ph-field { flex: 1; min-width: 0; margin-bottom: 0; }
