@@ -86,7 +86,7 @@ describe("an artist you don't have", () => {
   });
 
   it("stays below a library result named exactly", async () => {
-    // A loosely matching library artist leads the phone's list; the song named exactly is the top result.
+    // The song named exactly leads, over a library artist the words only roughly fit.
     const song = { ...mock.fx.tracks[0], id: "x2", title: "Cold Coast" } as Track;
     const loose = { ...mock.fx.artists[0], id: "a-loose", title: "Coastal Cold Front" };
     vi.spyOn(mock, "search").mockResolvedValue({ songs: [song], artists: [loose], albums: [], playlists: [], top: { kind: "track", track: song }, tookMs: 1, source: "local" } as SearchResults);
@@ -95,7 +95,7 @@ describe("an artist you don't have", () => {
     await within(rest).findByRole("button", { name: "Cold Coast, artist, not in your library" }, SLOW);
     const results = screen.getByRole("region", { name: "Results" });
     const first = within(results).getAllByRole("listitem")[0];
-    expect(within(first).getByText("Coastal Cold Front")).toBeInTheDocument();
+    expect(within(first).getByText("Cold Coast")).toBeInTheDocument();
     expect(first.closest("section[aria-label='Not in your library']")).toBeNull();
   });
 });

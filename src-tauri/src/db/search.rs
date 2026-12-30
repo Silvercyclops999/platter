@@ -26,13 +26,17 @@
 //!   `NOT`, column filters and parentheses are inert.
 //! - Ranking: tier first (exact title, then title or title part prefix,
 //!   phrase, every word in the title, words in other fields, typo, missing
-//!   word), then boosts for plays, rating and recency, the query's own
+//!   word), a title and its artist both named ("low tide mara venn") just
+//!   under an exact title, then boosts for plays, rating and recency, the query's own
 //!   spelling over a variant ("tonite" puts "Tonite" above "Tonight"), a
 //!   small kind bias for the top result (artist, album, track, playlist)
 //!   and shorter titles first. The tiers where every word is in
 //!   the title sit close together, so a much played song can pass a never
 //!   played exact title; the others stay 100 apart, which plays never
 //!   cross.
+//! - Guests a title credits ("Song (feat. X)") are names, not words of the
+//!   title, so searching for X lists X's own songs before the ones X is on.
+//! - An artist's name lists their songs most played first, then best known.
 
 use std::cmp::Ordering;
 use std::time::{Duration, Instant};
@@ -444,7 +448,10 @@ pub enum Tier {
     Phrase = 3,
     /// The title, or one part of a title like "A / B", starts with the query.
     TitlePrefix = 4,
-    Exact = 5,
+    /// The whole title and who it's by (or the album it's on): "low tide
+    /// mara venn".
+    Named = 5,
+    Exact = 6,
 }
 
 /// Separators that split a title into parts ("Side A / Side B", "Song -
@@ -529,6 +536,41 @@ fn may_have_parts(title: &str) -> bool {
     title.contains(['/', '-', '\u{2013}', '\u{2014}', '+', '|', ';'])
 }
 
+/// True when the query says the whole title and, with its other words, one
+/// other field (the artist, a guest or the album): "low tide mara venn",
+/// "mara low tide". Words may come in any order; the last may be cut short.
+fn named(q: &ParsedQuery, tw: &[searchtext::Word], others: &[Vec<searchtext::Word>]) -> bool {
+    let small = |w: &str| canon(w) == "and" || searchtext::STOPWORDS.contains(&w);
+    let mut title: Vec<&str> = tw.iter().map(|w| canon(&w.text)).collect();
+    // Small words may be left out of the typed title, unless it's all small.
+    if title.iter().any(|w| !small(w)) {
+        title.retain(|w| !small(w));
+    }
+    if title.is_empty() || q.toks.len() < 2 {
+        return false;
+    }
+    let mut left: Vec<&QToken> = Vec::new();
+    for t in &q.toks {
+        match title.iter().position(|w| *w == canon(&t.text)) {
+            Some(i) => {
+                title.remove(i);
+            }
+            None if small(&t.text) => {}
+            None => left.push(t),
+        }
+    }
+    let last = q.toks.last().map(|t| t.text.as_str()).unwrap_or_default();
+    title.is_empty()
+        && !left.is_empty()
+        && others.iter().any(|o| {
+            let forms = forms_of(o);
+            left.iter().all(|t| {
+                let c = canon(&t.text);
+                forms.iter().any(|f| f == c || *f == t.text || (t.text == last && f.starts_with(last)))
+            })
+        })
+}
+
 fn judge(q: &ParsedQuery, title: &str, tw: &[searchtext::Word], others: &[Vec<searchtext::Word>]) -> (Tier, bool) {
     let t = canonical_of(tw);
     if t == q.norm {
@@ -556,6 +598,9 @@ fn judge(q: &ParsedQuery, title: &str, tw: &[searchtext::Word], others: &[Vec<se
         return (Tier::Phrase, true);
     }
     let title_forms = forms_of(tw);
+    if named(q, tw, others) {
+        return (Tier::Named, true);
+    }
     if word_hits(q, &title_forms, false).iter().all(|h| *h == Hit::Word) {
         return (Tier::WordPrefix, true);
     }
@@ -580,6 +625,7 @@ fn tier_base(tier: Tier, in_title: bool) -> f64 {
     let title = if in_title { 5.0 } else { 0.0 };
     match tier {
         Tier::Exact => 355.0,
+        Tier::Named => 340.0,
         Tier::TitlePrefix => 330.0,
         Tier::Phrase => 320.0,
         Tier::WordPrefix if in_title => 310.0,
@@ -616,9 +662,15 @@ fn rating_boost(r: Option<f32>) -> f64 {
 /// Tier, whether the title holds the match, and the spelling bonus. Each
 /// name is split into words once.
 fn rate(q: &ParsedQuery, title: &str, others: &[Option<&str>]) -> (Tier, bool, f64) {
-    let tw = words(title);
-    let ow: Vec<Vec<searchtext::Word>> = others.iter().flatten().map(|o| words(o)).collect();
-    let (t, in_title) = judge(q, title, &tw, &ow);
+    let (base, credit) = searchtext::split_credit(title);
+    let tw = words(&base);
+    let mut ow: Vec<Vec<searchtext::Word>> = others.iter().flatten().map(|o| words(o)).collect();
+    ow.extend(credit.as_deref().map(words));
+    let (mut t, mut in_title) = judge(q, &base, &tw, &ow);
+    // The title typed out with its guests ("low tide feat mara").
+    if credit.is_some() && t < Tier::TitlePrefix && !q.norm.is_empty() && canonical(title).starts_with(&q.norm) {
+        (t, in_title) = (Tier::TitlePrefix, true);
+    }
     if t < Tier::WordPrefix {
         return (t, in_title, 0.0);
     }
@@ -679,10 +731,18 @@ fn search_artists(c: &Connection, q: &ParsedQuery, fts: &str, now: i64, n: usize
     for a in rows {
         let a = a?;
         let (t, in_title, bonus) = artist_rate(q, &a.title);
-        let s = score(t, in_title, a.view_count, None, a.title.len(), now) + bonus + 3.0;
+        let s = score(t, in_title, a.view_count, None, a.title.len(), now) + bonus + artist_bias(q, t, &a.title);
         v.push(Scored { item: a, score: s });
     }
     Ok(rank(v, n))
+}
+
+/// What being an artist adds. While a word is still being typed ("rad") it's
+/// most likely a name; a whole word ("heartless") is as likely a song.
+fn artist_bias(q: &ParsedQuery, t: Tier, name: &str) -> f64 {
+    let half_typed = t == Tier::TitlePrefix
+        && q.toks.last().is_some_and(|l| !searchtext::match_forms(name).iter().any(|f| *f == l.text || f == canon(&l.text)));
+    if half_typed { 12.0 } else { 3.0 }
 }
 
 /// [`rate`] for an artist's name: a name the query spells another way it's
@@ -804,14 +864,60 @@ fn search_tracks(c: &Connection, q: &ParsedQuery, fts: &str, now: i64, n: usize,
     let mut v = Vec::new();
     for tr in rows {
         let tr = tr?;
-        let (t, in_title, bonus) = rate(
-            q,
-            &tr.title,
-            &[Some(&tr.artist_title), Some(&tr.album_title), tr.track_artist.as_deref()],
-        );
-        let s = score(t, in_title, tr.view_count, tr.last_viewed_at, tr.title.len(), now) + bonus + rating_boost(tr.user_rating) + 1.0;
+        let s = track_score(q, &tr, now);
         v.push(Scored { item: tr, score: s });
     }
+    Ok(rank(v, n))
+}
+
+fn track_score(q: &ParsedQuery, tr: &Track, now: i64) -> f64 {
+    let (t, in_title, bonus) = rate(q, &tr.title, &[Some(&tr.artist_title), Some(&tr.album_title), tr.track_artist.as_deref()]);
+    score(t, in_title, tr.view_count, tr.last_viewed_at, tr.title.len(), now) + bonus + rating_boost(tr.user_rating) + 1.0
+}
+
+/// Songs of an artist the query names that are looked at closely.
+const NAMED_SONGS: usize = 60;
+/// Boost for a song by the artist the query names, so the ones you play or
+/// the world knows come before any song they guest on, however much played.
+/// The rest of their songs mix in with those.
+const BY_THEM: f64 = 45.0;
+const BY_THEM_UNHEARD: f64 = 20.0;
+/// Most their best known song gets on top: unplayed songs come best known
+/// first, and a couple of plays still beat it.
+const BEST_KNOWN: f64 = 8.0;
+
+/// The songs of an artist the query names: played most, then best known.
+/// The index finds an artist's songs in no useful order, and only the first
+/// few hundred of them, so a big discography is read by itself.
+fn named_artist_songs(c: &Connection, q: &ParsedQuery, artist: &Artist, now: i64, n: usize) -> AppResult<Vec<Scored<Track>>> {
+    let known: std::collections::HashMap<String, f64> = match popular::global_top(c, &artist.id)? {
+        Some(top) => {
+            let len = top.songs.len().max(1) as f64;
+            let mut m = std::collections::HashMap::new();
+            for (i, s) in top.songs.iter().enumerate() {
+                m.entry(popular::normalize_title(&s.title)).or_insert(BEST_KNOWN * (1.0 - i as f64 / len));
+            }
+            m
+        }
+        None => Default::default(),
+    };
+    let known_as = |title: &str| known.get(&popular::normalize_title(title)).copied().unwrap_or(0.0);
+    let mut st = c.prepare_cached("SELECT id, title, view_count, last_viewed_at FROM tracks WHERE artist_id = ?1")?;
+    let mut songs: Vec<(String, f64)> = st
+        .query_map([&artist.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, u32>(2)?, r.get::<_, Option<i64>>(3)?)))?
+        .map(|r| r.map(|(id, title, plays, last)| (id, score(Tier::WordPrefix, false, plays, last, title.len(), now) + known_as(&title))))
+        .collect::<Result<_, _>>()?;
+    songs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    songs.truncate(NAMED_SONGS.max(n));
+    let ids: Vec<String> = songs.into_iter().map(|s| s.0).collect();
+    let v = super::queries::tracks_by_ids(c, &ids)?
+        .into_iter()
+        .map(|tr| {
+            let known = known_as(&tr.title);
+            let theirs = if tr.view_count > 0 || known > 0.0 { BY_THEM } else { BY_THEM_UNHEARD };
+            Scored { score: track_score(q, &tr, now) + theirs + known, item: tr }
+        })
+        .collect();
     Ok(rank(v, n))
 }
 
@@ -896,11 +1002,34 @@ fn run(c: &Connection, q: &ParsedQuery, fts: &str, now: i64, l: Limits) -> AppRe
     }
     if l.songs > 0 {
         f.songs = search_tracks(c, q, fts, now, l.songs, l.pool_div)?;
+        if let Some(a) = named_in(c, q, fts, now, &f.artists, l.pool_div)? {
+            let theirs = named_artist_songs(c, q, &a, now, l.songs)?;
+            merge(&mut f.songs, theirs, |t| t.id.as_str(), l.songs);
+        }
     }
     if l.playlists > 0 {
         f.playlists = search_playlists(c, q, fts, now, l.playlists, l.pool_div)?;
     }
     Ok(f)
+}
+
+/// The library artist the query names, spelled as it may be ("juice world").
+/// `found`: the artists already looked up (none on the Songs chip).
+fn named_in(c: &Connection, q: &ParsedQuery, fts: &str, now: i64, found: &[Scored<Artist>], div: i64) -> AppResult<Option<Artist>> {
+    if q.short {
+        return Ok(None);
+    }
+    let looked;
+    let list = if found.is_empty() {
+        looked = search_artists(c, q, fts, now, 3, div)?;
+        &looked[..]
+    } else {
+        found
+    };
+    Ok(list
+        .iter()
+        .find(|a| artist_rate(q, &a.item.title).0 == Tier::Exact && popular::credit_key(&a.item.id).is_none())
+        .map(|a| a.item.clone()))
 }
 
 fn merge_found(into: &mut Found, more: Found, l: Limits) {
@@ -1139,7 +1268,7 @@ pub fn rank_remote(
             .into_iter()
             .map(|a| {
                 let (t, in_title, bonus) = artist_rate(&q, &a.title);
-                let score = score(t, in_title, a.view_count, None, a.title.len(), now) + bonus + 3.0;
+                let score = score(t, in_title, a.view_count, None, a.title.len(), now) + bonus + artist_bias(&q, t, &a.title);
                 Scored { item: a, score }
             })
             .collect(),

@@ -1,6 +1,6 @@
 /**
  * Search on the phone: one field, recent searches you can remove one by
- * one, and results as you type (no submit), the top artist first. The
+ * one, and results as you type (no submit), the best match first. The
  * same folding and typo rules as on the desktop: the core does the search.
  * While only music on the phone can play, results are one list, "Songs on
  * this phone", of the songs that can, and recent songs that can't are dimmed.
@@ -9,7 +9,7 @@ import { MoreHorizontal, Search as SearchIcon, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Art } from "../../components/Art";
 import { backend } from "../../lib/backend";
-import type { CatArtist, SearchHit, SearchResults, Track } from "../../lib/types";
+import type { CatArtist, CatSong, SearchHit, SearchResults, Track } from "../../lib/types";
 import { useSettings } from "../../stores/settings";
 import { hitInfo, hitOf, lyricQuote, mixedHits, openHit, rememberHit, subtitleWithType } from "../../shell/searchModel";
 import { useLoad } from "../../lib/useLoad";
@@ -23,7 +23,7 @@ import { player, usePlayer } from "../../stores/player";
 import { PlayingBars, songCantPlay } from "./common";
 import { useApp } from "../../stores/app";
 import { useDownloads } from "../../stores/downloads";
-import { catalogueTop, hasCatalogue, hasCatalogueRows, nameMatches, playCatalogueSong, useCatalogueSearch, useTapPlays, type CatalogueResults } from "../../pages/SearchCatalogue";
+import { catalogueTop, hasCatalogue, hasCatalogueRows, nameMatches, openCatalogueSong, playCatalogueSong, useCatalogueSearch, useTapPlays, type CatalogueResults } from "../../pages/SearchCatalogue";
 import { useArtistPhoto } from "../../lib/artistPhotos";
 import { PHONE_SET_UP, lidarrNote, useGetSpots, useLidarrStatus } from "../../pages/lidarrShared";
 import { useIsGuest } from "../../stores/asks";
@@ -33,10 +33,9 @@ import "../../pages/catalogue.css";
 /** Typing settles for this long before the search runs. */
 export const SEARCH_SETTLE_MS = 150;
 
-/** The results in order: the top artist first, then the rest mixed. */
+/** The results in order: the best match first (a song when you typed its name, the artist when you typed theirs), then the rest mixed. */
 export function phoneResults(res: SearchResults): SearchHit[] {
-  const artist = res.artists[0] ? hitOf.artist(res.artists[0]) : null;
-  const top = artist ?? res.top ?? null;
+  const top = res.top ?? (res.artists[0] ? hitOf.artist(res.artists[0]) : null);
   const rest = mixedHits({ ...res, top }).filter((h) => !top || hitInfo(h)?.key !== hitInfo(top)?.key);
   return top ? [top, ...rest] : rest;
 }
@@ -436,6 +435,31 @@ function CatalogueArtistRow({ artist, get }: { artist: CatArtist; get: boolean }
   );
 }
 
+/** A song you don't have: a tap gets it and plays it, or opens its album (its artist without one) when Lidarr can't. */
+export function CatalogueSongRow({ song: s, tapPlays, sub }: { song: CatSong; tapPlays: boolean; sub?: string }) {
+  return (
+    <li className="ph-hit">
+      <button
+        type="button"
+        className="ph-row"
+        aria-label={`${s.title}, song by ${s.artist}${tapPlays ? ", a tap gets it and plays it" : ""}`}
+        onClick={() => (tapPlays ? void playCatalogueSong(s) : openCatalogueSong(s))}
+      >
+        <Art path={s.thumb} size={52} kind="album" sleeve={{ title: s.album ?? s.title, artist: s.artist }} />
+        <span className="ph-row__text">
+          <span className="ph-row__title">{s.title}</span>
+          <span className="ph-row__sub">{sub ?? [s.artist, s.album].filter(Boolean).join(" · ")}</span>
+        </span>
+        {tapPlays && (
+          <span className="sr-get-mark" aria-hidden="true">
+            Get
+          </span>
+        )}
+      </button>
+    </li>
+  );
+}
+
 /**
  * Music you don't have, under the library's results: artists first, then a
  * song plays on tap when Lidarr can get it (Get where the length would be),
@@ -457,25 +481,7 @@ function PhoneCatalogue({ c, kind, skipArtist, getSpots }: { c: CatalogueResults
           <CatalogueArtistRow key={`ar-${a.mbid}`} artist={a} get={getSpots} />
         ))}
         {songs.map((s) => (
-          <li key={`so-${s.recordingId}`} className="ph-hit">
-            <button
-              type="button"
-              className="ph-row"
-              aria-label={`${s.title}, song by ${s.artist}${tapPlays ? ", a tap gets it and plays it" : ""}`}
-              onClick={() => (tapPlays ? void playCatalogueSong(s) : s.releaseGroupId && nav.go({ name: "catalogueAlbum", id: s.releaseGroupId }))}
-            >
-              <Art path={s.thumb} size={52} kind="album" />
-              <span className="ph-row__text">
-                <span className="ph-row__title">{s.title}</span>
-                <span className="ph-row__sub">{[s.artist, s.album].filter(Boolean).join(" · ")}</span>
-              </span>
-              {tapPlays && (
-                <span className="sr-get-mark" aria-hidden="true">
-                  Get
-                </span>
-              )}
-            </button>
-          </li>
+          <CatalogueSongRow key={`so-${s.recordingId}`} song={s} tapPlays={tapPlays} />
         ))}
         {albums.map((a) => (
           <li key={`al-${a.releaseGroupId}`} className="ph-hit">

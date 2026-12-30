@@ -597,6 +597,24 @@ async fn similar_artists_are_fetched_on_demand_and_reused_for_a_week() {
     assert!(!src.similar_calls.lock().iter().any(|i| i == "nope"));
 }
 
+#[tokio::test]
+async fn similar_artists_of_the_ones_you_play_are_fetched_ahead() {
+    let t = open();
+    let src = Arc::new(FakeSource::new(sectioned_library()));
+    sync(&t.db, &src, true).await;
+    let ids: Vec<String> = ["1", "2", "nope"].map(String::from).to_vec();
+    let gap = std::time::Duration::ZERO;
+    // The server is away: one try, not one for each artist.
+    *src.fail_similar.lock() = true;
+    similar::warm(&t.db, src.as_ref(), &ids, gap).await;
+    assert_eq!(*src.similar_calls.lock(), ["1"]);
+    *src.fail_similar.lock() = false;
+    similar::warm(&t.db, src.as_ref(), &ids, gap).await;
+    assert_eq!(*src.similar_calls.lock(), ["1", "1", "2"]);
+    similar::warm(&t.db, src.as_ref(), &ids, gap).await;
+    assert_eq!(src.similar_calls.lock().len(), 3, "fresh for a week");
+}
+
 /// One track in the popular fixtures: (id, title, rating count, plays,
 /// last played, track artist line, length in seconds).
 type Pop<'a> = (&'a str, &'a str, Option<u32>, u32, Option<i64>, Option<&'a str>, u64);
@@ -2760,4 +2778,106 @@ fn home_shelves_fill_up_after_the_server_filter() {
     assert!(home.recently_added.iter().all(|a| a.id.starts_with("bbbbbbbb:")));
     let all = t.db.read(|c| super::commands::home_for(c, now_s(), view, &Default::default())).unwrap();
     assert_eq!(all.recently_added.len(), queries::HOME_ROW);
+}
+
+// ---------------------------------------------------------------- finding a song by name and artist
+
+/// Two artists: Mara Venn, and Juno Hale, who credits Mara on much played
+/// songs. Mara also has a deep catalogue nobody has played.
+fn guest_library() -> FakeLibrary {
+    let mut lib = FakeLibrary { sections: vec![fake::section("1", "u")], ..Default::default() };
+    let mara = fake::artist("1", "Mara Venn");
+    let juno = fake::artist("2", "Juno Hale");
+    let kano = fake::artist("3", "Kanora");
+    let tides = fake::album("10", "Tides", &mara, 2015, Some("album"), &[]);
+    let vault = fake::album("11", "Vault", &mara, 2018, Some("album"), &[]);
+    let hale = fake::album("12", "Hale Storm", &juno, 2016, Some("album"), &[]);
+    let kan = fake::album("13", "Kan", &kano, 2016, Some("album"), &[]);
+    let mut t = |id: &str, title: &str, al: &crate::model::Album, plays: u32| {
+        let mut tr = fake::track(id, title, al, 1, 1);
+        tr.view_count = plays;
+        lib.tracks.push(tr);
+    };
+    t("100", "Low Tide", &tides, 3);
+    t("101", "Harbour", &tides, 1);
+    t("102", "Undertow", &tides, 0);
+    t("200", "Runaway (feat. Mara Venn & Somebody)", &hale, 60);
+    t("201", "Low Tide", &hale, 40);
+    t("202", "Mara", &hale, 0);
+    t("203", "Glass (ft. Mara Venn)", &hale, 90);
+    t("300", "Kanister", &kan, 30);
+    for i in 0..400 {
+        t(&format!("9{i:03}"), &format!("Sketch {i}"), &vault, 0);
+    }
+    lib.albums = vec![tides, vault, hale, kan];
+    lib.artists = vec![mara, juno, kano];
+    lib
+}
+
+async fn guest_db() -> Db {
+    let t = open();
+    sync(&t.db, &Arc::new(FakeSource::new(guest_library())), false).await;
+    t
+}
+
+fn first_ids(db: &Db, q: &str, n: usize) -> Vec<String> {
+    search::search(&db.db, q, SearchFilter::Songs, Some(20)).unwrap().songs.iter().take(n).map(|s| s.id.clone()).collect()
+}
+
+#[tokio::test]
+async fn an_artists_name_lists_their_own_songs_before_the_ones_they_guest_on() {
+    let t = guest_db().await;
+    for q in ["mara venn", "Mara Ven"] {
+        let r = search::search(&t.db, q, SearchFilter::All, None).unwrap();
+        assert_eq!(r.top.as_ref().and_then(|h| h.artist.as_ref()).map(|a| a.id.as_str()), Some("1"), "{q}");
+    }
+    assert_eq!(first_ids(&t, "mara venn", 2), ["100", "101"], "played most first, out of 403 songs");
+    // An unplayed song the world knows comes before the other unplayed ones.
+    t.db.write(|c| {
+        let top = popular::GlobalTop::from_pairs("listenbrainz", [("Undertow".to_string(), 900u64), ("Harbour".to_string(), 10)]);
+        c.execute(
+            "INSERT INTO artist_info (artist_id, source, data, fetched_at, expires_at) VALUES ('1', ?1, ?2, 0, 0)",
+            rusqlite::params![popular::GLOBAL_ROW, serde_json::to_string(&top).unwrap()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let ids = first_ids(&t, "mara venn", 3);
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>(), ["100", "101", "102"].map(String::from).iter().collect(), "{ids:?}");
+    // The songs they guest on are still there.
+    let r = search::search(&t.db, "mara venn", SearchFilter::Songs, Some(100)).unwrap();
+    assert!(r.songs.iter().any(|s| s.id == "203"), "{:?}", song_titles(&r));
+}
+
+#[tokio::test]
+async fn a_song_and_its_artist_typed_together_find_that_song() {
+    let t = guest_db().await;
+    for q in ["low tide mara venn", "mara venn low tide", "low tide mara", "low tide by mara venn", "Low Tide - Mara Ve", "mara low tide"] {
+        let r = search::search(&t.db, q, SearchFilter::All, None).unwrap();
+        assert_eq!(r.songs.first().map(|s| s.id.as_str()), Some("100"), "{q}: {:?}", song_titles(&r));
+        assert_eq!(r.top.as_ref().and_then(|h| h.track.as_ref()).map(|s| s.id.as_str()), Some("100"), "{q}");
+    }
+    assert_eq!(first_ids(&t, "low tide juno hale", 1), ["201"]);
+    // By its guest too, and with the album's name.
+    assert_eq!(first_ids(&t, "runaway mara venn", 1), ["200"]);
+    assert_eq!(first_ids(&t, "low tide hale storm", 1), ["201"]);
+}
+
+#[tokio::test]
+async fn a_guest_in_a_title_does_not_make_it_a_worse_match() {
+    let t = guest_db().await;
+    // "Runaway (feat. ...)" is exactly "runaway".
+    let r = search::search(&t.db, "runaway", SearchFilter::All, None).unwrap();
+    assert_eq!(r.top.as_ref().and_then(|h| h.track.as_ref()).map(|s| s.id.as_str()), Some("200"));
+    // The whole title pasted in finds it.
+    assert_eq!(first_ids(&t, "Runaway (feat. Mara Venn & Somebody)", 1), ["200"]);
+    assert_eq!(first_ids(&t, "glass ft mara", 1), ["203"]);
+}
+
+#[tokio::test]
+async fn a_half_typed_name_puts_the_artist_first() {
+    let t = guest_db().await;
+    let top = |q: &str| search::search(&t.db, q, SearchFilter::All, None).unwrap().top.map(|h| h.kind);
+    assert_eq!(top("kano"), Some(SearchKind::Artist), "typing Kanora");
+    assert_eq!(top("mar"), Some(SearchKind::Artist), "Mara Venn, not the song Mara");
 }
