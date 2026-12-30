@@ -5,7 +5,7 @@
  * playlists made here, playlists shared with you and Blends open the same
  * way, each from its own page data.
  */
-import { MoreHorizontal, Pause, Play, Shuffle } from "lucide-react";
+import { GripVertical, MoreHorizontal, Pause, Play, Shuffle } from "lucide-react";
 import { Art } from "../../components/Art";
 import { LikedCover } from "../../components/LikedCover";
 import { phone } from "../phoneUi";
@@ -24,6 +24,10 @@ import { BackBar, PageFailed, PageLoading, SONG_ROW_PX, SONGS_WHOLE, SongRow, co
 import { VirtualRows } from "../../components/VirtualRows";
 import { tap } from "../bits";
 import { PhoneShuffleToggle } from "./kit";
+import { dragShift, evenTarget, useListDrag } from "../listDrag";
+import { failText } from "../../lib/errorText";
+import { toast } from "../../stores/toasts";
+import { trackArtistLine } from "../../lib/format";
 
 /** Genre pills shown. */
 export const GENRE_PILLS = 6;
@@ -45,12 +49,34 @@ export function PhonePlaylist({ id }: { id: string }) {
   return <PhoneOwnPlaylist id={id} />;
 }
 
+/** The list with the row at `from` moved to `to` (counted in the list without it). */
+export function moved<T>(list: T[], from: number, to: number): T[] {
+  const next = list.slice();
+  const [it] = next.splice(from, 1);
+  next.splice(to, 0, it);
+  return next;
+}
+
 function PhoneOwnPlaylist({ id }: { id: string }) {
-  const { data, error, retry } = useLoad(() => backend.playlistPage(id), [id]);
+  const loaded = useLoad(() => backend.playlistPage(id), [id]);
+  const { error, retry } = loaded;
   const { isContext, playing } = useContextState("playlist", id);
-  if (error && !data) return <PageFailed what="this playlist" retry={retry} framed />;
-  if (!data) return <PageLoading />;
+  // A move shows at once; the page reloads with the server's order after.
+  const [optimistic, setOptimistic] = useState<{ tracks: Track[]; itemIds: string[] } | null>(null);
+  useEffect(() => setOptimistic(null), [loaded.data]);
+  if (error && !loaded.data) return <PageFailed what="this playlist" retry={retry} framed />;
+  if (!loaded.data) return <PageLoading />;
+  const data = optimistic ? { ...loaded.data, ...optimistic } : loaded.data;
   const order = data.itemIds;
+  const reorder = (from: number, to: number) => {
+    if (from === to) return;
+    const itemIds = moved(data.itemIds, from, to);
+    setOptimistic({ tracks: moved(data.tracks, from, to), itemIds });
+    backend.playlistMove(data.playlist.id, [data.itemIds[from]], to === 0 ? null : itemIds[to - 1]).catch((e: unknown) => {
+      setOptimistic(null);
+      toast.error(failText("Couldn't move the song", e));
+    });
+  };
   return (
     <SongList
       title={data.playlist.title}
@@ -65,6 +91,7 @@ function PhoneOwnPlaylist({ id }: { id: string }) {
       dl={{ kind: "playlist", id: data.playlist.id }}
       play={(start, shuffle, ids) => void player.playPlaylist(data.playlist.id, start, shuffle, ids)}
       inPlaylist={(i) => ({ playlist: data.playlist, itemId: data.itemIds[i], order })}
+      reorder={data.playlist.smart ? undefined : reorder}
     />
   );
 }
@@ -247,7 +274,10 @@ function SongList({
   inPlaylist,
   note,
   empty,
+  reorder,
 }: {
+  /** The songs can be put in another order (a playlist of yours): Edit shows their handles. */
+  reorder?: (from: number, to: number) => void;
   title: string;
   cover: ReactNode;
   /** What kind of list this is, ahead of the count ("Smart playlist"). */
@@ -270,6 +300,10 @@ function SongList({
   empty?: string;
 }) {
   const [genre, setGenre] = useState<string | null>(null);
+  const [editOn, setEditing] = useState(false);
+  const canEdit = !!reorder && tracks.length > 1;
+  // Down to one song, there is nothing to move: Edit ends by itself.
+  const editing = editOn && canEdit;
   const genres = useMemo(() => topGenres(tracks), [tracks]);
   const rows = useMemo(() => tracks.map((t, i) => ({ t, i })).filter(({ t }) => !genre || (t.genres ?? []).includes(genre)), [tracks, genre]);
   const total = tracks.reduce((n, t) => n + t.durationMs, 0);
@@ -294,6 +328,21 @@ function SongList({
               <MoreHorizontal size={24} aria-hidden="true" />
             </button>
           )}
+          {canEdit && (
+            <button
+              type="button"
+              className={`ph-text-btn ph-playlist__edit ${editing ? "is-on" : ""}`}
+              aria-pressed={editing}
+              onClick={() => {
+                tap("selection");
+                // The order is the whole list's: a genre filter steps aside while it changes.
+                setGenre(null);
+                setEditing(!editing);
+              }}
+            >
+              {editing ? "Done" : "Edit"}
+            </button>
+          )}
         </div>
         <div className="ph-actions__right">
           {shuffle === "once" ? <ShuffleOnce ids={rows.map((r) => r.t.id)} play={(order) => play(order[0], undefined, order)} /> : shuffle}
@@ -308,7 +357,7 @@ function SongList({
           </button>
         </div>
       </div>
-      {genres.length > 1 && (
+      {genres.length > 1 && !editing && (
         <div className="ph-pills ph-pills--scroll" role="group" aria-label="Genres">
           {genres.map((g) => (
             <button key={g} type="button" className={`ph-chip ${genre === g ? "is-on" : ""}`} aria-pressed={genre === g} onClick={() => (tap("selection"), setGenre(genre === g ? null : g))}>
@@ -317,7 +366,9 @@ function SongList({
           ))}
         </div>
       )}
-      {!tracks.length && empty ? (
+      {editing && reorder ? (
+        <EditRows tracks={tracks} reorder={reorder} />
+      ) : !tracks.length && empty ? (
         <div className="ph-empty" role="status">
           <p className="ph-empty__title">{empty}</p>
         </div>
@@ -339,5 +390,75 @@ function SongList({
         </ListDownloadingFor>
       )}
     </div>
+  );
+}
+
+/**
+ * A playlist's songs in Edit: each with its handle, dragged up or down to
+ * a new place (the list scrolls by itself near the top and bottom). Taps
+ * and swipes rest meanwhile; the whole list is drawn, so a row dragged a
+ * long way never leaves the screen's list.
+ */
+function EditRows({ tracks, reorder }: { tracks: Track[]; reorder: (from: number, to: number) => void }) {
+  const list = useRef<HTMLUListElement>(null);
+  // A row keeps its key when it moves (a song in twice is told apart by which copy it is), so focus stays on it.
+  const seen = new Map<string, number>();
+  const keys = tracks.map((t) => {
+    const n = seen.get(t.id) ?? 0;
+    seen.set(t.id, n + 1);
+    return `${t.id}:${n}`;
+  });
+  const { drag, handle } = useListDrag({
+    keys: () => keys,
+    scroller: () => list.current?.closest<HTMLElement>(".ph-page") ?? null,
+    target: (from, _mid, movedPx) => evenTarget(from, movedPx, tracks.length, SONG_ROW_PX),
+    // Between the bar at the top and the player and tabs at the bottom.
+    edges: () => {
+      const page = list.current?.closest<HTMLElement>(".ph-page");
+      const r = page?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+      const bar = page?.querySelector(".ph-backbar")?.getBoundingClientRect();
+      const dock = document.querySelector(".ph-dock")?.getBoundingClientRect();
+      return { top: Math.max(r.top, bar?.bottom ?? r.top), bottom: Math.min(r.bottom, dock?.top ?? r.bottom) };
+    },
+    drop: (from, to) => {
+      if (to !== from) tap("selection");
+      reorder(from, to);
+    },
+  });
+  return (
+    <ul ref={list} className="ph-songs ph-songs--edit" aria-label="Songs, in Edit">
+      {tracks.map((t, i) => {
+        const shift = dragShift(i, drag, SONG_ROW_PX);
+        const dragging = drag?.from === i;
+        return (
+          <li
+            key={keys[i]}
+            className={`ph-song ph-song--edit ${dragging ? "is-dragging" : ""} ${drag && !dragging ? "is-making-room" : ""}`}
+            style={shift ? { transform: `translateY(${shift}px)` } : undefined}
+          >
+            <span className="ph-song__main">
+              <Art path={t.thumb} size={48} sleeve={{ title: t.albumTitle, artist: t.artistTitle }} />
+              <span className="ph-row__text">
+                <span className="ph-row__title">{t.title}</span>
+                <span className="ph-row__sub">{trackArtistLine(t)}</span>
+              </span>
+            </span>
+            <span
+              className="ph-handle"
+              role="button"
+              tabIndex={0}
+              aria-label={`Move ${t.title}`}
+              {...handle(i)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowUp" && i > 0) reorder(i, i - 1);
+                if (e.key === "ArrowDown" && i < tracks.length - 1) reorder(i, i + 1);
+              }}
+            >
+              <GripVertical size={20} aria-hidden="true" />
+            </span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

@@ -151,7 +151,12 @@ pub async fn queue_move(
     remote: State<'_, RemoteService>,
     item_id: String,
     to_index: usize,
+    next_up: Option<bool>,
 ) -> AppResult<()> {
+    // `next_up`: `to_index` counts among the "Next up" songs, and one of those stays there.
+    if next_up == Some(true) {
+        return remote.edit_queue(|| player.queue_move_in_next_up(item_id, to_index)).await;
+    }
     remote.edit_queue(|| player.queue_move(item_id, to_index)).await
 }
 

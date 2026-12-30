@@ -341,6 +341,7 @@ function HitRow({
       ref={song ? swipe.ref : undefined}
       className={`ph-hit ${song ? swipe.className : ""} ${top ? "is-top" : ""} ${dim ? "is-unplayable" : ""}`}
       aria-disabled={dim || undefined}
+      data-hold={onMore && !onRemove ? true : undefined}
       {...(song ? swipe.props : {})}
     >
       {song && <SongSwipeUnder trackId={song.id} />}
@@ -374,7 +375,7 @@ function HitRow({
       )}
       {!onRemove &&
         (onMore ? (
-          <button type="button" className="ph-icon-btn ph-hit__more" aria-label={`More for ${i.title}`} onClick={onMore}>
+          <button type="button" className="ph-icon-btn ph-hit__more" aria-label={`More for ${i.title}`} data-hold-menu onClick={onMore}>
             <MoreHorizontal size={20} aria-hidden="true" />
           </button>
         ) : (

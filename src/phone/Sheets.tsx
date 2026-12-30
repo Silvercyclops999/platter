@@ -37,7 +37,7 @@ import {
   Blend as BlendIcon,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Art } from "../components/Art";
 import { trackArtistLine } from "../lib/format";
 import { backend } from "../lib/backend";
@@ -74,6 +74,7 @@ import { RECENT_LIMIT } from "../shell/QueuePanel";
 import { PersonFace, addedBy } from "../shell/ListenStrip";
 import { setFollow, setJustShow, useJustShow, useSocial } from "../stores/social";
 import { SwipeUnder, useRowSwipe } from "./rowSwipe";
+import { dragShift, evenTarget, midsTarget, useListDrag, type ListDrag } from "./listDrag";
 
 /** How long a closed sheet takes to slide away (0 drops it at once). */
 let sheetLeaveMs = import.meta.env?.MODE === "test" ? 0 : 260;
@@ -177,11 +178,6 @@ export function dropIndex(from: number, dy: number, count: number, rowPx = QUEUE
 /** The queue sheet's two views, as on the computer. */
 type QueueTab = "queue" | "history";
 
-interface HandleDrag {
-  id: string;
-  from: number;
-  dy: number;
-}
 
 /**
  * One queue row: cover, title, artist line, and the handle that drags it.
@@ -196,33 +192,33 @@ function QueueRow({
   picked,
   drag,
   onPick,
-  onHandleDown,
-  onHandleMove,
-  onHandleUp,
-  onHandleCancel,
+  handle,
+  moveTo,
 }: {
   item: QueueItem;
   i: number;
   count: number;
   editing: boolean;
   picked: boolean;
-  drag: HandleDrag | null;
+  drag: ListDrag | null;
   onPick: () => void;
-  onHandleDown: (e: ReactPointerEvent<HTMLElement>) => void;
-  onHandleMove: (e: ReactPointerEvent<HTMLElement>) => void;
-  onHandleUp: (e: ReactPointerEvent<HTMLElement>) => void;
-  onHandleCancel: () => void;
+  handle: ReturnType<ReturnType<typeof useListDrag>["handle"]>;
+  /** Moves this row to that place in the list without it. */
+  moveTo: (to: number) => void;
 }) {
-  const dragging = drag?.id === item.itemId;
+  const dragging = drag?.from === i;
+  const shift = dragShift(i, drag, QUEUE_ROW_PX);
   // Swipe left: out of the queue, at once (as Remove from queue on the computer).
   const swipe = useRowSwipe({ left: () => void player.queueRemove(item.itemId) }, !editing && !drag);
   const t = item.track;
   return (
     <li
       ref={swipe.ref}
-      className={`ph-queue__row ${swipe.className} ${dragging ? "is-dragging" : ""}`}
+      className={`ph-queue__row ${swipe.className} ${dragging ? "is-dragging" : ""} ${drag && !dragging ? "is-making-room" : ""}`}
+      data-queue-row={i}
+      data-hold={!editing || undefined}
       {...swipe.props}
-      style={{ ...swipe.props.style, ...(dragging ? { transform: `translateY(${drag!.dy}px)` } : {}) }}
+      style={{ ...swipe.props.style, ...(shift ? { transform: `translateY(${shift}px)` } : {}) }}
     >
       <SwipeUnder right={false} left={<ListMinus size={22} />} />
       <div className="ph-queue__line">
@@ -237,7 +233,7 @@ function QueueRow({
         <AddedBy trackId={t.id} />
         {!editing && (
           // The song's sheet, with Remove from queue: the way out that isn't a swipe.
-          <button type="button" className="ph-icon-btn" aria-label={`More for ${t.title}`} onClick={() => phone.push({ kind: "track", track: t, queueItemId: item.itemId })}>
+          <button type="button" className="ph-icon-btn" aria-label={`More for ${t.title}`} data-hold-menu onClick={() => phone.push({ kind: "track", track: t, queueItemId: item.itemId })}>
             <MoreHorizontal size={20} aria-hidden="true" />
           </button>
         )}
@@ -247,17 +243,10 @@ function QueueRow({
           tabIndex={0}
           aria-label={`Move ${t.title}`}
           data-testid={`handle-${item.itemId}`}
-          onPointerDown={(e) => {
-            // The handle drags up and down; it never starts the row's swipe.
-            e.stopPropagation();
-            onHandleDown(e);
-          }}
-          onPointerMove={onHandleMove}
-          onPointerUp={onHandleUp}
-          onPointerCancel={onHandleCancel}
+          {...handle}
           onKeyDown={(e) => {
-            if (e.key === "ArrowUp" && i > 0) void player.queueMove(item.itemId, i - 1);
-            if (e.key === "ArrowDown" && i < count - 1) void player.queueMove(item.itemId, i + 1);
+            if (e.key === "ArrowUp" && i > 0) moveTo(i - 1);
+            if (e.key === "ArrowDown" && i < count - 1) moveTo(i + 1);
           }}
         >
           <GripVertical size={20} aria-hidden="true" />
@@ -318,9 +307,7 @@ export function QueueSheet() {
   const [tab, setTab] = useState<QueueTab>("queue");
   const [editing, setEditing] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [drag, setDrag] = useState<HandleDrag | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const start = useRef<{ y: number; pointer: number } | null>(null);
   const upcoming = useMemo(() => (q ? [...q.userQueue, ...q.nextUp] : []), [q]);
   const current = q?.current ?? null;
   const playing = status === "playing" || status === "loading" || status === "buffering";
@@ -358,30 +345,38 @@ export function QueueSheet() {
     setPicked(new Set());
   };
 
-  const handle = (item: QueueItem, from: number) => ({
-    onHandleDown: (e: ReactPointerEvent<HTMLElement>) => {
-      e.preventDefault();
-      e.currentTarget.setPointerCapture?.(e.pointerId);
-      start.current = { y: e.clientY, pointer: e.pointerId };
-      setDrag({ id: item.itemId, from, dy: 0 });
+  // Rows drag by their handles. A song next from the album or playlist stays
+  // there in its new place; dropped up among the added songs, it joins them.
+  const userCount = q?.userQueue.length ?? 0;
+  const panel = useRef<HTMLDivElement>(null);
+  const scroller = () => panel.current?.closest<HTMLElement>(".ph-sheet__body") ?? null;
+  const moveTo = (from: number, to: number, intoQueue: boolean) => {
+    const item = upcoming[from];
+    if (!item) return;
+    if (from < userCount) {
+      const at = Math.min(to, userCount - 1);
+      if (at !== from) void player.queueMove(item.itemId, at);
+    } else if (intoQueue) void player.queueMove(item.itemId, Math.min(to, userCount));
+    else if (to - userCount !== from - userCount) void player.queueMove(item.itemId, Math.max(0, to - userCount), true);
+  };
+  const { drag, handle } = useListDrag({
+    scroller,
+    keys: () => upcoming.map((u) => u.itemId),
+    rows: () => [...(panel.current?.querySelectorAll<HTMLElement>("[data-queue-row]") ?? [])],
+    target: (from, mid, moved, mids) => {
+      // Measured where the rows sit (the headings between them); without a layout, by whole rows.
+      const measured = mids.length === upcoming.length && new Set(mids).size === mids.length;
+      const to = measured ? midsTarget(from, mid, mids) : evenTarget(from, moved, upcoming.length, QUEUE_ROW_PX);
+      return from < userCount ? Math.min(to, userCount - 1) : to;
     },
-    onHandleMove: (e: ReactPointerEvent<HTMLElement>) => {
-      if (!drag || start.current?.pointer !== e.pointerId) return;
-      setDrag({ ...drag, dy: e.clientY - start.current.y });
-    },
-    onHandleUp: (e: ReactPointerEvent<HTMLElement>) => {
-      if (!drag || start.current?.pointer !== e.pointerId) return;
-      const to = dropIndex(drag.from, e.clientY - start.current.y, upcoming.length);
-      start.current = null;
-      setDrag(null);
-      if (to !== drag.from) {
-        tap("selection");
-        void player.queueMove(drag.id, to);
-      }
-    },
-    onHandleCancel: () => {
-      start.current = null;
-      setDrag(null);
+    drop: (from, to, mid) => {
+      // A song from the album or playlist dropped above its heading joins the added songs.
+      const head = panel.current?.querySelector<HTMLElement>("#ph-q-next");
+      const box = scroller();
+      const headY = head && box ? head.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop : Infinity;
+      const intoQueue = from >= userCount && userCount > 0 && (to < userCount || mid < headY);
+      if (to !== from || intoQueue) tap("selection");
+      moveTo(from, to, intoQueue);
     },
   });
   const row = (item: QueueItem, i: number) => (
@@ -394,7 +389,8 @@ export function QueueSheet() {
       picked={picked.has(item.itemId)}
       drag={drag}
       onPick={() => toggle(item.itemId)}
-      {...handle(item, i)}
+      handle={handle(i)}
+      moveTo={(to) => moveTo(i, to, false)}
     />
   );
 
@@ -473,7 +469,7 @@ export function QueueSheet() {
           ))}
         </div>
       )}
-      <div id="ph-queue-panel" role="tabpanel" aria-labelledby={`ph-queue-tab-${tab}`}>
+      <div ref={panel} id="ph-queue-panel" role="tabpanel" aria-labelledby={`ph-queue-tab-${tab}`}>
         {tab === "queue" ? (
           <>
             <section aria-labelledby="ph-q-now">

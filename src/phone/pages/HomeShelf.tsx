@@ -1,4 +1,5 @@
 /** A Home shelf's Show all on the phone: the shelf's full list, two across. Offline, only what can play. */
+import { holdForRoute } from "../holdMenus";
 import { backend } from "../../lib/backend";
 import type { HomeShelfId } from "../../lib/types";
 import { useLoad } from "../../lib/useLoad";
@@ -28,7 +29,7 @@ export function PhoneHomeShelf({ shelf }: { shelf: HomeShelfId }) {
         <TileGrid label={title} round={shelf === "topArtists"}>
           {data.map((i) => {
             const info = itemInfo(i);
-            return <Tile key={info.key} title={info.title} sub={info.sub || undefined} thumb={info.thumb} round={info.round} kind={info.kind} onOpen={() => nav.go(info.route)} />;
+            return <Tile key={info.key} title={info.title} sub={info.sub || undefined} thumb={info.thumb} round={info.round} kind={info.kind} onOpen={() => nav.go(info.route)} onHold={holdForRoute(info.route)} />;
           })}
         </TileGrid>
       )}
