@@ -8,8 +8,8 @@ import type { EraPage } from "../lib/types";
 import { eraRange } from "./era";
 import "./ledger.css";
 
-/** "Sep 2018 to Feb 2019, 3 releases, 6 songs unreleased." */
-export function eraLine(data: EraPage): string {
+/** "Sep 2018 to Feb 2019, 3 releases, 6 songs unreleased." With `songs`, the total comes after the releases (the computer has it in its header). */
+export function eraLine(data: EraPage, songs = false): string {
   const era = data.era;
   if (era.trackCount === 0) return "No songs here yet.";
   const from = eraRange({ start: era.start });
@@ -18,15 +18,16 @@ export function eraLine(data: EraPage): string {
   const parts = [
     from ? (to && to !== from ? `${from} to ${to}` : from) : null,
     plural(era.albumCount, "release"),
-    unreleased === 0 ? null : unreleased >= era.trackCount ? "all unreleased" : `${plural(unreleased, "song")} unreleased`,
+    songs ? plural(era.trackCount, "song") : null,
+    unreleased === 0 ? null : unreleased >= era.trackCount ? "all unreleased" : songs ? `${unreleased} unreleased` : `${plural(unreleased, "song")} unreleased`,
   ].filter(Boolean);
   return `${parts.join(", ")}.`;
 }
 
-export function EraStory({ data, className = "" }: { data: EraPage; className?: string }) {
+export function EraStory({ data, songs, className = "" }: { data: EraPage; songs?: boolean; className?: string }) {
   return (
     <p className={`era-story ${className}`} data-testid="era-story">
-      {eraLine(data)}
+      {eraLine(data, songs)}
     </p>
   );
 }

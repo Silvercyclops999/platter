@@ -9,10 +9,10 @@ import { Suspense, useRef, type ReactNode } from "react";
 import { Art } from "../../components/Art";
 import { useArtistPhoto } from "../../lib/artistPhotos";
 import { contextShuffleMode, shuffleLabel, smartOffered } from "../../lib/shuffleMode";
-import type { PlayContextKind } from "../../lib/types";
+import type { PlayContextKind, Settings } from "../../lib/types";
 import { player, usePlayer } from "../../stores/player";
 import { nav, type Route } from "../../stores/router";
-import { useSettings } from "../../stores/settings";
+import { updateSettings, useSettings } from "../../stores/settings";
 import { BackBar, PageLoading } from "./common";
 import "./parity.css";
 
@@ -23,6 +23,7 @@ export function PageFrame({
   kicker,
   lede,
   right,
+  hero,
   className = "",
   children,
 }: {
@@ -32,9 +33,25 @@ export function PageFrame({
   kicker?: ReactNode;
   lede?: ReactNode;
   right?: ReactNode;
+  /** A cover to lead with, and the lines under the title: the page then opens like an album does. */
+  hero?: { art: ReactNode; lines?: ReactNode };
   className?: string;
   children?: ReactNode;
 }) {
+  if (hero)
+    return (
+      <div className={`ph-page ph-x ${className}`} data-phone-page={name}>
+        <BackBar title={typeof title === "string" ? title : undefined} after={280} right={right} />
+        <header className="ph-album__head ph-x__hero">
+          <div className="ph-album__cover">{hero.art}</div>
+          {kicker && <p className="ph-eyebrow ph-x__kicker">{kicker}</p>}
+          <h1 className="ph-album__title">{title}</h1>
+          {lede && <p className="ph-x__lede">{lede}</p>}
+          {hero.lines}
+        </header>
+        {children}
+      </div>
+    );
   return (
     <div className={`ph-page ph-x ${className}`} data-phone-page={name}>
       <BackBar title={typeof title === "string" ? title : undefined} after={72} right={right} cover />
@@ -282,6 +299,15 @@ export function GoPill({ route, children, primary }: { route: Route; children: R
   );
 }
 
+/** Turns a switched-off page on, right where it says it's off. */
+export function TurnOn({ set }: { set: Partial<Settings> }) {
+  return (
+    <button type="button" className="ph-pill is-primary" onClick={() => void updateSettings(set)}>
+      Turn on
+    </button>
+  );
+}
+
 /** Ghost rows while a list loads. */
 export function GhostRows({ n = 5 }: { n?: number }) {
   return (
@@ -301,16 +327,6 @@ export function CataloguePhoto({ mbid, name, given, size, fluid }: { mbid: strin
     <span ref={box} className="ph-x__photo">
       <Art path={photo} size={size} fluid={fluid} requestSize={fluid ? 240 : undefined} round kind="artist" monogram={name} />
     </span>
-  );
-}
-
-/** A centred cover over the page's name, like an album's. */
-export function Hero({ art, children }: { art: ReactNode; children?: ReactNode }) {
-  return (
-    <header className="ph-album__head ph-x__hero">
-      <div className="ph-album__cover">{art}</div>
-      {children}
-    </header>
   );
 }
 

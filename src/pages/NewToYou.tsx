@@ -4,13 +4,14 @@
  * a Home shelf and a page. "Not interested" hides an artist for good (undo
  * from the toast or in Settings).
  */
+import { Button } from "../components/Button";
 import { useEffect, useState } from "react";
 import { Shelf, ShelfItem } from "../components/Shelf";
 import { CardSkeleton } from "../components/Card";
 import { backend } from "../lib/backend";
 import type { CatArtist, NewArtist, NewToYou } from "../lib/types";
 import { nav } from "../stores/router";
-import { useSettings } from "../stores/settings";
+import { updateSettings, useSettings } from "../stores/settings";
 import { CatalogueArtistCard, useDismissed, useOnline } from "./catalogue";
 import "./catalogue.css";
 
@@ -67,9 +68,13 @@ export function NewToYouPage() {
       <h1 className="page-title">New to you</h1>
       <p className="import-page__sub">Artists like the ones you play most that aren't in your library. Open one to see their albums, request them or find them in a store.</p>
       {!on ? (
-        <p className="ntu-empty" role="status">
-          New to you is off. Turn it on in Settings.
-        </p>
+        <div className="empty-state" role="status">
+          <h2 className="empty-state__title">New to you is off</h2>
+          <p className="empty-state__text">Turn it on and Platter finds them on MusicBrainz and ListenBrainz.</p>
+          <Button variant="primary" onClick={() => void updateSettings({ homeNewToYou: true })}>
+            Turn on
+          </Button>
+        </div>
       ) : !data ? (
         <div className="ntu-grid" aria-hidden="true">
           {Array.from({ length: 8 }, (_, i) => (

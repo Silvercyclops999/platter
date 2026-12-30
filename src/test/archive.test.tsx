@@ -338,6 +338,7 @@ describe("artist page sections and eras", () => {
     const t = (s: string) => ({ songStatus: s }) as never;
     const page = { era: { name: "Glass Season", start: "2018-09", end: "2019-02", trackCount: 3, albumCount: 2 }, groups: [{ tracks: [t("released"), t("unreleased"), t("probablyAlternate")] }] } as never;
     expect(eraLine(page)).toBe("Sep 2018 to Feb 2019, 2 releases, 2 songs unreleased.");
+    expect(eraLine(page, true)).toBe("Sep 2018 to Feb 2019, 2 releases, 3 songs, 2 unreleased.");
     const one = { era: { name: "Kite", start: "2019-02-01", end: "2019-02-20", trackCount: 1, albumCount: 1 }, groups: [{ tracks: [t("released")] }] } as never;
     expect(eraLine(one)).toBe("Feb 2019, 1 release.");
     const none = { era: { name: "Kite", start: "2019", end: null, trackCount: 0, albumCount: 0 }, groups: [] } as never;

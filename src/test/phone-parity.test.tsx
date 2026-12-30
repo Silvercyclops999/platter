@@ -8,6 +8,7 @@
  */
 import { ONLINE_EXTRAS } from "./onlineExtras";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import routerSource from "../stores/router.ts?raw";
 import { backend } from "../lib/backend";
@@ -578,6 +579,33 @@ describe("devices and search", () => {
     await waitFor(() => expect(screen.queryByText(/AirPods Pro/)).toBeNull());
     mock.route = null;
     resetRouteWatch();
+  });
+
+  it("a page that's switched off turns on with one tap, right there", async () => {
+    const off = [
+      [{ name: "newToYou" }, "homeNewToYou"],
+      [{ name: "mixes" }, "homeMixes"],
+      [{ name: "soundMap" }, "showSoundMap"],
+      [{ name: "stats" }, "statsPage"],
+    ] as const;
+    for (const [r, key] of off) {
+      await setUp({ [key]: false });
+      const { unmount } = render(<PhonePage route={r as Route} />);
+      await userEvent.click(await screen.findByRole("button", { name: "Turn on" }, SLOW));
+      await waitFor(() => expect(useSettings.getState().settings?.[key]).toBe(true));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull());
+      unmount();
+    }
+  });
+
+  it("a mix opens cover first, then its name and length", async () => {
+    await setUp();
+    render(<PhonePage route={{ name: "mix", id: "daily:1" }} />);
+    const name = await screen.findByRole("heading", { level: 1, name: "Daily Mix 1" }, SLOW);
+    const head = name.closest("header")!;
+    const cover = head.querySelector(".ph-album__cover")!;
+    expect(cover.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(head).getByText(/songs, /)).toBeInTheDocument();
   });
 
   it("with Stats off the Stats page still leads to the diary, Recents and Bookmarks; a computer-only tab opens Overview", async () => {

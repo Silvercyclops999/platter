@@ -17,7 +17,7 @@ import type { HistoryMix, OnThisDay, OnThisDayYear, TimeTravel } from "../lib/st
 import { useApp } from "../stores/app";
 import { player } from "../stores/player";
 import { nav } from "../stores/router";
-import { useSettings } from "../stores/settings";
+import { updateSettings, useSettings } from "../stores/settings";
 import { toast } from "../stores/toasts";
 import "./mixes.css";
 import "./history-shelves.css";
@@ -300,9 +300,13 @@ export function OnThisDayPage() {
       <h1 className="page-title">On this day</h1>
       <p className="otd-page__sub">What you played on {monthDay(date)} in earlier years. Songs that aren't in your library are listed but skipped.</p>
       {!on ? (
-        <p className="otd-page__empty" role="status">
-          On this day is off. Turn it on in Settings.
-        </p>
+        <div className="empty-state" role="status">
+          <h2 className="empty-state__title">On this day is off</h2>
+          <p className="empty-state__text">Turn it on to see what you played on this date in earlier years.</p>
+          <button type="button" className="facet" onClick={() => void updateSettings({ homeOnThisDay: true })}>
+            Turn on
+          </button>
+        </div>
       ) : !data ? (
         <div className="otd-page__loading" aria-hidden="true">
           <CardSkeleton kind="album" />

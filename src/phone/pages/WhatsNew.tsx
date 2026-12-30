@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Art } from "../../components/Art";
 import { backend } from "../../lib/backend";
-import { addedLabel } from "../../lib/relativeTime";
+import { addedShort } from "../../lib/relativeTime";
 import type { NewRelease, WhatsNew } from "../../lib/types";
 import { releaseType } from "../../pages/WhatsNewPage";
 import { useApp } from "../../stores/app";
@@ -108,7 +108,7 @@ function Group({ title, items }: { title: string; items: NewRelease[] }) {
             key={a.id}
             art={<Art path={a.thumb} size={64} sleeve={{ title: a.title, artist: a.artistTitle }} />}
             title={a.title}
-            sub={`${a.artistTitle} · ${releaseType(a)} · ${addedLabel(a.addedAt)}`}
+            sub={[a.artistTitle, releaseType(a) === "Album" ? null : releaseType(a), addedShort(a.addedAt)].filter(Boolean).join(" · ")}
             onOpen={() => nav.go({ name: "album", id: a.id })}
             end={
               <button type="button" className="ph-icon-btn" aria-label={`More for ${a.title}`} onClick={() => phone.push({ kind: "album", album: a })}>

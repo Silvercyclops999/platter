@@ -140,7 +140,7 @@ impl LoudnessMeter {
         }
         let mean = |it: &mut dyn Iterator<Item = &f64>| {
             let (sum, n) = it.fold((0.0, 0usize), |(s, n), e| (s + e, n + 1));
-            (n > 0).then(|| sum / n as f64)
+            (n > 0).then_some(sum / n as f64)
         };
         let gate = lufs(mean(&mut self.blocks.iter())?) + RELATIVE_GATE;
         let l = lufs(mean(&mut self.blocks.iter().filter(|e| lufs(**e) > gate))?);

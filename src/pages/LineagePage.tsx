@@ -22,7 +22,7 @@ import { useLoad } from "../lib/useLoad";
 import { useArtTint } from "../lib/useTint";
 import { player, usePlayer } from "../stores/player";
 import { nav } from "../stores/router";
-import { useSettings } from "../stores/settings";
+import { updateSettings, useSettings } from "../stores/settings";
 import { usePageBar, useTitleStep } from "./detail";
 import { formatArchiveDate, SONG_STATUS_LABEL } from "./era";
 import "./ledger.css";
@@ -82,9 +82,9 @@ export function LineagePage({ id }: { id: string }) {
     return (
       <div className="page-pad lineage-off">
         <h1 className="lineage-off__title">Lineage is off</h1>
-        <p>Turn on Show lineage in Settings to see every version of a song on one timeline.</p>
-        <Button variant="secondary" onClick={() => nav.go({ name: "settings", row: "showLineage" })}>
-          Open Settings
+        <p>Turn it on to see every version of a song on one timeline.</p>
+        <Button variant="primary" onClick={() => void updateSettings({ showLineage: true })}>
+          Turn on
         </Button>
       </div>
     );

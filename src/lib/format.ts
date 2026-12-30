@@ -10,13 +10,13 @@ export function formatDuration(ms: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
-/** "1 hr 12 min", "38 min 20 sec" */
+/** "1 hr 12 min", "3 hr", "38 min 20 sec" */
 export function formatLongDuration(ms: number): string {
   const total = Math.round(ms / 1000);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  if (h > 0) return `${h} hr ${m} min`;
+  if (h > 0) return m > 0 ? `${h} hr ${m} min` : `${h} hr`;
   return s && m < 10 ? `${m} min ${s} sec` : `${m} min`;
 }
 
