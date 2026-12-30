@@ -64,7 +64,7 @@ describe("capability lookups", () => {
     expect(Object.keys(ALL_CAPS).sort()).toEqual([...CAP_NAMES].sort());
     const plex = plexCaps();
     const off = CAP_NAMES.filter((c) => !plex[c]);
-    expect(off.sort()).toEqual(["backdatedScrobble", "resumeQueue", "serverRadio"]);
+    expect(off.sort()).toEqual(["backdatedScrobble", "resumeQueue"]);
     for (const c of ["metadataEdit", "homeUsers", "remotePlayers", "friendActivity", "realFilePaths", "trackDetails", "serverSmartPlaylists"] as const) {
       expect(hasCap(c, "0a1b2c3d:1")).toBe(true);
     }

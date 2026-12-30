@@ -43,6 +43,7 @@ import type {
   TapOutcome,
   MissingAlbum,
   NewToYou,
+  SongsToTry,
   WantedAlbum,
   CachedLibrary,
   AbLoop,
@@ -1269,6 +1270,7 @@ export interface Backend {
   catalogueFansAlsoLike(artistId: string, name: string): Promise<CatArtist[]>;
   /** Artists like the ones played most that aren't in the library. */
   newToYou(): Promise<NewToYou>;
+  songsToTry(): Promise<SongsToTry>;
   /** Albums added to the Missing list by hand. */
   importMissingAlbums(): Promise<MissingAlbum[]>;
 
@@ -1921,6 +1923,7 @@ export function createTauriBackend(): Backend {
     catalogueAlbum: (releaseGroupId) => call("catalogue_album", { releaseGroupId }),
     catalogueFansAlsoLike: (artistId, name) => call("catalogue_fans_also_like", { artistId, name }),
     newToYou: () => call("new_to_you"),
+    songsToTry: () => call("songs_to_try"),
     physicalList: () => call("physical_list"),
     physicalSet: (albumId, owned) => call("physical_set", { albumId, owned }),
     physicalStats: () => call("physical_stats"),

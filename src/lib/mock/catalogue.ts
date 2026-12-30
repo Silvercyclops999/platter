@@ -20,6 +20,7 @@ import type {
   LidarrRequest,
   MissingAlbum,
   NewToYou,
+  SongsToTry,
   Settings,
   WantedAlbum,
 } from "../types";
@@ -440,6 +441,34 @@ export class MockCatalogue {
       })),
     };
   }
+
+  /** Two songs each by the made-up artists, then one by an artist in the library. In two parts, as a first look is. */
+  songsToTry(): SongsToTry {
+    if (!this.hooks.settings().homeNewToYou) return { shown: false, songs: [], more: false };
+    const dismissed = this.dismissed();
+    const seeds = this.fx.artists.slice(0, 4).map((a) => a.title);
+    const pick = (nth: number) =>
+      WORLD.filter((w) => !dismissed.has(mbid(w.n))).map((w, i) => {
+        const r = w.releases[nth % w.releases.length];
+        const t = this.tracks(r)[nth];
+        return {
+          recordingId: `${rgid(r.n)}-${t.number}`,
+          title: t.title,
+          artist: w.name,
+          artistMbid: mbid(w.n),
+          album: r.title,
+          releaseGroupId: null,
+          durationMs: t.durationMs,
+          thumb: coverThumb(rgid(r.n)),
+          because: seeds[i % seeds.length],
+        };
+      });
+    const own = { recordingId: "try-own", title: "Paper Boats", artist: this.fx.artists[0].title, artistMbid: mbid(98), album: "Paper Boats", releaseGroupId: null, durationMs: 201_000, thumb: null, because: null };
+    const first = [...pick(0).slice(0, 2), own, ...pick(0).slice(2)];
+    this.looks += 1;
+    return this.looks === 1 ? { shown: true, songs: first.slice(0, 3), more: true } : { shown: true, songs: [...first, ...pick(1)], more: false };
+  }
+  private looks = 0;
 
   // ---------------------------------------------------------------- Missing
 

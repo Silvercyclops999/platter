@@ -44,6 +44,7 @@ use crate::lidarr::mbpick::{Group, MbGet, Picker, RELEASE_SECTIONS, Refusal, VAR
 use crate::lidarr::request::cover_thumb;
 use crate::lidarr::status::RequestState;
 use crate::radar::TopPlayed;
+use crate::artistinfo::listenbrainz::KnownSong;
 use lb::SimilarArtists;
 use library::LibraryIndex;
 
@@ -72,6 +73,16 @@ pub const NEW_MAX: usize = 30;
 /// How long a worked-out "New to you" list is reused.
 pub const NEW_TTL: i64 = 12 * 3600;
 const NEW_KEY: &str = "discover.newToYou.v1";
+/// Artists asked about for one day's "Songs to try": every third is one you
+/// play, the rest are new to you.
+pub const TRY_ARTISTS: usize = 18;
+/// Songs in a day's list.
+pub const TRY_MAX: usize = 24;
+/// Songs not offered again while there are others.
+const TRY_SEEN_MAX: usize = 400;
+/// How long one answer keeps looking before it returns what it has.
+const TRY_LOOK: std::time::Duration = std::time::Duration::from_secs(4);
+const TRY_KEY: &str = "discover.songsToTry.v1";
 /// Most dismissed artists kept.
 pub const DISMISSED_MAX: usize = 1000;
 
@@ -183,7 +194,7 @@ pub struct CatAlbum {
 }
 
 /// A song from MusicBrainz.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatSong {
     pub recording_id: String,
@@ -309,6 +320,26 @@ pub struct NewToYou {
     pub artists: Vec<NewArtist>,
 }
 
+/// One of "Songs to try".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrySong {
+    #[serde(flatten)]
+    pub song: CatSong,
+    /// The artist you play that led here; none when it's by one of them.
+    pub because: Option<String>,
+}
+
+/// `songs_to_try`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongsToTry {
+    pub shown: bool,
+    pub songs: Vec<TrySong>,
+    /// Still looking: ask again and the list goes on from here.
+    pub more: bool,
+}
+
 // ---------------------------------------------------------------- what it needs
 
 /// A bio and pictures for an artist outside the library (the artist info
@@ -321,6 +352,11 @@ pub trait CatalogueInfo: Send + Sync {
     async fn photo(&self, _mbid: &str, _name: &str) -> Option<CataloguePhoto> {
         None
     }
+    /// An artist's best known songs, best first; an error when nobody could
+    /// be asked.
+    async fn known_songs(&self, _mbid: &str) -> AppResult<Vec<KnownSong>> {
+        Ok(Vec::new())
+    }
 }
 
 #[async_trait]
@@ -331,6 +367,10 @@ impl CatalogueInfo for crate::artistinfo::ArtistInfoService {
 
     async fn photo(&self, mbid: &str, name: &str) -> Option<CataloguePhoto> {
         self.catalogue_photo(mbid, name).await
+    }
+
+    async fn known_songs(&self, mbid: &str) -> AppResult<Vec<KnownSong>> {
+        crate::artistinfo::ArtistInfoService::known_songs(self, mbid).await
     }
 }
 
@@ -428,6 +468,8 @@ pub struct Discover {
     inner: Arc<DiscoverDeps>,
     /// One "New to you" worked out at a time.
     new_lock: Arc<tokio::sync::Mutex<()>>,
+    /// And one "Songs to try".
+    try_lock: Arc<tokio::sync::Mutex<()>>,
     /// Search results by kind, source and query, with when they came.
     searches: Arc<parking_lot::Mutex<HashMap<String, (i64, CataloguePart)>>>,
     /// One lookup per search at a time: a second ask for the same one waits
@@ -495,6 +537,36 @@ struct StoredNew {
     artists: Vec<NewArtist>,
 }
 
+/// The day's "Songs to try" and what came up before.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct StoredTry {
+    day: i64,
+    songs: Vec<TrySong>,
+    seen: Vec<String>,
+}
+
+fn try_key(s: &TrySong) -> String {
+    format!("{}|{}", s.song.artist.to_lowercase(), crate::identity::fold::fold_title(&s.song.title).title)
+}
+
+/// The list in another order each day, the front still likelier to lead.
+fn day_order<T>(list: Vec<T>, day: i64, id: impl Fn(&T) -> &str) -> Vec<T> {
+    let n = list.len() as f64;
+    let mut v: Vec<(f64, T)> = list
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| {
+            // FNV-1a of the id and the day, as a fraction.
+            let h = id(&x).bytes().chain(day.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+            let r = ((h ^ (h >> 29)) % 10_000) as f64 / 10_000.0;
+            (i as f64 + r * n * 0.7, x)
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    v.into_iter().map(|(_, x)| x).collect()
+}
+
 fn year_of(date: &str) -> Option<i32> {
     date.get(..4).and_then(|y| y.parse().ok())
 }
@@ -530,7 +602,7 @@ pub fn sectioned(vetted: Vec<(Group, CatAlbum)>, kinds: &[String]) -> Vec<CatSec
 
 impl Discover {
     pub fn new(deps: DiscoverDeps) -> Self {
-        Self { inner: Arc::new(deps), new_lock: Arc::new(tokio::sync::Mutex::new(())), searches: Default::default(), searching: Default::default() }
+        Self { inner: Arc::new(deps), new_lock: Default::default(), try_lock: Default::default(), searches: Default::default(), searching: Default::default() }
     }
 
     fn online(&self) -> bool {
@@ -1195,6 +1267,143 @@ impl Discover {
             .take(NEW_MAX)
             .collect();
         Ok(NewToYou { shown: true, artists })
+    }
+
+    /// "Songs to try": the best known songs of artists new to you, and ones
+    /// you don't have yet by artists you play. Another list every day; songs
+    /// leave it as they arrive in the library. Looking takes a moment the
+    /// first time, so each answer looks for [`TRY_LOOK`] at most and says
+    /// whether there's more to come; what it found stays in place.
+    pub async fn songs_to_try(&self) -> AppResult<SongsToTry> {
+        let prefs = self.inner.prefs.prefs();
+        if !prefs.new_to_you {
+            return Ok(SongsToTry::default());
+        }
+        let day = (self.inner.clock)().div_euclid(24 * 3600);
+        let _one = self.try_lock.lock().await;
+        let stored: StoredTry = self
+            .inner
+            .db
+            .read_async(|c| kv_get(c, TRY_KEY))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if (stored.day == day && !stored.songs.is_empty()) || !self.online() {
+            return Ok(SongsToTry { shown: true, songs: self.still_new(stored.songs, &prefs).await?, more: false });
+        }
+        let (songs, more) = self.look_for_songs(day, &stored.seen, &prefs).await?;
+        if more {
+            return Ok(SongsToTry { shown: true, songs, more });
+        }
+        if songs.is_empty() {
+            // Nobody answered, or nothing's new: the last list stands.
+            return Ok(SongsToTry { shown: true, songs: self.still_new(stored.songs, &prefs).await?, more: false });
+        }
+        let mut seen: Vec<String> = songs.iter().map(try_key).collect();
+        seen.extend(stored.seen);
+        seen.truncate(TRY_SEEN_MAX);
+        let json = serde_json::to_string(&StoredTry { day, songs: songs.clone(), seen }).unwrap_or_default();
+        self.inner.db.write_async(move |c| kv_set(c, TRY_KEY, &json)).await?;
+        Ok(SongsToTry { shown: true, songs, more: false })
+    }
+
+    /// Without songs the library has by now and artists dismissed since.
+    async fn still_new(&self, songs: Vec<TrySong>, prefs: &Prefs) -> AppResult<Vec<TrySong>> {
+        let gone = prefs.dismissed.clone();
+        self.inner
+            .db
+            .read_async(move |c| {
+                let mut out = Vec::with_capacity(songs.len());
+                for s in songs {
+                    if s.song.artist_mbid.as_ref().is_some_and(|m| gone.contains(m)) || library::has_song(c, &s.song.artist, &s.song.title)? {
+                        continue;
+                    }
+                    out.push(s);
+                }
+                Ok(out)
+            })
+            .await
+    }
+
+    /// The day's songs, and whether the time ran out before every artist was
+    /// asked. The same day asks the same artists in the same order, and
+    /// answers are kept, so the next call picks up where this one stopped.
+    async fn look_for_songs(&self, day: i64, seen: &[String], prefs: &Prefs) -> AppResult<(Vec<TrySong>, bool)> {
+        struct From {
+            mbid: String,
+            name: String,
+            because: Option<String>,
+        }
+        let until = tokio::time::Instant::now() + TRY_LOOK;
+        let new = self.new_to_you().await?.artists;
+        let mut new = day_order(new, day, |a| &a.mbid)
+            .into_iter()
+            .map(|a| From { mbid: a.mbid, name: a.name, because: a.because.into_iter().next() })
+            .peekable();
+        let mut own = day_order(self.inner.top.top(TRY_ARTISTS), day, |a| &a.name).into_iter().peekable();
+        let seen: HashSet<&String> = seen.iter().collect();
+        let mut first: Vec<TrySong> = Vec::new();
+        let mut second: Vec<TrySong> = Vec::new();
+        let mut failed = 0;
+        for i in 0..TRY_ARTISTS {
+            if failed >= 3 {
+                break;
+            }
+            if tokio::time::Instant::now() >= until {
+                return Ok((first, true));
+            }
+            let from = if (i % 3 == 2 && own.peek().is_some()) || new.peek().is_none() {
+                let Some(a) = own.next() else { break };
+                let Some(m) = self.inner.mbids.artist_mbid(a.id.as_deref().unwrap_or_default(), &a.name).await else { continue };
+                From { mbid: m.to_ascii_lowercase(), name: a.name, because: None }
+            } else {
+                match new.next() {
+                    Some(a) => a,
+                    None => break,
+                }
+            };
+            let known = match self.inner.info.known_songs(&from.mbid).await {
+                Ok(k) => {
+                    failed = 0;
+                    k
+                }
+                Err(e) => {
+                    tracing::debug!("songs to try: {}", e.kind());
+                    failed += 1;
+                    continue;
+                }
+            };
+            let songs: Vec<TrySong> = known
+                .into_iter()
+                .filter(|k| k.duration_ms.is_none_or(|d| d >= 60_000))
+                .map(|k| TrySong {
+                    song: CatSong {
+                        recording_id: k.recording,
+                        title: k.title,
+                        artist: from.name.clone(),
+                        artist_mbid: Some(from.mbid.clone()),
+                        album: k.album,
+                        release_group_id: None,
+                        duration_ms: k.duration_ms,
+                        thumb: k.cover_release.map(|r| crate::artistinfo::ext_art_path(&format!("https://coverartarchive.org/release/{r}/front-250"))),
+                    },
+                    because: from.because.clone(),
+                })
+                .collect();
+            // Ones that haven't been offered lately, else the best known again.
+            let mut songs = self.still_new(songs, prefs).await?;
+            songs.sort_by_key(|s| seen.contains(&try_key(s)));
+            let mut songs = songs.into_iter();
+            first.extend(songs.next());
+            if from.because.is_some() {
+                second.extend(songs.next());
+            }
+        }
+        first.extend(second);
+        first.truncate(TRY_MAX);
+        Ok((first, false))
     }
 
     /// Scores artists like the ones played most: closeness on ListenBrainz

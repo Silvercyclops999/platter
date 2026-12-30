@@ -63,6 +63,10 @@ pub fn status_error(status: StatusCode, what: &str) -> AppError {
     }
 }
 
+/// How far a song may sound from the seed (0 to 1; the server uses 0.25 when
+/// not told).
+const NEAREST_MAX_DISTANCE: f32 = 0.25;
+
 /// Pass a successful response through, map anything else.
 pub async fn check_status(resp: Response) -> AppResult<Response> {
     let status = resp.status();
@@ -1386,6 +1390,21 @@ impl PlexClient {
         }))
     }
 
+    /// Songs that sound like this one, closest first, by Plex's own sonic
+    /// analysis (`GET /library/metadata/{id}/nearest`). Empty when the server
+    /// hasn't analysed the song.
+    pub async fn nearest(&self, rating_key: &str, limit: usize) -> AppResult<Vec<PlexMetadata>> {
+        let rating_key = self.raw(rating_key)?;
+        let c = self
+            .container(
+                &format!("/library/metadata/{rating_key}/nearest"),
+                &[("limit", limit.to_string()), ("maxDistance", NEAREST_MAX_DISTANCE.to_string())],
+                None,
+            )
+            .await?;
+        Ok(c.metadata)
+    }
+
     pub async fn children(&self, rating_key: &str) -> AppResult<Vec<PlexMetadata>> {
         let rating_key = self.raw(rating_key)?;
         let c = self
@@ -2146,6 +2165,27 @@ mod tests {
             !reqs[0].url.as_str().contains(TOKEN),
             "token must not be in URL"
         );
+    }
+
+    #[tokio::test]
+    async fn nearest_asks_for_songs_that_sound_alike() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/library/metadata/9/nearest"))
+            .and(query_param("limit", "30"))
+            .and(query_param("maxDistance", "0.25"))
+            .respond_with(mc(serde_json::json!({"size": 2, "Metadata": [
+                {"ratingKey": "11", "type": "track", "title": "One", "distance": 0.04},
+                {"ratingKey": "12", "type": "track", "title": "Two", "distance": 0.11},
+            ]})))
+            .mount(&server)
+            .await;
+        // A song the server hasn't analysed: an empty container.
+        Mock::given(method("GET")).and(path("/library/metadata/10/nearest")).respond_with(mc(serde_json::json!({"size": 0}))).mount(&server).await;
+        let c = client(&server);
+        let ids: Vec<String> = c.nearest("9", 30).await.unwrap().into_iter().map(|m| m.rating_key).collect();
+        assert_eq!(ids, ["11", "12"]);
+        assert!(c.nearest("10", 30).await.unwrap().is_empty());
     }
 
     #[tokio::test]

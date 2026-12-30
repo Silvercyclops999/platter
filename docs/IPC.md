@@ -234,7 +234,7 @@ The top level `caps` is what any server in use can do. The UI hides a
 feature when the item's server lacks what it needs (an id's tag names its
 server; ids without one belong to the primary server), and assumes
 everything is there until the first answer. Plex has every capability except
-`resumeQueue`, `backdatedScrobble` and `serverRadio`. A Jellyfin server has
+`resumeQueue` and `backdatedScrobble`. A Jellyfin server has
 `liveUpdates`, `incrementalSync`, `playlistMove`, `lyrics`, `syncedLyrics`,
 `serverRadio`, `loudness` and `backdatedScrobble`, plus `transcode` when the
 account may convert songs and `friendActivity` and `realFilePaths` for an
@@ -3084,6 +3084,7 @@ Music that isn't in the library, from MusicBrainz (the shared one-a-second limit
 | `catalogue_album` | `{ releaseGroupId }` | `CatalogueAlbumPage` |
 | `catalogue_fans_also_like` | `{ artistId, name }` | `CatArtist[]` outside the library for a library artist (empty while `fansAlsoLikeCatalogue` is off) |
 | `new_to_you` | – | `{ shown, artists: { mbid, name, because: string[] }[] }`; worked out at most twice a day from the artists played most |
+| `songs_to_try` | – | `{ shown, songs: (CatSong & { because: string \| null })[], more }`; best known songs the library lacks, another list each day: up to two each by `new_to_you` artists (`because` is the artist played that led there) and one each by artists played most (`because` null). `releaseGroupId` is always null. While `more`, ask again: the next answer starts with the same songs. Follows `homeNewToYou` |
 | `import_missing_albums` | – | `MissingAlbum[]`: albums added to Missing by hand, with `links` and `libraryAlbumId` once one arrives |
 | `import_missing_album_add` | `{ album: { releaseGroupId, title, artist, artistMbid } }` | the list |
 | `import_missing_album_remove` | `{ releaseGroupId }` | the list |
@@ -3592,6 +3593,11 @@ index is made on first use from the user's own lyrics, and a missing or
 damaged index finds nothing that time and is mended in the background,
 keeping what songs already showed where it can.
 
+A name's own songs come first: guests in a title ("Song (feat. X)") count
+as names, not as words of the title, so searching for X lists X's songs, the
+ones played most first, before songs X is on. A title and its artist or album
+typed together, in either order, find that song ("low tide mara venn").
+
 Matching is forgiving (`db/searchtext.rs` holds the rules and the table of
 spellings): case, accents, apostrophes and most punctuation fold away, "$"
 inside a word reads as "s", "&" and "+" as "and", and shorthand matches its
@@ -3759,6 +3765,20 @@ What each mix is:
 - `daylist`: songs you play around this hour on this kind of day (weekday or
   weekend), named "<genres and moods> <weekday> <part of day>", made again
   every `daylistHours`. `nextUpdateAt` says when.
+
+A song the library has more than once (the single, the album, a live take)
+goes in once: the liked copy, else the one played most, else a released one,
+else the plain one. Radio leaves out every version of a song already queued.
+Among songs you haven't played, an artist's best known ones come first when
+the worldwide Popular list is on.
+
+Radio, similar songs after the queue ends and artist radio also use what
+sounds like the seed: the server's answer when it has one (Plex sonic
+analysis, Jellyfin instant mix, OpenSubsonic similar songs), else the song
+analysis the sound map is made from. A slow server never holds a radio up for
+more than about two seconds. Songs heard in the last three days or skipped in
+the last two weeks come up less. While only music on this device can play,
+radio is made of that music.
 
 Skips under 30 s count against a song and plays for it. No artist plays more
 than twice in a row. The explicit filter, hidden fan edits, `mixUnreleased`
