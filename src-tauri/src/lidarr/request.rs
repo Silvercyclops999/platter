@@ -37,6 +37,8 @@ pub const QUEUED_NOTE: &str = "Sends when Platter can reach Lidarr.";
 pub const SEARCH_PENDING: &str = "Lidarr has it marked for download. Platter sends the search shortly.";
 /// Looks for a newly added artist's album before trying again later.
 const ALBUM_TRIES: usize = 30;
+/// Requests remembered to have added their artist, at most.
+const KEEP_ADDED: usize = 500;
 /// Most finished requests kept in the list (requests still going are always kept).
 pub(super) const MAX_KEPT: usize = 200;
 /// Release groups of requests that left the list, so they're never asked for again.
@@ -161,6 +163,13 @@ pub struct RequestRecord {
     /// It comes out at this time (unix s): searched for from then on.
     #[serde(default)]
     pub comes_out: Option<i64>,
+    /// When Platter last had Lidarr look for a copy or fetch one: what
+    /// Lidarr got right after is this request's.
+    #[serde(default)]
+    pub asked_at: Option<i64>,
+    /// Since when Lidarr waits for someone to import the download by hand.
+    #[serde(default)]
+    pub blocked_since: Option<i64>,
 }
 
 /// A request that left the list, remembered so it's never asked for again.
@@ -836,6 +845,8 @@ impl Lidarr {
             stuck_since: None,
             had: false,
             comes_out: None,
+            asked_at: None,
+            blocked_since: None,
         }
     }
 
@@ -940,6 +951,7 @@ impl Lidarr {
     /// leaving the search to Lidarr. Every check is the same.
     pub(super) async fn send_to(&self, mut rec: RequestRecord, dest: &Dest, speed: Speed) -> AppResult<RequestRecord> {
         tracing::info!(release_group = %rec.release_group_id, title = %rec.title, "lidarr request: checking");
+        rec.added_artist |= self.added.lock().contains(&rec.id);
         let want = self.want(&rec.artist, rec.artist_id.as_deref(), rec.artist_mbid.as_deref()).await;
         let library = self.library(&want).await?;
         let group = match dest {
@@ -1080,6 +1092,7 @@ impl Lidarr {
                         .ok_or_else(|| AppError::Server("Lidarr didn't show the album it just added. Nothing more was sent.".into()))?;
                     tracing::info!(album = id, artist = a.artist_id, new_artist = !in_lidarr, title = %rec.title, "lidarr request: album added on its own");
                     if !in_lidarr {
+                        self.note_added(&rec.id);
                         rec.added_artist = true;
                         rec.notes.push(format!("Added {} to Lidarr with only this album.", plan.artist.artist_name));
                     }
@@ -1089,6 +1102,7 @@ impl Lidarr {
                 } else {
                     let id = c.writer.add_artist(payload).await?;
                     tracing::info!(artist = id, title = %rec.title, "lidarr request: artist added with nothing monitored");
+                    self.note_added(&rec.id);
                     rec.added_artist = true;
                     rec.notes.push(format!("Added {} to Lidarr with only this album to download.", plan.artist.artist_name));
                     id
@@ -1219,6 +1233,15 @@ impl Lidarr {
         }
     }
 
+    /// Remember that this request added its artist.
+    fn note_added(&self, id: &str) {
+        let mut l = self.added.lock();
+        if l.len() >= KEEP_ADDED {
+            l.clear();
+        }
+        l.insert(id.to_string());
+    }
+
     /// After the album is monitored: read back, check everything again, and search.
     #[allow(clippy::too_many_arguments)]
     async fn search_step(
@@ -1280,6 +1303,7 @@ impl Lidarr {
         tracing::info!(album = album_id, added_artist = rec.added_artist, "lidarr request: search sent");
         rec.state = RequestState::Searching;
         rec.message = None;
+        rec.asked_at = Some(now);
         rec.searched_at = Some(now);
         rec.searches = 1;
         rec.next_search_at = next_search(now, 1);
@@ -1366,16 +1390,24 @@ impl Lidarr {
     /// and search again for albums nothing was grabbed for when their time
     /// comes ([`RESEARCH_AFTER`]; an AlbumSearch for that album only).
     pub async fn refresh_statuses(&self) -> AppResult<Vec<RequestRecord>> {
+        self.refresh_those(followed).await
+    }
+
+    /// [`Self::refresh_statuses`] for the requests `which` picks.
+    pub(super) async fn refresh_those(&self, which: impl Fn(&RequestRecord) -> bool) -> AppResult<Vec<RequestRecord>> {
         let _one = self.lock.lock().await;
         let mut list = self.records();
-        let live: Vec<usize> = (0..list.len()).filter(|&i| followed(&list[i])).collect();
+        let live: Vec<usize> = (0..list.len()).filter(|&i| which(&list[i])).collect();
         if live.is_empty() {
             return Ok(list);
         }
+        self.looked_at(live.iter().map(|&i| list[i].id.clone()), &list);
         let before = list.clone();
         let (client, route) = self.follow_route().await?;
         // Through a home side that can, each album's whole standing in one ask.
         let whole = route.whole_asks();
+        // An older home side only passes on the clear of a failed import.
+        let clears_blocked = whole || !matches!(super::api::LidarrGet::route(route.as_ref()), super::api::Route::Bridge | super::api::Route::Computer);
         let writer = self.writer_for(route);
         let ids: Vec<i64> = live.iter().filter_map(|&i| list[i].lidarr_album_id).collect();
         // Without the queue, a download that isn't in it says nothing.
@@ -1450,14 +1482,20 @@ impl Lidarr {
                 }
             }
             // A download of this request's that Lidarr couldn't import.
-            let blocked = |r: &RequestRecord, q: &super::api::QueueItem| q.import_blocked() && r.stuck_since.is_some_and(|t| now - t >= recover::BLOCKED_AFTER_S);
-            if let Some(q) = mine.filter(|q| (q.import_failed() || blocked(&list[i], q)) && super::failed::ours(&list[i], q, &history)) {
+            let blocked = mine.is_some_and(|q| q.import_blocked());
+            let since = blocked.then(|| list[i].blocked_since.unwrap_or(now));
+            list[i].blocked_since = since;
+            let clear_blocked = clears_blocked && since.is_some_and(|t| now - t >= recover::BLOCKED_AFTER_S);
+            if let Some(q) = mine.filter(|q| {
+                (q.import_failed() && super::failed::ours(&list[i], q, &history)) || (clear_blocked && super::failed::surely_ours(&list[i], q, &history))
+            }) {
                 match self.clear_failed(&writer, &mut list[i], q, album.id, now).await {
                     Ok(Cleared::Yes(msg)) => {
                         state = RequestState::Searching;
                         note = Some(msg);
                         list[i].state = state;
                         list[i].stuck_since = None;
+                        list[i].blocked_since = None;
                         list[i].updated_at = now;
                         self.save_records(&list)?;
                     }
@@ -1527,10 +1565,11 @@ impl Lidarr {
                 // The setup check didn't run or pass, or the search didn't go
                 // out. The check reads every file Plex has, so it isn't run
                 // again on every look.
-                r.next_search_at = Some(now + RETRY_EVERY.as_secs() as i64);
+                r.next_search_at = Some(now + if self.far() { super::follow::HELD_FAR_S } else { RETRY_EVERY.as_secs() as i64 });
             }
             if searched {
                 sent_again += 1;
+                r.asked_at = Some(now);
                 if r.comes_out.take().is_some() {
                     // Its release day: the schedule starts from here.
                     r.searched_at = Some(now);
@@ -1667,6 +1706,7 @@ impl Lidarr {
         tracing::info!(album = album.id, title = %r.title, "lidarr request: search again (asked)");
         r.state = RequestState::Searching;
         r.message = None;
+        r.asked_at = Some(now);
         r.searched_at = Some(now);
         r.searches = 1;
         r.next_search_at = next_search(now, 1);
@@ -1768,7 +1808,7 @@ impl Lidarr {
 }
 
 /// A sent request whose state Lidarr can still change.
-fn followed(r: &RequestRecord) -> bool {
+pub(super) fn followed(r: &RequestRecord) -> bool {
     r.lidarr_album_id.is_some() && r.state != RequestState::Queued && (!r.state.settled() || r.state == RequestState::NotFound)
 }
 
@@ -1837,7 +1877,7 @@ pub fn notices(before: &[RequestRecord], after: &[RequestRecord]) -> Vec<(String
 
 /// The background retry: waiting requests are sent every [`RETRY_EVERY`];
 /// requests Lidarr is working on are followed every [`FOLLOW_EVERY`] (reads,
-/// plus the scheduled searches again), the rest every [`RETRY_EVERY`]. A Get
+/// plus the scheduled searches again), the rest less often (`follow`). A Get
 /// that fails or starts over, in any look (the app's own too), is told
 /// through `notifier`.
 pub async fn watch(l: Lidarr, notifier: std::sync::Arc<dyn crate::social::Notifier>) {
@@ -1855,10 +1895,7 @@ pub async fn watch(l: Lidarr, notifier: std::sync::Arc<dyn crate::social::Notifi
         {
             tracing::debug!("lidarr retry: {e}");
         }
-        let busy = list.iter().any(|r| r.state.in_flight());
-        if (busy || (slow_due && list.iter().any(followed)))
-            && let Err(e) = l.refresh_statuses().await
-        {
+        if let Err(e) = l.follow_due().await {
             tracing::debug!("lidarr status: {e}");
         }
         for (title, body) in l.take_notices() {

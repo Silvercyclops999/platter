@@ -17,6 +17,7 @@ pub mod homeside;
 pub mod conventions;
 pub mod editions;
 pub mod failed;
+mod follow;
 pub mod grabbed;
 pub mod mbpick;
 pub mod modes;
@@ -321,6 +322,11 @@ pub struct Lidarr {
     for_device: Option<homeask::ForDevice>,
     /// What linked devices were answered lately.
     remembered: homeask::Remembered,
+    /// Requests that added their artist to Lidarr, by id. A try that broke
+    /// off right after must still be known to have done so.
+    added: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
+    /// When the follow last looked at each request (`follow`).
+    looked: Arc<parking_lot::Mutex<std::collections::HashMap<String, i64>>>,
 }
 
 /// The address as a key for stored confirmations (and, from the home
@@ -372,7 +378,7 @@ pub fn parse_headers(text: &str) -> AppResult<Vec<(String, String)>> {
 
 impl Lidarr {
     pub fn new(deps: LidarrDeps) -> Self {
-        Self { inner: Arc::new(deps), lock: Arc::new(tokio::sync::Mutex::new(())), modes_cache: Default::default(), proposals: Default::default(), announcer: Default::default(), hosts: Default::default(), home: Default::default(), auto_check: Default::default(), said: Default::default(), notices: Default::default(), last_route: Default::default(), for_device: None, remembered: Default::default() }
+        Self { inner: Arc::new(deps), lock: Arc::new(tokio::sync::Mutex::new(())), modes_cache: Default::default(), proposals: Default::default(), announcer: Default::default(), hosts: Default::default(), home: Default::default(), auto_check: Default::default(), said: Default::default(), notices: Default::default(), last_route: Default::default(), for_device: None, remembered: Default::default(), added: Default::default(), looked: Default::default() }
     }
 
     /// (home, away) addresses from Settings; empty when not set.

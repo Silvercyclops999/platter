@@ -137,6 +137,7 @@ pub fn note_broken(r: &mut RequestRecord, id: String, now: i64) -> bool {
     }
     // Lidarr looks for another itself first; the usual search again (with
     // every check) goes out when that brought nothing.
+    r.asked_at = Some(now);
     r.searched_at = Some(now);
     r.searches = 1;
     r.next_search_at = Some(now + LIDARR_FIRST_S);
