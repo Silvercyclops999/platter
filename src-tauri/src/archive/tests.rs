@@ -900,3 +900,29 @@ fn statuses_are_only_worked_out_again_when_the_rule_changes() {
     release::set_folder_keywords(release::default_folder_keywords());
     assert!(super::stale(&c).unwrap());
 }
+
+/// The song index keeps which songs count as unreleased, so it follows the
+/// settings and MusicBrainz's answers together with the statuses.
+#[test]
+fn the_song_index_follows_the_rule_and_the_answers() {
+    let (_dir, c) = db();
+    album(&c, "al", "Artist", "Lost Tape", false, None, &[], None);
+    song(&c, "t", "al", "Lost Tape", "Artist", "One", 200_000, None, 1);
+    let unreleased = |c: &Connection| {
+        c.query_row("SELECT max(unreleased) FROM song_index WHERE track_id = 't'", [], |r| r.get::<_, i64>(0)).unwrap() == 1
+    };
+    assert!(super::refresh_if_stale(&c).unwrap());
+    assert!(unreleased(&c));
+    assert!(!super::refresh_if_stale(&c).unwrap(), "same settings, nothing to do");
+
+    release::set_count_unmatched(false);
+    assert!(super::refresh_if_stale(&c).unwrap());
+    assert!(!unreleased(&c));
+    release::set_count_unmatched(true);
+    super::refresh_if_stale(&c).unwrap();
+    assert!(unreleased(&c));
+
+    c.execute("INSERT INTO album_mb_check (album_id, found, checked_at, expires_at) VALUES ('al', 1, 1, 9)", []).unwrap();
+    super::refresh_for_albums(&c, &["al".into()]).unwrap();
+    assert!(!unreleased(&c), "found on MusicBrainz: released");
+}

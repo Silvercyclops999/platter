@@ -267,6 +267,18 @@ async fn a_sync_that_finds_nothing_new_does_almost_nothing() {
     sync(&t.db, &src, false).await;
     assert!(!marked(&t) && derived(&t));
 
+    // A file's tags count too; one that can't be read says nothing new.
+    let tags = crate::tags::FileTags::default();
+    use crate::tags::store::{Status, save};
+    t.db.write(|c| save(c, "/p/none", Status::Failed, &tags, 1)).unwrap();
+    assert!(derived(&t));
+    t.db.write(|c| save(c, "/p/none", Status::Ok, &tags, 1)).unwrap();
+    assert!(!derived(&t));
+    sync(&t.db, &src, false).await;
+    assert!(derived(&t));
+    assert_eq!(t.db.write(|c| crate::tags::store::prune(c)).unwrap(), 1);
+    assert!(!derived(&t), "tags of a file that's gone");
+
     // A server whose counts can't be relied on lists its ids every time.
     *src.loose_counts.lock() = true;
     src.id_calls.lock().clear();

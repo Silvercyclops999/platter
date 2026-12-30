@@ -125,11 +125,13 @@ pub fn row_playlist(r: &Row<'_>) -> rusqlite::Result<Playlist> {
 
 /// Present while the tables worked out from the library (copies on other
 /// servers, the song index, statuses and versions) match its rows. Every
-/// write to artists, albums or tracks here removes it.
+/// write to artists, albums or tracks here removes it, and so does reading
+/// a file's tags.
 const KV_DERIVED: &str = "library.derived";
 
-/// Library rows changed: what's worked out from them is behind.
-fn touched(c: &Connection) -> AppResult<()> {
+/// Library rows or file tags changed: what's worked out from them is behind
+/// until the next sync works it out again.
+pub fn touched(c: &Connection) -> AppResult<()> {
     c.prepare_cached("DELETE FROM kv WHERE key = ?1")?.execute([KV_DERIVED])?;
     Ok(())
 }

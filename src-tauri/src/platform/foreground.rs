@@ -107,21 +107,25 @@ pub fn watch_app_state() {
 mod tests {
     use super::*;
 
+    /// The tests share the app's one state, so they take turns.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn background_work_waits_for_the_app_to_open() {
-        // Its own channel, so tests running next to this one don't wait.
-        let (tx, mut rx) = watch::channel(false);
-        let waiting = tokio::spawn(async move { rx.wait_for(|open| *open).await.is_ok() });
+        let _turn = TURN.lock().await;
+        opening();
+        let waiting = tokio::spawn(settled());
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        assert!(!waiting.is_finished());
-        tx.send_replace(true);
-        assert!(waiting.await.unwrap());
-        // Nothing said the app is opening: no wait.
+        assert!(!waiting.is_finished(), "waits while the app is opening");
+        opened();
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiting).await.unwrap().unwrap();
+        // Open: no wait at all.
         tokio::time::timeout(std::time::Duration::from_millis(50), wait_opened()).await.unwrap();
     }
 
     #[tokio::test]
     async fn background_work_waits_for_the_foreground() {
+        let _turn = TURN.lock().await;
         set(false);
         assert!(!is_foreground());
         let waiting = tokio::spawn(settled());

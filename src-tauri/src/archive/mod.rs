@@ -91,9 +91,11 @@ pub fn refresh_for_tracks(c: &Connection, track_ids: &[String]) -> AppResult<()>
     refresh_artists(c, &ids)
 }
 
-/// [`refresh_artists`] for the artists of these albums.
+/// [`refresh_artists`] for the artists of these albums, and their rows in the
+/// song index, which keeps which songs count as unreleased.
 pub fn refresh_for_albums(c: &Connection, album_ids: &[String]) -> AppResult<()> {
     let ids = artists_of(c, "SELECT DISTINCT artist_id FROM albums WHERE id IN (SELECT value FROM json_each(?1))", album_ids)?;
+    crate::identity::index::refresh_artists(c, &ids)?;
     refresh_artists(c, &ids)
 }
 
@@ -102,6 +104,18 @@ fn artists_of(c: &Connection, sql: &str, ids: &[String]) -> AppResult<Vec<String
     let mut st = c.prepare_cached(sql)?;
     let out = st.query_map([list], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
     Ok(out)
+}
+
+/// Rebuild the statuses, and the song index that keeps which songs count as
+/// unreleased, if they came from other settings than the ones set now.
+/// Returns whether they did.
+pub fn refresh_if_stale(c: &Connection) -> AppResult<bool> {
+    if !stale(c)? {
+        return Ok(false);
+    }
+    crate::identity::index::rebuild(c)?;
+    refresh_all(c)?;
+    Ok(true)
 }
 
 /// Rebuild everything in the background, on the writer, when the settings
@@ -115,7 +129,7 @@ pub fn refresh_soon(db: &crate::db::DbHandle) {
     std::thread::spawn(move || {
         futures::executor::block_on(crate::platform::foreground::wait_opened());
         // Something else may have rebuilt them by now.
-        if let Err(e) = db.write(|c| in_tx(c, |c| if stale(c)? { refresh_all(c) } else { Ok(()) })) {
+        if let Err(e) = db.write(|c| in_tx(c, |c| refresh_if_stale(c).map(|_| ()))) {
             tracing::warn!("archive refresh failed: {e}");
         }
     });
