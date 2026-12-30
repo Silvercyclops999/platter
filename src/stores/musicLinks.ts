@@ -26,6 +26,20 @@ export function isMusicLink(text: string): boolean {
   return url.pathname.replace(/\/+/g, "") !== "" || url.search !== "";
 }
 
+/**
+ * The music link inside text another app shared ("Listen to this
+ * https://..."), or the text itself when it holds none.
+ */
+export function linkIn(text: string): string {
+  const t = text.trim();
+  if (isMusicLink(t)) return t;
+  const found = t
+    .split(/\s+/)
+    .map((w) => w.replace(/^[<("']+|[>)"'.,!?]+$/g, ""))
+    .find(isMusicLink);
+  return found ?? t;
+}
+
 interface LinkState {
   /** The last link read and what it pointed at. */
   from: LinkFind | null;

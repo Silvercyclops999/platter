@@ -13,6 +13,7 @@ import { backend, type Backend } from "../lib/backend";
 import { formatDuration } from "../lib/format";
 import type { AppError, DeepLinkOpen, ShareKind } from "../lib/types";
 import { player, usePlayer } from "./player";
+import { linkIn } from "./musicLinks";
 import { nav } from "./router";
 import { joinSession, listenAlong } from "./social";
 import { openShareLink } from "./sharing";
@@ -206,6 +207,11 @@ export async function openDeepLink(o: DeepLinkOpen, b: Backend = backend): Promi
   }
   if (o.shareAsk) {
     useLinkAsk.setState({ ask: { what: "share", link: o.shareAsk, relay } });
+    return;
+  }
+  if (o.search) {
+    // A music link another app sent: Search looks up what it points at.
+    nav.go({ name: "search", query: linkIn(o.search) });
     return;
   }
   if (o.status === "notInLibrary") {

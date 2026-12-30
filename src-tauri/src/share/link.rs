@@ -145,3 +145,32 @@ pub fn parse(raw: &str) -> Option<AppLink> {
     }
     Some(AppLink { kind, id: id.clone(), t, server })
 }
+
+/// Longest text an open link may carry into Search.
+pub const MAX_OPEN_TEXT: usize = 2000;
+
+/// Read `platter://open?url=<link>` (or `?text=<words>`), the link a share
+/// shortcut on the phone builds from a music link another app sent. Returns
+/// the link or words to put in Search. The url is taken to the end of the
+/// link, so one that wasn't encoded keeps its own `&` parts.
+pub fn parse_open(raw: &str) -> Option<String> {
+    let u = url::Url::parse(raw.trim()).ok()?;
+    if !u.scheme().eq_ignore_ascii_case(SCHEME) {
+        return None;
+    }
+    let mut segs: Vec<&str> = u.host_str().filter(|h| !h.is_empty()).into_iter().collect();
+    segs.extend(u.path().split('/').filter(|s| !s.is_empty()));
+    if !matches!(segs.as_slice(), [w] if w.eq_ignore_ascii_case("open")) {
+        return None;
+    }
+    let q = u.query()?;
+    let at = if q.starts_with("url=") { Some(4) } else { q.find("&url=").map(|i| i + 5) };
+    let text = match at {
+        Some(i) => percent_encoding::percent_decode_str(&q[i..]).decode_utf8_lossy().into_owned(),
+        None => u.query_pairs().find(|(k, _)| k == "text").map(|(_, v)| v.into_owned())?,
+    };
+    // Shared text can come in lines ("Listen to this" over the link).
+    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let text = text.trim();
+    (!text.is_empty() && text.len() <= MAX_OPEN_TEXT).then(|| text.to_string())
+}
