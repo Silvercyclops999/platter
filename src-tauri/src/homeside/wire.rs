@@ -95,6 +95,9 @@ pub struct BridgeConfig {
     /// that does it (`crate::import::server`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import: Option<crate::import::server::Prefs>,
+    /// When that was last changed on this device (unix ms, 0 when it wasn't).
+    #[serde(default)]
+    pub import_at: i64,
 }
 
 /// When the Bridge transcribes (in the computer's time zone).

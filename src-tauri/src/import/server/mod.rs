@@ -111,6 +111,22 @@ impl Prefs {
     }
 }
 
+/// The settings here, and when they last changed on this device (unix ms, 0
+/// before the first change). Every device sends its own, and the newest
+/// change is the one the Bridge follows.
+pub fn prefs_now(c: &Connection, s: &Settings, now_ms: i64) -> AppResult<(Prefs, i64)> {
+    const KEY: &str = "import.device.prefs";
+    let now = Prefs::of(s);
+    let was: Option<(Prefs, i64)> = kv_get(c, KEY)?.and_then(|v| serde_json::from_str(&v).ok());
+    let next = match was {
+        Some((p, at)) if p == now => return Ok((now, at)),
+        Some(_) => (now, now_ms),
+        None => (now, 0),
+    };
+    kv_set(c, KEY, &json(&next)?)?;
+    Ok(next)
+}
+
 /// The sign-in and everything the Bridge needs to carry on from it.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

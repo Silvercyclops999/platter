@@ -192,8 +192,15 @@ pub fn brought(c: &Connection) -> AppResult<Vec<String>> {
 /// same lists. Returns the albums on the queue here only for the account.
 fn leave_to_server(c: &mut Connection) -> AppResult<Vec<BringAlbum>> {
     let tx = c.transaction()?;
-    if tx.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [DOWNLOAD], |r| r.get(0))? {
+    let has = |s: &str| tx.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [s], |r| r.get::<_, bool>(0));
+    if has(DOWNLOAD)? && has(ACCOUNT)? {
+        // The likes are the server's from here, so the download's still
+        // don't count.
+        let likes = crate::db::store::kv_get(&tx, ACCOUNT_LIKES)?;
         forget(&tx, ACCOUNT)?;
+        if let Some(v) = likes {
+            crate::db::store::kv_set(&tx, ACCOUNT_LIKES, &v)?;
+        }
     } else {
         tx.execute("DELETE FROM import_bring_sources WHERE source = ?1", [ACCOUNT])?;
     }
@@ -209,6 +216,16 @@ pub fn server_has(c: &Connection, likes: bool, lists: &[String]) -> AppResult<()
     let keys: Vec<String> = lists.iter().map(|l| store::name_key(l)).collect();
     kv_set(c, AWAY_LISTS, &serde_json::to_string(&keys).map_err(|e| AppError::Internal(e.to_string()))?)?;
     if likes { kv_set(c, ACCOUNT_LIKES, "1") } else { Ok(()) }
+}
+
+/// A data download was brought over here, and it isn't known yet what the
+/// server has of the same.
+pub fn server_unknown(c: &Connection) -> AppResult<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1) AND NOT EXISTS (SELECT 1 FROM kv WHERE key = ?2)",
+        params![DOWNLOAD, AWAY_LISTS],
+        |r| r.get(0),
+    )?)
 }
 
 /// The server doesn't have the account any more. It counts here again once

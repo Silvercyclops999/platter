@@ -40,6 +40,8 @@ const UNANSWERED_FOR_MS: i64 = 60 * 60 * 1000;
 const RESEND_AFTER_MS: i64 = 3 * 60 * 1000;
 /// The account card waits this long for the Bridge before showing what's known.
 const CARD_WAIT: Duration = Duration::from_secs(4);
+/// Until it's known whose server it is.
+const LOOK_SOON: Duration = Duration::from_secs(15);
 /// Between two looks at whether there's something to do.
 const LOOK_EVERY: Duration = Duration::from_secs(5 * 60);
 /// A Bridge quiet for longer than this is said to be.
@@ -54,6 +56,8 @@ pub struct Side {
     pub name: String,
     /// Unix ms.
     pub last_heard: i64,
+    /// When it last said whether it keeps an account (unix ms).
+    pub said_at: i64,
     /// Heard from lately enough to answer.
     pub online: bool,
     /// The account it keeps in step.
@@ -84,6 +88,9 @@ impl From<Miss> for AppError {
 /// The linked Bridges that can keep an account in step.
 #[async_trait]
 pub trait Courier: Send + Sync {
+    /// Whether [`Self::sides`] is the whole truth. False while it isn't
+    /// known yet whether the Bridges are this user's to ask.
+    fn known(&self) -> bool;
     fn sides(&self) -> Vec<Side>;
     async fn ask(&self, link: &str, ask: Request) -> Result<Value, Miss>;
     /// What a Bridge just answered about holding the account, ahead of its
@@ -228,6 +235,9 @@ impl AtServer {
     /// Everything there is to do now: finish or start a handover, and take
     /// the follows the Bridge found.
     pub async fn keep_up(&self) {
+        if !self.0.d.courier.known() {
+            return;
+        }
         self.set_away(self.holder().is_some() || self.pending().is_some());
         if let Err(e) = self.hand_over().await {
             tracing::info!("connected account: not handed to the server: {}", e.message());
@@ -235,6 +245,10 @@ impl AtServer {
         // Another device handed it over: nothing goes on for it here.
         if self.holder().is_some() && self.pending().is_none() && self.0.d.account.sign_in_kept().is_none() {
             self.leave().await;
+            // A data download here mustn't do again what the server did.
+            if self.0.d.db.read(crate::import::bring::server_unknown).unwrap_or(false) {
+                self.page().await;
+            }
         }
         self.take_follows();
     }
@@ -272,19 +286,22 @@ impl AtServer {
         }
         if let Some(p) = &pending {
             // Its status says it took this one: only the answer was lost.
-            if self.holder().and_then(|s| s.line).is_some_and(|l| l.taken == p.id) {
-                self.handed_over().await;
+            let side = d.courier.sides().into_iter().find(|s| s.link == p.link);
+            if side.as_ref().and_then(|s| s.line.as_ref()).is_some_and(|l| l.taken == p.id) {
+                self.handed_over(p.signed_in_at).await;
                 return Ok(true);
             }
-            if self.now() > p.until + 60_000 {
-                // It can't be taken any more.
+            // It can't be taken any more, and it said since that it wasn't.
+            // One that isn't heard from again is given a day.
+            let late = p.until + 60_000;
+            if side.is_none_or(|s| s.said_at > late) || self.now() > late + SILENT_MS {
                 self.drop_pending();
                 self.keep(REFUSED_KEY, &Refused { why: String::new(), at: self.now(), signed_in_at: p.signed_in_at, wait: UNANSWERED_FOR_MS })?;
                 return Ok(false);
             }
             d.account.hold(true);
             // Sent once more in case it got lost, not over and over.
-            if p.sent > 1 || self.now() - p.at < RESEND_AFTER_MS {
+            if p.sent > 1 || self.now() > p.until || self.now() - p.at < RESEND_AFTER_MS {
                 return Ok(false);
             }
         }
@@ -324,19 +341,26 @@ impl AtServer {
         match d.courier.ask(&p.link, Request::Take { handover: Box::new(handover) }).await {
             Ok(v) if v.get("signedOut") == Some(&Value::Bool(true)) => {
                 // The user signed out on another device since.
-                d.account.sign_out();
+                if self.still(signed_in_at) {
+                    d.account.sign_out();
+                }
                 self.drop_pending();
                 self.emit();
                 Ok(false)
             }
             Ok(_) => {
                 d.courier.note(&p.link, Some(Line { taken: p.id.clone(), ..Default::default() }));
-                self.handed_over().await;
+                self.handed_over(signed_in_at).await;
                 Ok(true)
             }
             // The Bridge may have it. Nobody reads until that's known: its
             // next status says so, or its time runs out.
             Err(Miss::NoAnswer) => Ok(false),
+            // This one didn't leave, but the one before did.
+            Err(Miss::NotSent(_)) if p.sent > 1 => {
+                self.keep(PENDING_KEY, &Pending { sent: 1, ..p })?;
+                Ok(false)
+            }
             Err(m) => {
                 self.drop_pending();
                 if let Miss::Refused(why) = &m {
@@ -350,9 +374,21 @@ impl AtServer {
         }
     }
 
-    /// The Bridge has it: this device's copy goes.
-    async fn handed_over(&self) {
+    /// The sign-in made at `signed_in_at` is still the one here, and no
+    /// newer one is being made.
+    fn still(&self, signed_in_at: i64) -> bool {
+        let a = &self.0.d.account;
+        !matches!(a.status().state, State::SigningIn) && a.sign_in_kept().is_none_or(|s| s.2 == signed_in_at)
+    }
+
+    /// The Bridge has it: this device's copy goes. A sign-in made since, or
+    /// being made, stays and is handed over next.
+    async fn handed_over(&self, signed_in_at: i64) {
         let d = &self.0.d;
+        if !self.still(signed_in_at) {
+            self.0.wake.notify_one();
+            return;
+        }
         self.set_away(true);
         d.account.sign_out();
         d.account.hold(false);
@@ -474,7 +510,10 @@ impl AtServer {
 
     pub async fn account_status(&self) -> Value {
         if self.holder().is_some() {
-            let _ = tokio::time::timeout(CARD_WAIT, self.page()).await;
+            // An answer that takes longer is still kept for the next look.
+            let me = self.clone();
+            let page = tokio::spawn(async move { me.page().await });
+            let _ = tokio::time::timeout(CARD_WAIT, page).await;
         }
         self.account_now()
     }
@@ -512,6 +551,9 @@ impl AtServer {
 
     pub async fn sign_out(&self) -> AppResult<Value> {
         let _one = self.0.turn.lock().await;
+        if !self.0.d.courier.known() && self.away() {
+            return Err(AppError::Network("Platter is still connecting to your server. Try again in a moment.".into()));
+        }
         // Also one that may have it without having said so.
         let pending = self.pending();
         if let Some(link) = self.holder().map(|s| s.link).or(pending.map(|p| p.link)) {
@@ -617,7 +659,7 @@ impl AtServer {
             self.keep_up().await;
             let before = self.holder().and_then(|s| s.line);
             tokio::select! {
-                _ = tokio::time::sleep(LOOK_EVERY) => {}
+                _ = tokio::time::sleep(if self.0.d.courier.known() { LOOK_EVERY } else { LOOK_SOON }) => {}
                 _ = self.0.wake.notified() => {}
                 _ = self.0.d.courier.news() => {
                     if self.holder().and_then(|s| s.line) != before {

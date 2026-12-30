@@ -1000,7 +1000,7 @@ impl Bridge {
         if let (Some(p), Some(h)) = (&cfg.import, self.imports())
             && h.holding()
         {
-            h.set_prefs(p)?;
+            h.set_prefs(p, cfg.import_at)?;
         }
         let first = !self.configured.swap(true, Ordering::SeqCst);
         // Nothing secret in what's kept here (the key and token are in the keys file).

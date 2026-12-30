@@ -2,7 +2,7 @@
 //! server and link between them. No real network.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -188,6 +188,7 @@ struct Post {
     link: Mutex<Link>,
     /// The Bridge is new enough.
     can: bool,
+    known: AtomicBool,
     line: Mutex<Option<Line>>,
     heard: AtomicI64,
     asks: AtomicI64,
@@ -203,11 +204,14 @@ impl Post {
 
 #[async_trait]
 impl Courier for Post {
+    fn known(&self) -> bool {
+        self.known.load(Ordering::SeqCst)
+    }
     fn sides(&self) -> Vec<Side> {
-        if !self.can {
+        if !self.can || !self.known() {
             return Vec::new();
         }
-        vec![Side { link: "l1".into(), name: "TheServer".into(), last_heard: self.heard.load(Ordering::SeqCst), online: true, line: self.line.lock().clone() }]
+        vec![Side { link: "l1".into(), name: "TheServer".into(), last_heard: self.heard.load(Ordering::SeqCst), said_at: self.heard.load(Ordering::SeqCst), online: true, line: self.line.lock().clone() }]
     }
     async fn ask(&self, _: &str, ask: Request) -> Result<Value, Miss> {
         self.asks.fetch_add(1, Ordering::SeqCst);
@@ -406,6 +410,7 @@ impl Home {
             host: self.host.clone(),
             link: Mutex::new(Link::Fine),
             can,
+            known: AtomicBool::new(true),
             line: Mutex::new(self.host.line()),
             heard: AtomicI64::new(self.now()),
             asks: Default::default(),
@@ -554,7 +559,12 @@ async fn a_handover_that_never_arrived_runs_out_and_is_refused_later() {
     assert!(!d.at.hand_over().await.unwrap());
     h.later(GOOD_FOR_MS + 2 * MINUTE);
     assert!(!d.at.hand_over().await.unwrap());
-    // It goes on by itself.
+    // Nothing heard from the Bridge since: it may still have it.
+    d.account.read().await;
+    assert!(h.service.received_requests().await.unwrap().is_empty());
+    d.post.status(h.now());
+    assert!(!d.at.hand_over().await.unwrap());
+    // It hasn't, so this device goes on by itself.
     d.account.read().await;
     assert_eq!(d.state().await, "connected");
     assert!(d.db.read(|c| Ok(c.query_row("SELECT count(*) FROM import_likes", [], |r| r.get::<_, i64>(0))?)).unwrap() > 0);
@@ -917,6 +927,153 @@ async fn while_the_bridge_has_it_the_account_counts_only_there() {
     d.db.write(|c| kv_set(c, AWAY_KEY, "1")).unwrap();
     assert_eq!(count(&d), 0);
     assert!(d.db.read(crate::import::bring::brought).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_lost_answer_is_settled_by_the_bridge_and_not_by_time() {
+    let h = home().await;
+    let d = h.device(true);
+    *d.post.link.lock() = Link::NoAnswer;
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    // A second try that never leaves says nothing about the first.
+    *d.post.link.lock() = Link::Down;
+    h.later(4 * MINUTE);
+    assert!(!d.at.hand_over().await.unwrap());
+    // The computer slept past the end of it, and looks before the Bridge
+    // was heard from.
+    h.later(60 * MINUTE);
+    d.at.keep_up().await;
+    d.account.read().await;
+    assert!(h.service.received_requests().await.unwrap().is_empty(), "the Bridge has it");
+    d.post.status(h.now());
+    d.at.keep_up().await;
+    assert_eq!((d.token(), h.held().as_deref()), (None, Some("one")));
+}
+
+#[tokio::test]
+async fn a_bridge_gone_for_good_in_a_handover_gives_the_sign_in_back() {
+    let h = home().await;
+    let d = h.device(true);
+    *h.who.0.lock() = None;
+    *d.post.link.lock() = Link::NoAnswer;
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    h.later(device::SILENT_MS + GOOD_FOR_MS + 2 * MINUTE);
+    d.at.keep_up().await;
+    d.account.read().await;
+    assert_eq!(d.state().await, "connected");
+}
+
+/// A device with a data download brought over that liked Dawn, and the
+/// account held by the Bridge.
+async fn a_phone_with_a_download(h: &Home) -> Device {
+    let d = h.device(true);
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    h.round().await;
+    h.host.answer(Request::Adopt).await.unwrap();
+    let phone = h.device(true);
+    phone
+        .db
+        .write(|c| {
+            crate::import::bring::mark_brought(c, "streaming", START)?;
+            c.execute("INSERT INTO import_sources (source, imported_at, file_name, stats) VALUES ('streaming', ?1, 'a.zip', '{}')", [START])?;
+            Ok(())
+        })
+        .unwrap();
+    phone.post.status(h.now());
+    phone
+}
+
+#[tokio::test]
+async fn the_servers_likes_stay_the_ones_that_count_look_after_look() {
+    let h = home().await;
+    let phone = a_phone_with_a_download(&h).await;
+    let mark = || phone.db.read(|c| kv_get(c, "bring.accountLikes")).unwrap();
+    // The first look asks what the server has, before anything is sent.
+    phone.at.keep_up().await;
+    assert_eq!(mark().as_deref(), Some("1"));
+    for _ in 0..3 {
+        h.later(5 * MINUTE);
+        phone.at.keep_up().await;
+        assert_eq!(mark().as_deref(), Some("1"));
+    }
+}
+
+#[tokio::test]
+async fn not_knowing_whose_server_it_is_changes_nothing() {
+    let h = home().await;
+    let phone = a_phone_with_a_download(&h).await;
+    phone.at.keep_up().await;
+    let away = || phone.db.read(|c| kv_get(c, AWAY_KEY)).unwrap().is_some();
+    assert!(away());
+    phone.post.known.store(false, Ordering::SeqCst);
+    phone.at.keep_up().await;
+    assert!(away(), "just after the start, or offline");
+    assert!(phone.at.sign_out().await.is_err(), "it can't be said to have worked");
+    assert!(h.host.holding());
+    phone.post.known.store(true, Ordering::SeqCst);
+    phone.at.sign_out().await.unwrap();
+    phone.at.keep_up().await;
+    assert!(!away());
+}
+
+#[tokio::test]
+async fn a_sign_in_made_while_the_bridge_answers_stays() {
+    let h = home().await;
+    let d = h.device(true);
+    *d.post.link.lock() = Link::NoAnswer;
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    // The answer to the first comes when a second sign-in is kept.
+    *d.post.link.lock() = Link::Fine;
+    d.signs_in("two", START + MINUTE);
+    d.post.status(h.now());
+    d.at.keep_up().await;
+    assert_eq!((d.token(), h.held().as_deref()), (None, Some("two")));
+}
+
+#[tokio::test]
+async fn album_picks_wait_for_the_first_read() {
+    let h = home().await;
+    let d = h.device(true);
+    d.signs_in("one", START);
+    d.db.write(|c| {
+        c.execute("INSERT INTO import_bring_albums (key, artist, album, asked_at, state) VALUES ('k', 'Lark', 'Birds', 1, 'picking')", [])?;
+        Ok(())
+    })
+    .unwrap();
+    d.at.hand_over().await.unwrap();
+    h.service.reset().await;
+    h.round().await;
+    let kept = |db: &DbHandle| db.read(|c| Ok(c.query_row("SELECT count(*) FROM import_bring_albums", [], |r| r.get::<_, i64>(0))?)).unwrap();
+    assert_eq!(kept(&h.r.db), 1, "the account couldn't be read, so nothing says it isn't wanted");
+}
+
+#[tokio::test]
+async fn the_newest_change_of_settings_is_the_one_followed() {
+    let h = home().await;
+    let d = h.device(true);
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    let remove = || crate::settings::load(&h.r.db).streaming_remove;
+    let was = remove();
+    let other = Prefs { remove: !was, ..Prefs::default() };
+    // A computer that never changed them doesn't undo what's followed.
+    h.host.set_prefs(&other, 0).unwrap();
+    assert_eq!(remove(), was);
+    h.host.set_prefs(&other, h.now() + MINUTE).unwrap();
+    assert_eq!(remove(), !was);
+    h.host.set_prefs(&Prefs::default(), h.now()).unwrap();
+    assert_eq!(remove(), !was);
+
+    // Only a change moves the time.
+    let mut s = Settings::default();
+    let at = |s: &Settings, now: i64| d.db.write(|c| prefs_now(c, s, now)).unwrap().1;
+    assert_eq!((at(&s, 5), at(&s, 6)), (0, 0));
+    s.streaming_remove = !s.streaming_remove;
+    assert_eq!((at(&s, 7), at(&s, 8)), (7, 7));
 }
 
 #[test]

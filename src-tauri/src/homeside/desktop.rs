@@ -103,6 +103,9 @@ fn radar_sent_key(id: &str) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct Seen {
     pub last_seen: Option<i64>,
+    /// When its last status came (unix s).
+    #[serde(default)]
+    pub status_at: Option<i64>,
     #[serde(default)]
     pub status: Option<BridgeStatus>,
     #[serde(default)]
@@ -809,7 +812,11 @@ impl Desktop {
             Some(p) => p.server_only_access().await.filter(|(m, _, _)| Some(m) == plex_server.as_ref()),
             None => None,
         };
-        let prefs = owner.then(|| crate::import::server::Prefs::of(&s));
+        let prefs = owner
+            .then(|| {
+                let now = self.now_s() * 1000;
+                self.d.db.write(|c| crate::import::server::prefs_now(c, &s, now)).unwrap_or_else(|_| (crate::import::server::Prefs::of(&s), 0))
+            });
         BridgeConfig {
             desktop: (self.d.name)(),
             version: super::VERSION.to_string(),
@@ -834,7 +841,8 @@ impl Desktop {
             lrclib: s.lyrics_lrclib,
             lidarr: Some(s.bridge_lidarr),
             device: self.d.plex.as_ref().map(|p| p.identity().client_id.clone()).unwrap_or_default(),
-            import: prefs,
+            import_at: prefs.as_ref().map_or(0, |p| p.1),
+            import: prefs.map(|p| p.0),
         }
     }
 
@@ -945,6 +953,7 @@ impl Desktop {
                 self.set_seen(&link.id, |s| {
                     s.music = st.music;
                     s.status = Some(*st);
+                    s.status_at = Some(now);
                     let busy = s.status.as_ref().and_then(|st| st.lyrics.as_ref()).is_some_and(|l| l.state == super::wire::LyricsState::Busy);
                     s.lyrics_busy_since = if busy { s.lyrics_busy_since.or(Some(now)) } else { None };
 
@@ -1085,6 +1094,11 @@ impl Desktop {
 /// The connected account's page and sign-in, by way of a Bridge.
 #[async_trait::async_trait]
 impl crate::import::server::device::Courier for Desktop {
+    fn known(&self) -> bool {
+        // Just after the start, or offline, whose server it is isn't known.
+        self.d.lidarr.is_owner() || self.d.plex.as_ref().is_none_or(|p| p.owns_current_server_now().is_some())
+    }
+
     fn sides(&self) -> Vec<crate::import::server::device::Side> {
         // Only the owner's likes and playlists are the Bridge's to write.
         if !self.d.lidarr.is_owner() {
@@ -1102,6 +1116,7 @@ impl crate::import::server::device::Courier for Desktop {
                     link: p.id,
                     name: p.name,
                     last_heard: last * 1000,
+                    said_at: s.status_at.unwrap_or(0) * 1000,
                     online: now - last < ONLINE_S,
                     line: s.status.and_then(|st| st.import),
                 })

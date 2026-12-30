@@ -39,6 +39,8 @@ const HOLDING_KEY: &str = "import.server.holding";
 const SIGNED_KEY: &str = "import.server.signedAt";
 /// When it was taken, and when the user last signed out (unix ms, here).
 const TAKEN_AT_KEY: &str = "import.server.takenAt";
+/// When the settings followed were changed (unix ms, on the device that did).
+const PREFS_AT_KEY: &str = "import.server.prefsAt";
 const SIGNED_OUT_KEY: &str = "import.server.signedOutAt";
 /// A sign-in made this long before a sign-out may still be a newer one, by
 /// a device whose clock is behind.
@@ -301,8 +303,13 @@ impl Host {
         }
     }
 
-    /// The settings a device sent.
-    pub fn set_prefs(&self, p: &Prefs) -> AppResult<()> {
+    /// The settings a device sent, changed there at `at`. One that hasn't
+    /// heard of a newer change doesn't undo it.
+    pub fn set_prefs(&self, p: &Prefs, at: i64) -> AppResult<()> {
+        if at <= self.kv(PREFS_AT_KEY).and_then(|s| s.parse().ok()).unwrap_or(0) {
+            return Ok(());
+        }
+        self.db.write(|c| kv_set(c, PREFS_AT_KEY, &at.to_string()))?;
         let mut s = crate::settings::try_load(&self.db)?;
         if Prefs::of(&s) == *p {
             return Ok(());
@@ -416,9 +423,11 @@ impl Host {
         if server != h.plex_server {
             return Err(AppError::Invalid(OTHER_SERVER.into()));
         }
-        self.set_prefs(&h.prefs)?;
+        self.set_prefs(&h.prefs, (self.clock)())?;
+        // The same sign-in in a new handover comes from a device that went on
+        // with it after this went quiet, so its copy is the later one.
         let held: i64 = self.kv(SIGNED_KEY).and_then(|s| s.parse().ok()).unwrap_or(0);
-        let newer = !self.holding() || super::expired(self.account.status().state) || h.signed_in_at > held;
+        let newer = !self.holding() || super::expired(self.account.status().state) || h.signed_in_at >= held;
         if newer {
             self.account.take_sign_in(&h.client_id, &h.refresh)?;
         }
@@ -478,6 +487,11 @@ impl Host {
         if self.account.due() {
             let st = self.account.look().await;
             tracing::info!(state = ?st.state, "Looked at the connected account");
+        }
+        if self.account.status().last_read.is_none() {
+            // Not read here yet, so nothing says which albums still count.
+            self.say();
+            return;
         }
         self.bring.pass().await;
         self.likes.replay().await;
