@@ -144,6 +144,14 @@ pub fn started() -> Instant {
     *STARTED.get_or_init(Instant::now)
 }
 
+static UNSEEN: AtomicBool = AtomicBool::new(false);
+
+/// The app is starting out of sight (in the tray, or minimised): how long it
+/// takes to open isn't something anyone waits for.
+pub fn started_unseen() {
+    UNSEEN.store(true, Ordering::Release);
+}
+
 /// Logs how far into starting the app is, so a device's log shows which part is slow.
 pub fn step(what: &str) {
     tracing::info!("speed: {what} after {} ms", started().elapsed().as_millis());
@@ -224,7 +232,7 @@ pub fn speed_mark(kind: SpeedKind, ms: u32) -> AppResult<()> {
         }
         SpeedKind::AppOpen => {
             static DONE: AtomicBool = AtomicBool::new(false);
-            if !DONE.swap(true, Ordering::AcqRel) {
+            if !DONE.swap(true, Ordering::AcqRel) && !UNSEEN.load(Ordering::Acquire) {
                 record(kind, u32::try_from(started().elapsed().as_millis()).unwrap_or(u32::MAX));
             }
             Ok(())

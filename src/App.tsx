@@ -17,6 +17,7 @@ import { useUi } from "./stores/ui";
 import { finishFirstRun } from "./guides/offer";
 import { connectSwitching } from "./stores/switching";
 import { SwitchingScreen } from "./shell/SwitchingScreen";
+import { skipAppOpenSpeed } from "./lib/useOpenSpeed";
 import { READY_WAIT_FOR_AUTH_MS, signalReady } from "./lib/firstPaint";
 
 // Each form loads only its own shell and sign-in screens: the phone never
@@ -102,6 +103,7 @@ function MainApp() {
   const sawSignIn = useRef(false);
   if (auth && auth.state !== "signedIn" && !auth.reauthRequired) sawSignIn.current = true;
   useEffect(() => {
+    if (sawSignIn.current) skipAppOpenSpeed();
     if (auth?.state === "signedIn") useUi.getState().setSignInOpen(false);
     if (auth?.state === "signedIn" && sawSignIn.current) {
       sawSignIn.current = false;

@@ -324,8 +324,10 @@ function DoctorRow() {
 function LetterIndex({ letters, jump }: { letters: string[]; jump: (letter: string) => void }) {
   const last = useRef("");
   const go = (clientY: number, el: HTMLElement) => {
-    const box = el.getBoundingClientRect();
-    const i = Math.min(letters.length - 1, Math.max(0, Math.floor(((clientY - box.top) / box.height) * letters.length)));
+    // Between the first letter and the last: the strip itself may be taller than they are.
+    const top = el.firstElementChild!.getBoundingClientRect().top;
+    const height = el.lastElementChild!.getBoundingClientRect().bottom - top;
+    const i = height > 0 ? Math.min(letters.length - 1, Math.max(0, Math.floor(((clientY - top) / height) * letters.length))) : -1;
     const l = letters[i];
     if (!l || l === last.current) return;
     last.current = l;
