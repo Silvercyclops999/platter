@@ -1001,6 +1001,8 @@ export interface Settings {
   searchSuggestions: boolean;
   /** Search forgives typos when the words as typed find little. */
   searchTypos: boolean;
+  /** A music link from another app pasted into Search is looked up and Search shows what it points at. */
+  musicLinks: boolean;
   /** Remember items opened from search (shown when the empty box is focused). */
   searchRecents: boolean;
   /** Media keys work while Platter is in the background. This device only. */
@@ -1821,6 +1823,7 @@ export const DEFAULT_SETTINGS: Settings = {
   homeColourWash: true,
   searchSuggestions: true,
   searchTypos: true,
+  musicLinks: true,
   searchRecents: true,
   mediaKeys: true,
   mediaSession: true,
@@ -2668,6 +2671,17 @@ export interface ShareInfo {
 }
 
 /** A platter:// link that was opened (`deep_link_take`). */
+/** What a music link from another app points at (pasted into Search). */
+export interface LinkFind {
+  kind: "song" | "album" | "artist";
+  /** The song's or album's title, or the artist's name. */
+  title: string;
+  /** Empty for an artist, or when the service didn't say. */
+  artist: string;
+  /** What Search looks for. */
+  query: string;
+}
+
 export interface DeepLinkOpen {
   status: "open" | "notInLibrary" | "invalid";
   kind: ShareKind | null;

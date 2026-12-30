@@ -2088,6 +2088,7 @@ pub fn run() {
             updates::update_put_off,
             share::commands::share_info,
             share::commands::share_public_link,
+            share::commands::music_link_find,
             share::commands::deep_link_take,
             share::commands::share_card_qr,
             share::commands::share_card_copy,

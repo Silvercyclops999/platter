@@ -1732,6 +1732,14 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       control: (ids) => toggle(s, "searchTypos", ids),
     },
     {
+      key: "musicLinks",
+      section: "Library and lyrics",
+      title: "Open music links pasted into search",
+      description: "Paste a song, album or artist link from another app and search finds it.",
+      more: "Paste a link someone sent you from another music app and search shows that song, album or artist from your library, or offers to get it. Only the link is sent, to song.link or the store it came from, to learn what it points at.",
+      control: (ids) => toggle(s, "musicLinks", ids),
+    },
+    {
       key: "searchRecents",
       section: "Library and lyrics",
       title: "Remember recent searches",
