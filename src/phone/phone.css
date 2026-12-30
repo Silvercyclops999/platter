@@ -1414,3 +1414,4 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-fits__title { margin-bottom: 2px; }
 .ph-fits__sub { margin: 0 0 8px; font-size: 13px; color: var(--color-text-secondary); }
 .ph-fits__refresh { margin-top: 12px; }
+.ph-search__from { margin: 4px 0 0; color: var(--color-text-secondary); }

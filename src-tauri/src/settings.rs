@@ -446,6 +446,9 @@ pub struct Settings {
     pub search_suggestions: bool,
     /// Search also shows close spellings when the words as typed find little.
     pub search_typos: bool,
+    /// A music link from another app pasted into Search is looked up (only
+    /// the link is sent) and Search shows what it points at.
+    pub music_links: bool,
     /// Remember items opened from search (shown when the empty box is focused).
     pub search_recents: bool,
     /// Media keys work while Platter is in the background.
@@ -1237,6 +1240,7 @@ impl Default for Settings {
             home_colour_wash: true,
             search_suggestions: true,
             search_typos: true,
+            music_links: true,
             search_recents: true,
             media_keys: true,
             media_session: true,
@@ -1592,6 +1596,7 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "homeColourWash",
     "searchSuggestions",
     "searchTypos",
+    "musicLinks",
     "abLoopHandles",
     "upNextLine",
     "volumePercent",
@@ -1938,6 +1943,7 @@ pub struct SettingsPatch {
     pub home_colour_wash: Option<bool>,
     pub search_suggestions: Option<bool>,
     pub search_typos: Option<bool>,
+    pub music_links: Option<bool>,
     pub search_recents: Option<bool>,
     pub media_keys: Option<bool>,
     pub media_session: Option<bool>,
@@ -2341,6 +2347,7 @@ impl Settings {
         set(&mut self.home_colour_wash, p.home_colour_wash);
         set(&mut self.search_suggestions, p.search_suggestions);
         set(&mut self.search_typos, p.search_typos);
+        set(&mut self.music_links, p.music_links);
         set(&mut self.search_recents, p.search_recents);
         set(&mut self.media_keys, p.media_keys);
         set(&mut self.media_session, p.media_session);

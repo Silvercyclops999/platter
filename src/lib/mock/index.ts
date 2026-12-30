@@ -2079,6 +2079,15 @@ export class MockBackend implements Backend {
               rank(this.fx.tracks, (t) => t.artistTitle, (t) => t.viewCount).filter((t) => score(t.title) === 0),
             )
           : [];
+      // Several words: a song naming its title and artist ("artist song"), as the core finds them.
+      const words = q.split(/\s+/).filter(Boolean);
+      if ((f === "all" || f === "songs") && words.length > 1) {
+        const named = this.fx.tracks.filter((t) => {
+          const text = `${t.title} ${t.trackArtist ?? ""} ${t.artistTitle}`.toLowerCase();
+          return !songs.includes(t) && words.every((w) => text.includes(w));
+        });
+        songs.unshift(...named.filter((t) => words.some((w) => t.title.toLowerCase().includes(w))));
+      }
       const playlists = f === "all" || f === "playlists" ? rank(this.fx.playlists, (p) => p.title, () => 0) : [];
       let top: SearchResults["top"] = null;
       const cands: [number, NonNullable<SearchResults["top"]>][] = [];
@@ -3006,7 +3015,32 @@ export class MockBackend implements Backend {
       const artists = new Set([...have].map((t) => this.trackById(t)?.artistId));
       const pool = this.fx.tracks.filter((t) => !skip.has(t.id));
       const ranked = [...pool.filter((t) => artists.has(t.artistId)), ...pool.filter((t) => !artists.has(t.artistId))];
-      return ranked.slice(0, n);
+      // One song once, whatever versions there are.
+      const seen = new Set<string>();
+      return ranked.filter((t) => !seen.has(`${t.title}|${t.trackArtist ?? t.artistTitle}`) && !!seen.add(`${t.title}|${t.trackArtist ?? t.artistTitle}`)).slice(0, n);
+    });
+  }
+  /**
+   * A music link from another app: a song, album or artist from the
+   * fixtures (picked by the link's text), or one the library doesn't have
+   * when the link says "missing". A link with "unknown" isn't known.
+   */
+  musicLinkFind(url: string) {
+    return this.delay(() => {
+      if (url.includes("unknown")) return this.notFound("Link");
+      const n = [...url].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+      if (url.includes("missing")) return { kind: "song" as const, title: "Lucid Dreams", artist: "Juice WRLD", query: "Juice WRLD Lucid Dreams" };
+      if (/\/artist\//.test(url)) {
+        const a = this.fx.artists[n % this.fx.artists.length];
+        return { kind: "artist" as const, title: a.title, artist: "", query: a.title };
+      }
+      if (/\/album\//.test(url) && !url.includes("?i=")) {
+        const a = this.fx.albums[n % this.fx.albums.length];
+        return { kind: "album" as const, title: a.title, artist: a.artistTitle, query: `${a.artistTitle} ${a.title}` };
+      }
+      const t = this.fx.tracks[n % this.fx.tracks.length];
+      const artist = t.trackArtist || t.artistTitle;
+      return { kind: "song" as const, title: t.title, artist, query: `${artist} ${t.title}` };
     });
   }
   /** Shuffle for the playing context; remembered for its id. */

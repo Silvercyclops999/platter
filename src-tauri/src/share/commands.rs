@@ -82,6 +82,12 @@ pub async fn share_public_link(share: State<'_, ShareService>, kind: ShareKind, 
     share.public_link(kind, &id).await
 }
 
+/// A music link from another app, pasted into Search: what it points at.
+#[tauri::command]
+pub async fn music_link_find(share: State<'_, ShareService>, url: String) -> AppResult<super::elsewhere::LinkFind> {
+    share.link_find(&url).await
+}
+
 #[tauri::command]
 pub async fn deep_link_take(share: State<'_, ShareService>) -> AppResult<Option<DeepLinkOpen>> {
     Ok(share.take())

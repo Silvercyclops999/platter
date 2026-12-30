@@ -154,6 +154,7 @@ import type {
   Settings,
   SettingsImportReport,
   DeepLinkOpen,
+  LinkFind,
   DiscordStatus,
   FeedStatus,
   DeckPluginStatus,
@@ -433,6 +434,8 @@ export interface Backend {
   turnSongs(trackId: string, mood: string, avoid: string[]): Promise<string[]>;
   /** "Songs that fit" a playlist: library songs in its style it doesn't have, leaving out `shown`. */
   playlistFits(id: string, shown: string[], n: number): Promise<Track[]>;
+  /** What a music link from another app points at. notFound when the service doesn't know it. */
+  musicLinkFind(url: string): Promise<LinkFind>;
 
   // Playlist editing (docs/IPC.md "Playlist editing")
   /** A new playlist, named from Settings unless `title` is given, holding `trackIds`. */
@@ -1525,6 +1528,7 @@ export function createTauriBackend(): Backend {
     turnChoices: (trackId) => call("turn_choices", { trackId }),
     turnSongs: (trackId, mood, avoid) => call("turn_songs", { trackId, mood, avoid }),
     playlistFits: (id, shown, n) => call("playlist_fits", { id, shown, n }),
+    musicLinkFind: (url) => call("music_link_find", { url }),
     playlistCreate: (title, trackIds) => call("playlist_create", { title, trackIds }),
     playlistAdd: (id, trackIds, place) => call("playlist_add", { id, trackIds, after: place?.after, top: place?.top }),
     playlistDuplicates: (id, trackIds) => call("playlist_duplicates", { id, trackIds }),

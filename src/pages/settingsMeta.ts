@@ -248,6 +248,7 @@ export const ADVANCED: ReadonlySet<string> = new Set([
   "dragAndDrop",
   "searchSuggestions",
   "searchTypos",
+  "musicLinks",
   "searchRecents",
   "catalogueSource",
   "askBeforeGet",
