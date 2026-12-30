@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 use rusqlite::{Connection, params};
 
-use super::bring::{self, AlbumState, Bring, BringDeps, Getter, NOT_FOUND, Picked, Server, Summary};
+use super::bring::{self, AlbumState, Ask, Bring, BringDeps, Getter, LeftOut, NOT_FOUND, Picked, Server, Stray, Summary};
 use crate::db::DbHandle;
 use crate::error::{AppError, AppResult};
 use crate::identity::index;
@@ -16,11 +16,11 @@ use crate::lidarr::waves::QueuedGet;
 
 const A: &str = "aaaaaaaa";
 
-fn tid(n: &str) -> String {
+pub(super) fn tid(n: &str) -> String {
     format!("{A}:{n}")
 }
 
-fn album(c: &Connection, id: &str, artist: &str, title: &str) {
+pub(super) fn album(c: &Connection, id: &str, artist: &str, title: &str) {
     c.execute(
         "INSERT INTO albums (id, title, sort_title, artist_id, artist_title, track_count, src, matched, subformats)
          VALUES (?1, ?2, ?2, ?3, ?4, 1, ?5, 1, '[]')",
@@ -29,7 +29,7 @@ fn album(c: &Connection, id: &str, artist: &str, title: &str) {
     .unwrap();
 }
 
-fn song(c: &Connection, id: &str, album_id: &str, album: &str, artist: &str, title: &str) {
+pub(super) fn song(c: &Connection, id: &str, album_id: &str, album: &str, artist: &str, title: &str) {
     c.execute(
         "INSERT INTO tracks (id, title, album_id, album_title, artist_id, artist_title, duration_ms, part_key, src)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 200000, ?7, ?8)",
@@ -51,7 +51,7 @@ fn library(db: &DbHandle) {
 }
 
 /// Shoreline by Low Tide lands in the library.
-fn shoreline_arrives(db: &DbHandle) {
+pub(super) fn shoreline_arrives(db: &DbHandle) {
     db.write(|c| {
         album(c, "al2", "Low Tide", "Shoreline");
         song(c, "3", "al2", "Shoreline", "Low Tide", "Golden Hour");
@@ -65,7 +65,7 @@ fn shoreline_arrives(db: &DbHandle) {
 /// A transfer-tool CSV: two liked songs found, two liked songs missing from
 /// Shoreline, one from Static (one missing song in a playlist), and a
 /// playlist that mixes found and missing.
-const EXPORT: &str = "Track name,Artist name,Album,Playlist name\n\
+pub(super) const EXPORT: &str = "Track name,Artist name,Album,Playlist name\n\
 Northern Lights,The Paper Kites,Lights Out,Liked Songs\n\
 Bloom,The Paper Kites,Lights Out,Liked Songs\n\
 Golden Hour,Low Tide,Shoreline,Liked Songs\n\
@@ -75,10 +75,10 @@ Northern Lights,The Paper Kites,Lights Out,Road Trip\n\
 Golden Hour,Low Tide,Shoreline,Road Trip\n";
 
 #[derive(Default)]
-struct FakeServer {
-    liked: Mutex<Vec<String>>,
-    made: Mutex<Vec<(String, Vec<String>)>>,
-    added: Mutex<Vec<(String, Vec<String>)>>,
+pub(super) struct FakeServer {
+    pub(super) liked: Mutex<Vec<String>>,
+    pub(super) made: Mutex<Vec<(String, Vec<String>)>>,
+    pub(super) added: Mutex<Vec<(String, Vec<String>)>>,
     /// Playlists the user deleted.
     deleted: Mutex<Vec<String>>,
 }
@@ -109,17 +109,30 @@ impl Server for FakeServer {
     }
 }
 
-struct FakeGetter {
-    ready: Mutex<bool>,
+pub(super) struct FakeGetter {
+    pub(super) ready: Mutex<bool>,
     /// What MusicBrainz says, by album title; missing means the network failed.
-    picks: Mutex<HashMap<String, Picked>>,
-    queued: Mutex<Vec<QueuedGet>>,
-    refused: Mutex<HashMap<String, String>>,
+    pub(super) picks: Mutex<HashMap<String, Picked>>,
+    pub(super) queued: Mutex<Vec<QueuedGet>>,
+    pub(super) refused: Mutex<HashMap<String, String>>,
+    /// Who to leave out; None when Lidarr can't be reached.
+    pub(super) left: Mutex<Option<LeftOut>>,
+    /// Who MusicBrainz credits, by album title.
+    pub(super) credits: Mutex<HashMap<String, String>>,
+    pub(super) strays: Mutex<HashMap<String, Stray>>,
 }
 
 impl Default for FakeGetter {
     fn default() -> Self {
-        Self { ready: Mutex::new(true), picks: Default::default(), queued: Default::default(), refused: Default::default() }
+        Self {
+            ready: Mutex::new(true),
+            picks: Default::default(),
+            queued: Default::default(),
+            refused: Default::default(),
+            left: Mutex::new(Some(LeftOut::default())),
+            credits: Default::default(),
+            strays: Default::default(),
+        }
     }
 }
 
@@ -131,7 +144,13 @@ impl Getter for FakeGetter {
     fn practice_until(&self) -> Option<i64> {
         None
     }
-    async fn pick(&self, _artist: &str, album: &str) -> AppResult<Picked> {
+    async fn left_out(&self) -> AppResult<LeftOut> {
+        self.left.lock().clone().ok_or_else(|| AppError::Network("Lidarr can't be reached.".into()))
+    }
+    async fn pick(&self, _artist: &str, album: &str, left: &LeftOut) -> AppResult<Picked> {
+        if let Some(why) = self.credits.lock().get(album).and_then(|m| left.by_id("", [m.as_str()])) {
+            return Ok(Picked::LeftOut(why));
+        }
         self.picks.lock().get(album).cloned().ok_or_else(|| AppError::Network("MusicBrainz can't be reached.".into()))
     }
     fn enqueue(&self, albums: Vec<QueuedGet>) -> AppResult<()> {
@@ -141,17 +160,26 @@ impl Getter for FakeGetter {
     fn refused(&self) -> HashMap<String, String> {
         self.refused.lock().clone()
     }
+    fn unqueue(&self, rg: &str) -> AppResult<bool> {
+        let mut q = self.queued.lock();
+        let n = q.len();
+        q.retain(|x| x.release_group_id != rg);
+        Ok(q.len() < n)
+    }
+    fn strays(&self, _: &[String]) -> HashMap<String, Stray> {
+        self.strays.lock().clone()
+    }
 }
 
-struct World {
-    dir: tempfile::TempDir,
-    db: DbHandle,
-    server: Arc<FakeServer>,
-    getter: Arc<FakeGetter>,
-    bring: Bring,
+pub(super) struct World {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) db: DbHandle,
+    pub(super) server: Arc<FakeServer>,
+    pub(super) getter: Arc<FakeGetter>,
+    pub(super) bring: Bring,
 }
 
-fn world() -> World {
+pub(super) fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let db = DbHandle::open(dir.path().join("t.db")).unwrap();
     library(&db);
@@ -162,13 +190,13 @@ fn world() -> World {
 }
 
 impl World {
-    fn file(&self, name: &str, body: &[u8]) -> PathBuf {
+    pub(super) fn file(&self, name: &str, body: &[u8]) -> PathBuf {
         let p = self.dir.path().join(name);
         std::fs::write(&p, body).unwrap();
         p
     }
 
-    fn summary(&self) -> Summary {
+    pub(super) fn summary(&self) -> Summary {
         self.db.read(bring::summary).unwrap()
     }
 }
@@ -359,7 +387,7 @@ async fn getting_the_albums_queues_them_most_loved_first() {
     w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
     w.getter.picks.lock().insert("Shoreline".into(), Picked::Group("11111111-1111-1111-1111-111111111111".into(), "Shoreline".into()));
     w.getter.picks.lock().insert("Static".into(), Picked::Group("22222222-2222-2222-2222-222222222222".into(), "Static".into()));
-    let st = w.bring.get(None).await.unwrap();
+    let st = w.bring.get_everything().await.unwrap();
     assert_eq!(st.progress.on_the_way, 2);
     assert!(st.albums.iter().all(|a| a.state == AlbumState::Picking));
     assert_eq!(w.bring.pick_pending().await.unwrap(), 2);
@@ -374,7 +402,7 @@ async fn getting_the_albums_queues_them_most_loved_first() {
     assert_eq!((st.progress.on_the_way, st.progress.here), (2, 1));
     assert_eq!(st.albums.iter().find(|a| a.album == "Shoreline").unwrap().state, AlbumState::Here);
     // Asking again doesn't queue anything twice.
-    w.bring.get(None).await.unwrap();
+    w.bring.get_everything().await.unwrap();
     assert_eq!(w.bring.pick_pending().await.unwrap(), 0);
     assert_eq!(w.getter.queued.lock().len(), 2);
 }
@@ -385,18 +413,18 @@ async fn without_lidarr_ready_nothing_is_asked_for() {
     let w = world();
     w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
     *w.getter.ready.lock() = false;
-    let e = w.bring.get(None).await.unwrap_err();
+    let e = w.bring.get_everything().await.unwrap_err();
     assert_eq!(e.message(), "Set up Lidarr first.");
     let st = w.bring.status().await.unwrap();
     assert!(!st.lidarr.ready);
-    assert_eq!(st.progress.to_get, 2);
+    assert_eq!((st.progress.to_get, st.progress.singles, st.progress.on_the_way), (1, 1, 0));
 }
 
 #[tokio::test]
 async fn lidarr_or_musicbrainz_out_of_reach_picks_up_where_it_stopped() {
     let w = world();
     w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
-    w.bring.get(None).await.unwrap();
+    w.bring.get_everything().await.unwrap();
     // No answers at all: both wait.
     assert_eq!(w.bring.pick_pending().await.unwrap(), 0);
     let st = w.bring.status().await.unwrap();
@@ -412,7 +440,7 @@ async fn an_album_lidarr_cant_find_stays_on_the_list_and_can_be_tried_again() {
     w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
     w.getter.picks.lock().insert("Shoreline".into(), Picked::None("MusicBrainz has no official release of it.".into()));
     w.getter.picks.lock().insert("Static".into(), Picked::Group("22222222-2222-2222-2222-222222222222".into(), "Static".into()));
-    w.bring.get(None).await.unwrap();
+    w.bring.get_everything().await.unwrap();
     w.bring.pick_pending().await.unwrap();
     // Lidarr refuses Static once asked (the Get albums queue's Needs you).
     w.getter.refused.lock().insert("22222222-2222-2222-2222-222222222222".into(), "Lidarr doesn't know this album.".into());
@@ -426,7 +454,7 @@ async fn an_album_lidarr_cant_find_stays_on_the_list_and_can_be_tried_again() {
     // Try Shoreline again.
     let key = st.albums.iter().find(|a| a.album == "Shoreline").unwrap().key.clone();
     w.getter.picks.lock().insert("Shoreline".into(), Picked::Group("11111111-1111-1111-1111-111111111111".into(), "Shoreline".into()));
-    w.bring.get(Some(vec![key])).await.unwrap();
+    w.bring.get(Ask::These(vec![key])).await.unwrap();
     assert_eq!(w.bring.pick_pending().await.unwrap(), 1);
 }
 
@@ -517,7 +545,7 @@ fn the_request_pages_open_and_nothing_else_new_does() {
 
 /// A later read that isn't sent by itself (the connected account's daily
 /// read): the newer list is imported, nothing goes to the server yet.
-fn later_read(w: &World, body: &str) {
+pub(super) fn later_read(w: &World, body: &str) {
     bring::read(&w.db, &w.file("later.csv", body.as_bytes()), 2_000_000).unwrap();
 }
 
@@ -544,7 +572,7 @@ fn picks_for_all(w: &World) {
     p.insert("Ember".into(), Picked::Group("33333333-3333-3333-3333-333333333333".into(), "Ember".into()));
 }
 
-fn queued(w: &World) -> Vec<String> {
+pub(super) fn queued(w: &World) -> Vec<String> {
     w.getter.queued.lock().iter().map(|q| q.title.clone()).collect()
 }
 
@@ -553,7 +581,7 @@ async fn after_get_all_a_later_reads_new_albums_are_got_by_themselves() {
     let w = world();
     w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
     picks_for_all(&w);
-    w.bring.get(None).await.unwrap();
+    w.bring.get_everything().await.unwrap();
     w.bring.pass().await;
     assert_eq!(queued(&w), ["Shoreline", "Static"]);
     later_read(&w, &format!("{EXPORT}{EMBER}"));
@@ -575,7 +603,7 @@ async fn a_later_reads_new_albums_wait_before_any_get_or_with_the_setting_off() 
     // Get pressed for one album only: the rest still wait.
     let st = w.bring.status().await.unwrap();
     let key = st.albums.iter().find(|a| a.album == "Shoreline").unwrap().key.clone();
-    w.bring.get(Some(vec![key])).await.unwrap();
+    w.bring.get(Ask::These(vec![key])).await.unwrap();
     w.bring.pass().await;
     assert_eq!(queued(&w), ["Shoreline"]);
 
@@ -583,7 +611,7 @@ async fn a_later_reads_new_albums_wait_before_any_get_or_with_the_setting_off() 
     let w = world();
     w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
     picks_for_all(&w);
-    w.bring.get(None).await.unwrap();
+    w.bring.get_everything().await.unwrap();
     w.bring.pass().await;
     let mut s = crate::settings::load(&w.db);
     s.bring_get_new = false;
@@ -600,7 +628,7 @@ async fn without_lidarr_ready_a_later_reads_albums_wait() {
     let w = world();
     w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
     picks_for_all(&w);
-    w.bring.get(None).await.unwrap();
+    w.bring.get_everything().await.unwrap();
     w.bring.pass().await;
     *w.getter.ready.lock() = false;
     later_read(&w, &format!("{EXPORT}{EMBER}"));
@@ -613,7 +641,7 @@ async fn without_lidarr_ready_a_later_reads_albums_wait() {
 }
 
 /// A list read in as another source, brought over (as a second app would be).
-fn read_as(w: &World, id: &'static str, body: &str) {
+pub(super) fn read_as(w: &World, id: &'static str, body: &str) {
     let input = super::files::read_input(&w.file("other.csv", body.as_bytes())).unwrap();
     let (_, parsed) = super::sources::detect(&input).unwrap();
     let prepared = w.db.read(|c| super::store::prepare(c, id, parsed, w.db.source_ranks())).unwrap();
@@ -626,13 +654,13 @@ async fn a_source_brought_over_after_get_all_waits_for_its_own_get() {
     let w = world();
     w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
     picks_for_all(&w);
-    w.bring.get(None).await.unwrap();
+    w.bring.get_everything().await.unwrap();
     w.bring.pass().await;
     assert_eq!(queued(&w), ["Shoreline", "Static"]);
     read_as(&w, "transfer", &format!("Track name,Artist name,Album,Playlist name\n{EMBER}"));
     w.bring.pass().await;
     assert_eq!(queued(&w), ["Shoreline", "Static"], "a new source shows on the page first");
-    w.bring.get(None).await.unwrap();
+    w.bring.get_everything().await.unwrap();
     w.bring.pass().await;
     assert_eq!(queued(&w), ["Shoreline", "Static", "Ember"]);
 }
@@ -642,7 +670,7 @@ async fn an_album_that_arrived_since_the_last_look_is_never_asked_for() {
     let w = world();
     w.bring.read(w.file("export.csv", EXPORT.as_bytes())).await.unwrap();
     picks_for_all(&w);
-    w.bring.get(None).await.unwrap();
+    w.bring.get_everything().await.unwrap();
     // Shoreline is new to the list (as from a later read), and lands in the
     // library before the next look.
     w.db.write(|c| {

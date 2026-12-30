@@ -221,6 +221,13 @@ export interface BringSummary {
   /** Every song the likes and playlists name, once each. */
   songs: BringCounts;
   playlists: number;
+  /** Songs on those playlists, each once. */
+  listed: BringCounts;
+  /** Albums saved whole. */
+  saved: BringCounts;
+  /** Plays the listening history brought in, and the first one (unix ms). */
+  plays: number;
+  playsSince: number | null;
   missingSongs: number;
   /** Albums to get. */
   missingAlbums: number;
@@ -247,12 +254,22 @@ export interface BroughtList {
 
 export type BringAlbumState = "missing" | "picking" | "asked" | "notFound" | "here";
 
+/**
+ * Which Get an album goes with: `main` (saved whole, or wanted for two or
+ * more songs), `single` (wanted for one song), or left out because the
+ * artist is protected here or blocked in Lidarr.
+ */
+export type BringGroup = "main" | "single" | "protected" | "blocked";
+
 export interface BringAlbum {
   key: string;
   artist: string;
   album: string;
   songs: number;
   liked: number;
+  /** Saved whole. */
+  saved: boolean;
+  group: BringGroup;
   state: BringAlbumState;
   /** Why it couldn't be found ("Lidarr couldn't find it. ..."). */
   reason: string | null;
@@ -263,7 +280,12 @@ export interface BringAlbum {
 
 /** "31 albums on the way, 4 here so far". */
 export interface BringProgress {
+  /** Not asked for yet, of the ones that go first (`main`). */
   toGet: number;
+  /** Not asked for yet, wanted for one song. */
+  singles: number;
+  /** Not asked for because the artist is left out. */
+  leftOut: number;
   /** Asked for, those here included. */
   onTheWay: number;
   here: number;

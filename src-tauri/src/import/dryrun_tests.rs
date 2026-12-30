@@ -16,7 +16,7 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
-use super::bring::{Bring, BringDeps, Getter, Picked, Server};
+use super::bring::{Bring, BringDeps, Getter, LeftOut, Picked, Server, Stray};
 use crate::db::DbHandle;
 use crate::error::{AppError, AppResult};
 use crate::identity::index;
@@ -340,7 +340,16 @@ impl Getter for FakeGetter {
     fn practice_until(&self) -> Option<i64> {
         None
     }
-    async fn pick(&self, artist: &str, _album: &str) -> AppResult<Picked> {
+    async fn left_out(&self) -> AppResult<LeftOut> {
+        Ok(LeftOut::default())
+    }
+    fn unqueue(&self, _: &str) -> AppResult<bool> {
+        Ok(false)
+    }
+    fn strays(&self, _: &[String]) -> HashMap<String, Stray> {
+        HashMap::new()
+    }
+    async fn pick(&self, artist: &str, _album: &str, _: &LeftOut) -> AppResult<Picked> {
         let mut n = self.picks.lock();
         *n += 1;
         if self.unknown.lock().iter().any(|a| a == artist) {
@@ -443,7 +452,7 @@ async fn a_whole_download_comes_over_and_leaves_the_library_be() {
     assert!(st.albums.iter().all(|a| a.artist.starts_with("Lost Band")));
 
     // Step 3: all of them asked for, picked 50 a look, each queued once.
-    w.bring.get(None).await.unwrap();
+    w.bring.get_everything().await.unwrap();
     for _ in 0..5 {
         w.bring.pick_pending().await.unwrap();
     }

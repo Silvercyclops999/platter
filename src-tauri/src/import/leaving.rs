@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-use super::bring::{brought, liked_target, list_target, rated_copy};
+use super::bring::{brought, liked_target, liking, list_target, rated_copy};
 use crate::db::likes::LIKED_RATING;
 use crate::error::AppResult;
 
@@ -127,7 +127,7 @@ fn both(c: &Connection, id: &str, explicit_ok: bool) -> AppResult<[String; 2]> {
 /// What the brought lists still want at `target`. Liked songs are one list
 /// here, whichever source liked them.
 fn wanted(c: &Connection, target: &str, explicit_ok: bool) -> AppResult<HashSet<String>> {
-    let targets = if target.starts_with("liked:") { brought(c)?.iter().map(|s| liked_target(s)).collect() } else { vec![target.to_string()] };
+    let targets = if target.starts_with("liked:") { liking(c)?.iter().map(|s| liked_target(s)).collect() } else { vec![target.to_string()] };
     let mut out = HashSet::new();
     for t in &targets {
         for id in rows(c, t)?.into_iter().filter_map(|r| r.2) {

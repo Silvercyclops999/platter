@@ -13,12 +13,13 @@ use parking_lot::Mutex;
 use rusqlite::params;
 use serde_json::json;
 
-use super::mbpick::tests::RG_SECOND;
+use super::mbpick::tests::{ARTIST, RG_SECOND};
+use super::modes::ModeSetting;
 use super::request_tests::{Rig, assert_only_allowed_writes, rig};
 use super::waves::{Waves, WavesDeps};
 use super::waves_tests::Told;
 use crate::error::AppResult;
-use crate::import::bring::{AlbumState, AppGetter, Bring, BringDeps, Server};
+use crate::import::bring::{AlbumState, AppGetter, Ask, Bring, BringDeps, Group, Server};
 use crate::web::Method;
 
 #[derive(Default)]
@@ -143,7 +144,7 @@ async fn a_download_goes_all_the_way_to_lidarr_with_only_allowed_logged_writes()
     assert_eq!(*t.server.liked.lock(), ["t1"]);
     assert!(writes(&t.r).is_empty(), "reading a file asks Lidarr for nothing");
 
-    t.bring.get(None).await.unwrap();
+    t.bring.get_everything().await.unwrap();
     t.bring.pick_pending().await.unwrap();
     let st = t.bring.status().await.unwrap();
     let state = |name: &str| st.albums.iter().find(|a| a.album == name).unwrap().state;
@@ -177,10 +178,45 @@ async fn a_download_goes_all_the_way_to_lidarr_with_only_allowed_logged_writes()
 
     // Asking again sends nothing twice.
     let n = writes(&t.r).len();
-    t.bring.get(None).await.unwrap();
+    t.bring.get_everything().await.unwrap();
     t.bring.pick_pending().await.unwrap();
     t.w.pass().await.unwrap();
     assert_eq!(writes(&t.r).len(), n);
+}
+
+#[tokio::test]
+async fn an_artist_protected_here_or_blocked_in_lidarr_is_never_asked_for_with_the_rest() {
+    for blocked in [false, true] {
+        let t = setup(false).await;
+        if blocked {
+            t.r.web.st.lock().exclusions = vec![ARTIST.to_uppercase()];
+        } else {
+            let key = t.r.lidarr.modes_now().await.unwrap().into_iter().find(|m| m.name == "Northlight").unwrap().key;
+            t.r.lidarr.set_mode(&key, "Northlight", ModeSetting::Protected, 0).unwrap();
+        }
+        let file = t.r._dir.path().join("my_data.zip");
+        std::fs::write(&file, download()).unwrap();
+        let st = t.bring.read(file).await.unwrap();
+        let want = if blocked { Group::Blocked } else { Group::Protected };
+        assert!(st.albums.iter().all(|a| a.group == want), "{:?}", st.albums);
+        assert_eq!((st.progress.to_get, st.progress.singles, st.progress.left_out), (0, 0, 3));
+        t.bring.get_everything().await.unwrap();
+        t.bring.pass().await;
+        t.w.pass().await.unwrap();
+        assert!(t.r.lidarr.requests().is_empty());
+        assert!(writes(&t.r).is_empty(), "blocked: {blocked}, {:?}", writes(&t.r));
+        // Their own Get asks for a protected artist's, never a blocked one's.
+        let one = st.albums.iter().find(|a| a.album == "Second Wind").unwrap().key.clone();
+        t.bring.get(Ask::These(vec![one])).await.unwrap();
+        t.bring.pass().await;
+        let state = t.bring.status().await.unwrap().albums.into_iter().find(|a| a.album == "Second Wind").unwrap().state;
+        assert_eq!(state, if blocked { AlbumState::Missing } else { AlbumState::Asked });
+        t.w.pass().await.unwrap();
+        assert_only_allowed_writes(&t.r.web);
+        if blocked {
+            assert!(writes(&t.r).is_empty());
+        }
+    }
 }
 
 #[tokio::test]
@@ -189,7 +225,7 @@ async fn practice_mode_writes_nothing_to_lidarr_and_logs_what_it_would_do() {
     let file = t.r._dir.path().join("my_data.zip");
     std::fs::write(&file, download()).unwrap();
     t.bring.read(file).await.unwrap();
-    t.bring.get(None).await.unwrap();
+    t.bring.get_everything().await.unwrap();
     t.bring.pick_pending().await.unwrap();
     t.w.pass().await.unwrap();
     assert!(writes(&t.r).is_empty(), "{:?}", writes(&t.r));
@@ -203,7 +239,7 @@ async fn lidarr_out_of_reach_asks_for_nothing_and_carries_on_later() {
     let file = t.r._dir.path().join("my_data.zip");
     std::fs::write(&file, download()).unwrap();
     t.bring.read(file).await.unwrap();
-    t.bring.get(None).await.unwrap();
+    t.bring.get_everything().await.unwrap();
     t.bring.pick_pending().await.unwrap();
     t.r.web.st.lock().down = true;
     let out = t.w.pass().await.unwrap();
@@ -223,7 +259,7 @@ async fn the_changes_log_says_where_bringing_over_is_at() {
     let file = t.r._dir.path().join("my_data.zip");
     std::fs::write(&file, download()).unwrap();
     t.bring.read(file).await.unwrap();
-    t.bring.get(None).await.unwrap();
+    t.bring.get_everything().await.unwrap();
     let n = t.bring.looking_up().await.unwrap();
     assert_eq!(stage(&t, n), ["Looking up 3 albums on MusicBrainz, up to 50 every 10 minutes."]);
     t.bring.pick_pending().await.unwrap();
@@ -245,7 +281,7 @@ async fn the_changes_log_says_where_bringing_over_is_at() {
     let file = t.r._dir.path().join("my_data.zip");
     std::fs::write(&file, download()).unwrap();
     t.bring.read(file).await.unwrap();
-    t.bring.get(None).await.unwrap();
+    t.bring.get_everything().await.unwrap();
     t.bring.pick_pending().await.unwrap();
     assert_eq!(stage(&t, 0), ["Practice mode: 1 album waiting to be asked for. Nothing goes to Lidarr; each one is listed here as \"Would request\"."]);
 }
