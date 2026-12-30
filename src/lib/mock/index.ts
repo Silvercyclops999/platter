@@ -36,7 +36,7 @@
  */
 import type { Backend, HapticKind, Unlisten } from "../backend";
 import { compareApproximate, compareMap, compareMapLoop } from "../compare";
-import type { BetterCopiesStatus, GoneSong, LastGet, SleepChoice, SleepTimerView, Tap, TapInput, TapOutcome } from "../types";
+import type { BetterCopiesStatus, FollowStatus, GoneSong, LastGet, SleepChoice, SleepTimerView, Tap, TapInput, TapOutcome } from "../types";
 import type {
   SongRow,
   SongsQuery,
@@ -3946,6 +3946,19 @@ export class MockBackend implements Backend {
   }
   followJustShow(id: string, justShow: boolean) {
     return this.delay(() => this.social.justShow(id, justShow));
+  }
+  followStatus(id: string): Promise<FollowStatus> {
+    return this.delay(() => {
+      const f = this.social.list().find((x) => x.id === id);
+      if (!f) return { followed: false, getting: false, line: "" };
+      if (f.justShow) return { followed: true, getting: false, line: "Set to just show new releases, so nothing comes in by itself." };
+      if (this.settings.followGet === false)
+        return { followed: true, getting: false, line: "Getting new music for artists you follow is off in Settings." };
+      if (!this.lidarr.status(this.settings).ready)
+        return { followed: true, getting: false, line: "Lidarr isn't set up, so new music can't come in by itself." };
+      const kinds = this.settings.followSingles === false ? "New albums and EPs" : "New albums and singles";
+      return { followed: true, getting: true, line: `${kinds} come in by themselves.` };
+    });
   }
   whatsNew() {
     return this.delay(() => this.social.whatsNew());

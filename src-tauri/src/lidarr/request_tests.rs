@@ -687,6 +687,52 @@ async fn a_new_artists_album_that_appears_late_is_finished_by_the_retry() {
     assert_only_allowed_writes(&r.web);
 }
 
+/// Lidarr lists an artist's new release only after its next refresh of
+/// them, and never a single their metadata profile leaves out: for an
+/// artist Lidarr has, the album goes in on its own.
+#[tokio::test]
+async fn a_release_lidarr_doesnt_list_for_an_artist_it_has_goes_in_on_its_own() {
+    let r = rig();
+    r.web.st.lock().artists.push(json!({"id": 5, "artistName": "Northlight", "foreignArtistId": ARTIST, "path": "/downloads/lidarr/Northlight", "monitored": true}));
+    let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    assert_eq!(rec.state, RequestState::Searching, "{:?}", rec.message);
+    assert!(!rec.added_artist);
+    let writes: Vec<String> = r.web.writes().into_iter().map(|(_, p, _)| p).collect();
+    assert!(writes.contains(&"/api/v1/album".to_string()), "{writes:?}");
+    assert!(!writes.contains(&"/api/v1/artist".to_string()), "the artist Lidarr has is left as it is");
+    let st = r.web.st.lock();
+    let monitored: Vec<&str> = st.albums.iter().filter(|a| a["monitored"] == true).filter_map(|a| a["foreignAlbumId"].as_str()).collect();
+    assert_eq!(monitored, vec![RG_SECOND], "only that album is marked for download");
+}
+
+/// A new artist's single that Lidarr doesn't list once it has read them
+/// goes in on its own on the next try.
+#[tokio::test]
+async fn a_new_artists_release_lidarr_never_lists_goes_in_on_its_own_next_time() {
+    let r = rig();
+    r.web.st.lock().albums_delay = 1_000;
+    let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    assert_eq!(rec.state, RequestState::Queued);
+    // Lidarr's list of theirs never shows it (their profile leaves it out).
+    {
+        let mut st = r.web.st.lock();
+        st.albums_delay = 0;
+        st.albums.retain(|a| a["foreignAlbumId"] != RG_SECOND);
+        // Still reading them: the album isn't added over the refresh.
+        st.refresh_polls = 1_000;
+    }
+    r.lidarr.retry_queued().await.unwrap();
+    assert_eq!(r.lidarr.requests()[0].state, RequestState::Queued);
+    assert_eq!(r.web.writes().iter().filter(|(_, p, _)| p == "/api/v1/album").count(), 0);
+    r.web.st.lock().refresh_polls = 0;
+    *r.now.lock() += 3600;
+    r.lidarr.retry_queued().await.unwrap();
+    let rec = &r.lidarr.requests()[0];
+    assert_eq!(rec.state, RequestState::Searching, "{:?}", rec.message);
+    assert_eq!(r.web.writes().iter().filter(|(_, p, _)| p == "/api/v1/artist").count(), 1, "the artist is added once");
+    assert_eq!(r.web.writes().iter().filter(|(_, p, _)| p == "/api/v1/album").count(), 1);
+}
+
 #[tokio::test]
 async fn preview_shows_where_files_land() {
     let r = rig();

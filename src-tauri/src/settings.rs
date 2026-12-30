@@ -1005,7 +1005,9 @@ pub struct Settings {
     /// shows them on the radar).
     pub follow_get: bool,
     /// Singles from followed artists are got too, not only albums and EPs.
-    pub follow_get_singles: bool,
+    /// Saved under a new name (the old `followGetSingles` was off by
+    /// default), so it starts on for everyone once.
+    pub follow_singles: bool,
     /// Most new albums got a day for followed artists.
     pub auto_request_cap: u32,
     /// An older build's "Auto-request new albums" switch, kept until its
@@ -1475,7 +1477,7 @@ impl Default for Settings {
             release_radar: false,
             radar_notify: true,
             follow_get: true,
-            follow_get_singles: false,
+            follow_singles: true,
             auto_request_cap: crate::radar::DEFAULT_CAP,
             legacy_auto_request: None,
             identify_by_sound: false,
@@ -1735,7 +1737,7 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "releaseRadar",
     "radarNotify",
     "followGet",
-    "followGetSingles",
+    "followSingles",
     "autoRequestCap",
     "saveQueueOnServer",
     "catalogueSearch",
@@ -2174,7 +2176,7 @@ pub struct SettingsPatch {
     pub release_radar: Option<bool>,
     pub radar_notify: Option<bool>,
     pub follow_get: Option<bool>,
-    pub follow_get_singles: Option<bool>,
+    pub follow_singles: Option<bool>,
     pub auto_request_cap: Option<u32>,
     pub identify_by_sound: Option<bool>,
     pub sound_id_scope: Option<crate::soundid::Scope>,
@@ -2567,7 +2569,7 @@ impl Settings {
         set(&mut self.release_radar, p.release_radar);
         set(&mut self.radar_notify, p.radar_notify);
         set(&mut self.follow_get, p.follow_get);
-        set(&mut self.follow_get_singles, p.follow_get_singles);
+        set(&mut self.follow_singles, p.follow_singles);
         set(&mut self.identify_by_sound, p.identify_by_sound);
         set(&mut self.sound_id_scope, p.sound_id_scope);
         if let Some(cap) = p.auto_request_cap {
@@ -5620,15 +5622,18 @@ mod tests {
         assert!(!s.release_radar && s.radar_notify, "the radar asks MusicBrainz, so it starts off; its notifications follow it");
         // Following is the ask: a followed artist's new albums are got unless
         // the user says just show them. Nothing is asked for without a follow.
-        assert!(s.follow_get && !s.follow_get_singles, "albums and EPs of followed artists, not singles");
+        assert!(s.follow_get && s.follow_singles, "new songs too: albums, EPs and singles of followed artists");
+        // The old singles switch (off by default) is left behind, so everyone gets singles once.
+        let old: Settings = serde_json::from_str(r#"{"followGetSingles":false}"#).unwrap();
+        assert!(old.follow_singles);
         assert_eq!(s.auto_request_cap, 3);
-        for k in ["releaseRadar", "radarNotify", "followGet", "followGetSingles", "autoRequestCap"] {
+        for k in ["releaseRadar", "radarNotify", "followGet", "followSingles", "autoRequestCap"] {
             assert!(SYNCED_SETTINGS.contains(&k), "{k} is synced");
         }
         let mut s = s;
-        s.apply(&serde_json::from_str(r#"{"releaseRadar":false,"radarNotify":false,"followGet":false,"followGetSingles":true,"autoRequestCap":5}"#).unwrap())
+        s.apply(&serde_json::from_str(r#"{"releaseRadar":false,"radarNotify":false,"followGet":false,"followSingles":true,"autoRequestCap":5}"#).unwrap())
             .unwrap();
-        assert!(!s.release_radar && !s.radar_notify && !s.follow_get && s.follow_get_singles);
+        assert!(!s.release_radar && !s.radar_notify && !s.follow_get && s.follow_singles);
         assert_eq!(s.auto_request_cap, 5);
         assert!(s.apply(&serde_json::from_str(r#"{"autoRequestCap":4}"#).unwrap()).is_err());
         assert_eq!(s.auto_request_cap, 5, "a refused limit keeps the old one");

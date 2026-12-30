@@ -1487,7 +1487,7 @@ export interface Settings {
   /** New albums from followed artists are got through Lidarr (off just shows them). */
   followGet: boolean;
   /** Singles from followed artists are got too. */
-  followGetSingles: boolean;
+  followSingles: boolean;
   /** Most new albums got a day for followed artists: 1, 2, 3, 5 or 10. */
   autoRequestCap: number;
   /** Fingerprint songs on this computer and look them up on AcoustID (this device). */
@@ -2080,7 +2080,7 @@ export const DEFAULT_SETTINGS: Settings = {
   releaseRadar: false,
   radarNotify: true,
   followGet: true,
-  followGetSingles: false,
+  followSingles: true,
   autoRequestCap: 3,
   identifyBySound: false,
   soundIdScope: "untagged",
@@ -3648,6 +3648,13 @@ export interface RadarItem {
 }
 
 /** `release_radar`. */
+/** follow_status: whether a followed artist's new music comes in, in words. */
+export interface FollowStatus {
+  followed: boolean;
+  getting: boolean;
+  line: string;
+}
+
 export interface RadarPage {
   /** The setting is on. */
   shown: boolean;

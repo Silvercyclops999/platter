@@ -2317,6 +2317,7 @@ pub fn run() {
             playhistory::commands::tautulli_status,
             playhistory::commands::tautulli_key_set,
             radar::commands::release_radar_check,
+            radar::commands::follow_status,
             platform::miniplayer::miniplayer_state,
             platform::miniplayer::miniplayer_set,
             platform::miniplayer::miniplayer_go,
