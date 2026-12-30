@@ -21,7 +21,7 @@ import { lockAxis, type Axis } from "./gestures";
 import { EDGE_PX, reduced } from "./motion";
 
 /** Letting go this far either way runs that side's action. */
-export const SWIPE_MARK_PX = 72;
+export const SWIPE_MARK_PX = 60;
 /** The older name: right swipes add to the queue at this distance. */
 export const QUEUE_SWIPE_PX = SWIPE_MARK_PX;
 /** Past the mark the row follows at this share of the finger. */
@@ -51,16 +51,35 @@ export function swipeAdds(axis: Axis | null, dx: number): boolean {
 }
 
 /**
- * Once a row has a sideways swipe, the page mustn't scroll under the finger
- * (WebKit can start a scroll on a slightly slanted move and cancel ours).
- * React's touch handlers are passive, so one blocking touchmove listener is
- * added by hand per list (not per row), before any touch starts, and it only
- * acts while a swipe is sideways; an up or down press passes untouched.
+ * Once a row has a sideways swipe, the page mustn't scroll under the finger.
+ * On the iPhone the page decides to scroll on the very first moves of a touch,
+ * long before the row has seen enough to pick a way, and once it scrolls the
+ * row's press is cancelled and the swipe never happens. So the page is held
+ * as soon as a press on a swiping row heads sideways (in a way the row acts
+ * on), not only once the swipe has started. React's touch handlers are
+ * passive, so one blocking touchmove listener is added by hand per list (not
+ * per row), before any touch starts; an up or down press passes untouched.
  */
 let sideways = false;
+/** A press on a swiping row that hasn't picked a way yet, and the ways it acts. */
+let pending: { x0: number; y0: number; right: boolean; left: boolean } | null = null;
+/** A move this far sideways, and clearly more sideways than up or down, holds the page. */
+export const HOLD_PX = 4;
+const HOLD_SLANT = 1.2;
+/** Whether a touch that moved (dx, dy) from a press should keep the page still. */
+export function holdsPage(dx: number, dy: number, sides: { right: boolean; left: boolean }): boolean {
+  if (Math.abs(dx) < HOLD_PX || Math.abs(dx) <= Math.abs(dy) * HOLD_SLANT) return false;
+  return dx > 0 ? sides.right : sides.left;
+}
 const holders = new WeakMap<Element, number>();
 function holdScroll(e: TouchEvent) {
-  if (sideways && e.cancelable) e.preventDefault();
+  if (!e.cancelable) return;
+  if (sideways) {
+    e.preventDefault();
+    return;
+  }
+  const t = e.touches?.[0];
+  if (pending && t && holdsPage(t.clientX - pending.x0, t.clientY - pending.y0, pending)) e.preventDefault();
 }
 function holdList(el: Element) {
   const n = holders.get(el) ?? 0;
@@ -115,12 +134,14 @@ export function useRowSwipe(actions: SwipeActions, enabled = true) {
   useEffect(
     () => () => {
       if (press.current?.axis === "x") sideways = false;
+      if (press.current) pending = null;
     },
     [],
   );
   /** Let go of the press without acting. */
   const drop = () => {
     if (press.current?.axis === "x") sideways = false;
+    if (press.current) pending = null;
     press.current = null;
   };
 
@@ -152,6 +173,7 @@ export function useRowSwipe(actions: SwipeActions, enabled = true) {
     const left = e.currentTarget.closest(".phone")?.getBoundingClientRect().left ?? 0;
     if (e.clientX - left <= EDGE_PX) return;
     press.current = { id: e.pointerId, x0: e.clientX, y0: e.clientY, axis: null, dx: 0 };
+    if (e.pointerType !== "mouse") pending = { x0: e.clientX, y0: e.clientY, right: sides.right, left: sides.left };
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLElement>) => {
     const p = press.current;
@@ -168,6 +190,7 @@ export function useRowSwipe(actions: SwipeActions, enabled = true) {
       }
       p.axis = axis;
       sideways = true;
+      pending = null;
       swiped.current = true;
       e.currentTarget.setPointerCapture?.(e.pointerId);
       setDragging(true);
