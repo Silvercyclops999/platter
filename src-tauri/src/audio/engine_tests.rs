@@ -329,6 +329,89 @@ async fn a_stream_of_unknown_length_keeps_its_connection_when_the_window_fills()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outage_shorter_than_whats_buffered_is_never_heard() {
+    let server = TestServer::start().await;
+    let body: Vec<u8> = (0..700_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    server.add(
+        "/f",
+        Route { body: body.clone(), drop_after: Some(400_000), drops: 1, then_status: Some(503), ..Default::default() },
+    );
+    let src = StreamSource { url: server.url("/f"), ..Default::default() };
+    let rt = tokio::runtime::Handle::current();
+    let state = server.state.clone();
+    let whole = body.clone();
+    let got = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let cfg = HttpConfig {
+            min_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(20),
+            retry_window: Duration::from_millis(200),
+            ..Default::default()
+        };
+        let mut s = HttpSource::open(rt, http_client(), src, cfg, TransferGate::new(), Priority::Current.cell()).unwrap();
+        let mut all = vec![0u8; 100_000];
+        s.read_exact(&mut all).unwrap();
+        // Away for far longer than the retry window, with bytes to spare.
+        std::thread::sleep(Duration::from_millis(900));
+        state.routes.lock().insert("/f".into(), Route { body: whole, ..Default::default() });
+        s.read_to_end(&mut all).unwrap();
+        all
+    })
+    .await
+    .unwrap();
+    assert_eq!(got, body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_moves_to_the_servers_new_address() {
+    // Leaving the house: the home address stops answering part way through,
+    // and the server is reached at another one.
+    let home = TestServer::start().await;
+    let away = TestServer::start().await;
+    let body: Vec<u8> = (0..700_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    home.add(
+        "/f",
+        Route { body: body.clone(), drop_after: Some(100_000), drops: 1, then_status: Some(503), ..Default::default() },
+    );
+    away.add("/f", Route { body: body.clone(), ..Default::default() });
+    let src = StreamSource { url: home.url("/f"), ..Default::default() };
+    let to = away.url("/f");
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    let follow: super::http::Follow = Arc::new(move |src| {
+        // The new address is only known at the second ask.
+        let n = count.fetch_add(1, Ordering::SeqCst);
+        let to = (n > 0 && src.url != to).then(|| StreamSource { url: to.clone(), ..src });
+        Box::pin(async move { to })
+    });
+    let rt = tokio::runtime::Handle::current();
+    let got = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let cfg = HttpConfig { min_backoff: Duration::from_millis(5), ..Default::default() };
+        let mut s = HttpSource::open_following(
+            rt,
+            http_client(),
+            src,
+            cfg,
+            TransferGate::new(),
+            Priority::Current.cell(),
+            Some(follow),
+        )
+        .unwrap();
+        let mut all = Vec::new();
+        s.read_to_end(&mut all).unwrap();
+        all
+    })
+    .await
+    .unwrap();
+    assert_eq!(got, body);
+    assert!(asked.load(Ordering::SeqCst) >= 2);
+    // Picked up where it broke off, not from the start.
+    let ranges = away.state.ranges_for("/f");
+    assert!(ranges.iter().all(|r| r.as_deref().is_some_and(|r| !r.starts_with("bytes=0-"))), "{ranges:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stream_gone_for_good_fails_after_retry_window() {
     let server = TestServer::start().await;
     let body = vec![7u8; 300_000];

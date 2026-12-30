@@ -24,8 +24,12 @@ pub struct OutputLost {
 
 /// The message shown when a track can't be played.
 pub const SKIPPED_MESSAGE: &str = "Skipped: file unavailable";
+/// The server is out of reach and playback went on to a song kept here.
+pub const OFFLINE_SKIP_MESSAGE: &str = "Can't reach your server. Playing the next song that's saved here.";
 /// Playback paused on a song because the server couldn't be reached.
 pub const UNREACHABLE_MESSAGE: &str = "Paused: can't reach your server. Press play to try again.";
+/// Playback lost the server and goes on by itself once it's back.
+pub const WAITING_MESSAGE: &str = "Can't reach your server. The music plays on when it's back.";
 /// Playback stopped because song after song wouldn't play.
 pub const STOPPED_MESSAGE: &str = "Stopped: the last few songs wouldn't play. Press play to try again.";
 /// Playback paused because the sound wouldn't start (the phone kept it for
@@ -78,6 +82,10 @@ pub struct PlayerState {
     /// position ("Resumed at 41:12, Start over"). Gone once it is moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_at_ms: Option<u64>,
+    /// The server is out of reach and the song plays on by itself once it's
+    /// back (`status` is buffering or loading meanwhile).
+    #[serde(default)]
+    pub waiting: bool,
 }
 
 /// How many songs after the current one the window is sent. Playing a
@@ -119,6 +127,7 @@ impl PlayerState {
             smart_contexts: self.smart_contexts.clone(),
             smooth_transitions: self.smooth_transitions,
             resumed_at_ms: self.resumed_at_ms,
+            waiting: self.waiting,
         }
     }
 }
@@ -324,6 +333,7 @@ mod tests {
             smart_contexts: vec![],
             smooth_transitions: false,
             resumed_at_ms: None,
+            waiting: false,
         };
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["abLoop"]["aMs"], 1_000);
@@ -360,6 +370,7 @@ mod tests {
             smart_contexts: vec![],
             smooth_transitions: false,
             resumed_at_ms: None,
+            waiting: false,
         };
         assert!(matches!(s.for_ui(), std::borrow::Cow::Borrowed(_)));
         // A whole library playing: the window gets the first stretch only.

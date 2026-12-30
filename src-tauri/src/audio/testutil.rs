@@ -376,6 +376,8 @@ pub struct FakeResolver {
     /// Track ids whose stream is a transcode capped to a quality limit:
     /// `original` gives `/o/{id}` for them.
     pub capped: Mutex<std::collections::HashSet<String>>,
+    /// Go offline is on.
+    pub chose_offline: std::sync::atomic::AtomicBool,
 }
 
 impl FakeResolver {
@@ -393,6 +395,7 @@ impl FakeResolver {
             slow_context: Mutex::new(None),
             slow_more: Mutex::new(None),
             more_fails: AtomicUsize::new(0),
+            chose_offline: Default::default(),
             capped: Mutex::new(std::collections::HashSet::new()),
         })
     }
@@ -462,6 +465,9 @@ impl TrackLookup for FakeResolver {
     }
     async fn playable_now(&self) -> Option<std::collections::HashSet<String>> {
         self.playable.lock().clone()
+    }
+    fn offline_by_choice(&self) -> bool {
+        self.chose_offline.load(Ordering::SeqCst)
     }
     fn left_out_offline(&self, n: usize) {
         self.left_out.lock().push(n);

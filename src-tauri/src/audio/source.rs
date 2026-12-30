@@ -53,6 +53,12 @@ pub trait TrackResolver: Send + Sync {
     async fn original(&self, _track: &Track) -> Option<AppResult<StreamSource>> {
         None
     }
+    /// A transfer from `src` failed: the same bytes at the address the
+    /// server answers at now, when that's another one (the phone left the
+    /// home Wi-Fi). Also has the server looked for again if it's gone quiet.
+    async fn moved(&self, _track: &Track, _src: &StreamSource) -> Option<StreamSource> {
+        None
+    }
     /// Loudness data (Plex gain and peak) and silence measured on an earlier
     /// play, if known. Fetched while the stream opens; None plays the track
     /// with only the preamp.
@@ -140,6 +146,10 @@ pub trait TrackLookup: Send + Sync {
     /// reach), the ids of those tracks; `None` when everything can play.
     async fn playable_now(&self) -> Option<HashSet<String>> {
         None
+    }
+    /// The person chose to go offline: the server isn't waited for.
+    fn offline_by_choice(&self) -> bool {
+        false
     }
     /// `n` songs were left out of a play because they need the server.
     fn left_out_offline(&self, _n: usize) {}

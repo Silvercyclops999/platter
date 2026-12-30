@@ -21,7 +21,7 @@ use super::engine::{EndedEarly, Engine, EngineConfig, EngineDeps, EngineEvent, u
 use super::gate::TransferGate;
 use super::events::{
     AbLoop, ErrorPayload, EventSink, OutputLost, PlayerState, PlayerStatus, PositionPayload, Problem,
-    NO_SOUND_MESSAGE, SKIPPED_MESSAGE, STOPPED_MESSAGE, TrackingEvent, UNREACHABLE_MESSAGE, perceptual_gain,
+    NO_SOUND_MESSAGE, OFFLINE_SKIP_MESSAGE, SKIPPED_MESSAGE, STOPPED_MESSAGE, TrackingEvent, UNREACHABLE_MESSAGE, WAITING_MESSAGE, perceptual_gain,
 };
 use super::output::{AudioOutput, OutputState};
 use super::persist::{self, PersistedRef};
@@ -117,6 +117,17 @@ const OUTPUT_RETRIES: u32 = 3;
 /// The first wait before trying again; each next one waits a step longer.
 const OUTPUT_RETRY_STEP: Duration = Duration::from_secs(1);
 
+/// While the server is out of reach the song is tried again after these
+/// waits, the last one over and over for the first minute, then every
+/// [`WAIT_SLOW`].
+const WAIT_STEPS: [Duration; 4] =
+    [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(5)];
+const WAIT_SLOW_AFTER: Duration = Duration::from_secs(60);
+const WAIT_SLOW: Duration = Duration::from_secs(10);
+/// The notice that the server is waited for is shown at most this often,
+/// however many songs are tried meanwhile.
+const WAIT_SAID_GAP: Duration = Duration::from_secs(60);
+
 #[derive(Debug, Clone)]
 pub struct PlayerConfig {
     /// Queue/position file (e.g. `<app data>/queue.json`). `None` = don't persist.
@@ -130,6 +141,9 @@ pub struct PlayerConfig {
     pub position_interval: Duration,
     /// How long after playback stops the output stream is held still.
     pub output_idle_after: Duration,
+    /// How long a song waits for a server out of reach before it stays
+    /// paused. Meanwhile it's tried again and plays on by itself.
+    pub wait_limit: Duration,
     pub engine: EngineConfig,
     /// Fixed shuffle seed (tests).
     pub seed: Option<u64>,
@@ -180,6 +194,7 @@ impl Default for PlayerConfig {
             persist_debounce: Duration::from_millis(500),
             position_interval: Duration::from_millis(250),
             output_idle_after: Duration::from_secs(5),
+            wait_limit: Duration::from_secs(10 * 60),
             engine: EngineConfig::default(),
             seed: None,
             shuffle_style: ShuffleStyle::default(),
@@ -478,6 +493,9 @@ impl PlayerHandle {
             output_retry: None,
             retry_gen: 0,
             output_stale: false,
+            waiting: None,
+            wait_said_at: None,
+            carried_ms: 0,
             writer: config.persist_path.as_ref().and_then(|_| persist::Writer::spawn()),
             sink,
             tracking: tracking.clone(),
@@ -1054,6 +1072,14 @@ struct Actor {
     /// Paused because the server couldn't be reached while this entry was
     /// loading or playing: Play tries it again from where it stopped.
     unreachable_at: Option<Unreachable>,
+    /// The server is out of reach and the song is tried again until it's
+    /// back. The status stays active and the output open meanwhile, so a
+    /// phone in a pocket isn't put to sleep before the signal returns.
+    waiting: Option<Waiting>,
+    /// When the wait was last said on screen.
+    wait_said_at: Option<Instant>,
+    /// Listened before this load of the same play (see `continuing`).
+    carried_ms: u64,
     /// Playing when an interruption began: its end may resume.
     interrupted_playing: bool,
     /// A call or another app holds the sound now: the output isn't
@@ -1108,6 +1134,14 @@ struct Unreachable {
     /// Its play had been reported as started, with this much listened.
     started: bool,
     listened_ms: u64,
+}
+
+/// See [`Actor::waiting`].
+struct Waiting {
+    since: Instant,
+    tries: usize,
+    /// The next try; None while one is running.
+    next: Option<Instant>,
 }
 
 /// Everything about the user's listening that Compare could change.
@@ -1293,6 +1327,7 @@ impl Actor {
                 (Some((id, at)), Some(c)) if &c.item_id == id && self.position_ms() < at + RESUMED_SAID_MS => Some(*at),
                 _ => None,
             },
+            waiting: self.waiting.is_some(),
         }
     }
 
@@ -1369,10 +1404,11 @@ impl Actor {
         // Save what's there now, then nothing more until it's put back.
         self.dirty = self.config.persist_path.is_some();
         self.persist_now();
-        let started = self.cur_started && !self.cur_ended;
+        let started = self.play_started();
         let playing = self.is_active();
         if playing
             && started
+            && self.waiting.is_none()
             && let Some(t) = self.current_track()
         {
             self.track_event(TrackingEvent::Paused { track_id: t.id.clone(), position_ms });
@@ -1804,8 +1840,7 @@ impl Actor {
     /// [`end_current_as_skip`](Self::end_current_as_skip) with the position
     /// it was skipped at.
     fn end_current_as_skip_at(&mut self, p: Option<super::engine::EnginePosition>) {
-        if self.cur_started
-            && !self.cur_ended
+        if self.play_started()
             && let Some(item) = self.queue.current().cloned()
         {
             let (pos, listened) = match (p, &self.unreachable_at) {
@@ -1848,8 +1883,10 @@ impl Actor {
         self.cur_started = false;
         self.cur_ended = false;
         self.continuing = false;
+        self.carried_ms = 0;
         self.next_key = None;
         self.unreachable_at = None;
+        self.waiting = None;
         self.next_unreachable = None;
         self.restore_pos = start_ms;
         self.sync_album_context();
@@ -1885,6 +1922,12 @@ impl Actor {
                 Err(self.say_no_sound(&e))
             }
         }
+    }
+
+    /// The current entry's play was reported as started (and not yet as
+    /// ended), also while it loads again after a lost connection.
+    fn play_started(&self) -> bool {
+        (self.cur_started || self.continuing) && !self.cur_ended
     }
 
     fn is_active(&self) -> bool {
@@ -2429,9 +2472,11 @@ impl Actor {
         self.engine.pause();
         // A pause before the first sound isn't a slow start.
         self.first_sound_from = None;
+        let waited = self.waiting.take().is_some();
         if self.is_active() {
             self.status = PlayerStatus::Paused;
-            if let Some(t) = self.current_track() {
+            // A wait was already reported as paused.
+            if !waited && let Some(t) = self.current_track() {
                 self.track_event(TrackingEvent::Paused {
                     track_id: t.id.clone(),
                     position_ms: self.position_ms(),
@@ -2467,7 +2512,9 @@ impl Actor {
         self.engine.pause();
         self.first_sound_from = None;
         self.status = PlayerStatus::Paused;
-        if let Some(t) = self.current_track() {
+        let waited = self.waiting.take().is_some();
+        // A wait was already reported as paused.
+        if !waited && let Some(t) = self.current_track() {
             self.track_event(TrackingEvent::Paused {
                 track_id: t.id.clone(),
                 position_ms: self.position_ms(),
@@ -2626,18 +2673,7 @@ impl Actor {
         if self.cur_key.is_none() || self.engine.position().is_none() {
             // Nothing loaded (fresh start / restored / ended / lost
             // connection): load here.
-            let pos = self.restore_pos;
-            let lost = self.unreachable_at.take();
-            let r = self.start_current(true, pos);
-            // After a lost connection the same play carries on.
-            if let (Ok(()), Some(u), Some(key)) = (&r, lost, self.cur_key)
-                && u.started
-                && self.queue.current().is_some_and(|c| c.item_id == u.item_id)
-            {
-                self.continuing = true;
-                self.engine.credit_listened(key, u.listened_ms);
-            }
-            return r;
+            return self.load_again();
         }
         match self.engine.play() {
             Ok(_) => {
@@ -2661,6 +2697,23 @@ impl Actor {
                 Err(self.say_no_sound(&e))
             }
         }
+    }
+
+    /// Loads the current entry where it was left; after a lost connection
+    /// the same play carries on.
+    fn load_again(&mut self) -> AppResult<()> {
+        let pos = self.restore_pos;
+        let lost = self.unreachable_at.take();
+        let r = self.start_current(true, pos);
+        if let (Ok(()), Some(u), Some(key)) = (&r, lost, self.cur_key)
+            && u.started
+            && self.queue.current().is_some_and(|c| c.item_id == u.item_id)
+        {
+            self.continuing = true;
+            self.carried_ms = u.listened_ms;
+            self.engine.credit_listened(key, u.listened_ms);
+        }
+        r
     }
 
     fn do_seek(&mut self, ms: u64) -> AppResult<()> {
@@ -2733,6 +2786,7 @@ impl Actor {
         tracing::info!("stopped: {} songs in a row wouldn't play", self.failures_in_row);
         self.cancel_output_retry();
         self.next_on_refill = false;
+        self.waiting = None;
         self.ab = None;
         self.engine.stop();
         self.cur_key = None;
@@ -2747,6 +2801,7 @@ impl Actor {
 
     fn end_of_queue(&mut self) {
         self.next_on_refill = false;
+        self.waiting = None;
         self.ab = None;
         self.engine.stop();
         self.cur_key = None;
@@ -2799,7 +2854,9 @@ impl Actor {
                     Some(EndedEarly { error, at_ms }) if unreachable(&error) => {
                         // The rest of the song couldn't be fetched: wait
                         // here instead of running through the queue.
-                        if let Some(id) = self.current_track().map(|t| t.id.clone()) {
+                        if self.waiting.is_none()
+                            && let Some(id) = self.current_track().map(|t| t.id.clone())
+                        {
                             self.record_problem(&tag, &id, &error);
                         }
                         self.pause_unreachable(&error, at_ms, listened_ms);
@@ -2844,9 +2901,12 @@ impl Actor {
                 // Out of reach: nothing is wrong with the song, so it isn't
                 // skipped (that would run through the whole queue).
                 if Some(key) == self.cur_key {
-                    self.record_problem(&tag, &track_id, &error);
-                    // A reload after a seek: the play had started already.
-                    let listened = if self.cur_started { self.unreachable_listened() } else { 0 };
+                    // Each try of a wait fails the same way: listed once.
+                    if self.waiting.is_none() {
+                        self.record_problem(&tag, &track_id, &error);
+                    }
+                    // A reload after a lost connection: the play had started.
+                    let listened = self.carried_ms;
                     self.pause_unreachable(&error, at_ms, listened);
                 } else if Some(key) == self.next_key {
                     self.next_key = None;
@@ -2910,7 +2970,7 @@ impl Actor {
                 }
             }
             EngineEvent::Buffering(b) => {
-                if matches!(self.status, PlayerStatus::Playing | PlayerStatus::Buffering) {
+                if self.waiting.is_none() && matches!(self.status, PlayerStatus::Playing | PlayerStatus::Buffering) {
                     self.status = if b {
                         PlayerStatus::Buffering
                     } else {
@@ -2981,14 +3041,11 @@ impl Actor {
         }
     }
 
-    /// What was listened of the current entry before its audio went away.
-    fn unreachable_listened(&self) -> u64 {
-        self.unreachable_at.as_ref().map_or(0, |u| u.listened_ms)
-    }
-
-    /// The server couldn't be reached for the current entry: pause on it at
-    /// `at_ms`, say so, and keep it to try again on Play. When the app knows
-    /// it's offline, playback moves on to songs on this computer instead.
+    /// The server couldn't be reached for the current entry. Playing, it
+    /// waits at `at_ms` and is tried again until the server is back; else
+    /// (or when offline was chosen) it pauses there and Play tries it again.
+    /// When the app knows it's offline, playback moves on to songs on this
+    /// device instead.
     fn pause_unreachable(&mut self, error: &AppError, at_ms: u64, listened_ms: u64) {
         self.cancel_output_retry();
         let Some(item) = self.queue.current().cloned() else {
@@ -2996,14 +3053,15 @@ impl Actor {
             return;
         };
         let was_active = self.is_active();
+        let started = self.play_started();
+        let again = self.waiting.take();
         self.ab = None;
         self.engine.stop();
         self.cur_key = None;
         self.next_key = None;
         self.restore_pos = at_ms;
         self.status = PlayerStatus::Paused;
-        let started = self.cur_started && !self.cur_ended;
-        if started && was_active {
+        if started && was_active && again.is_none() {
             self.track_event(TrackingEvent::Paused {
                 track_id: item.track.id.clone(),
                 position_ms: at_ms,
@@ -3014,7 +3072,22 @@ impl Actor {
             started,
             listened_ms,
         });
-        tracing::info!("paused: server out of reach ({error})");
+        let now = Instant::now();
+        let (since, tries) = again.as_ref().map_or((now, 0), |w| (w.since, w.tries));
+        // A sign-in that's gone doesn't come back by waiting.
+        if was_active
+            && matches!(error, AppError::Network(_))
+            && !self.lookup.offline_by_choice()
+            && now - since < self.config.wait_limit
+        {
+            let step = if now - since >= WAIT_SLOW_AFTER { WAIT_SLOW } else { WAIT_STEPS[tries.min(WAIT_STEPS.len() - 1)] };
+            self.waiting = Some(Waiting { since, tries: tries + 1, next: Some(now + step) });
+            self.status = PlayerStatus::Buffering;
+        }
+        if again.is_none() || self.waiting.is_none() {
+            let what = if self.waiting.is_some() { "waiting" } else { "paused" };
+            tracing::info!("{what}: server out of reach ({error})");
+        }
         self.mark_dirty();
         let (item_id, track_id, kind) = (item.item_id, item.track.id, error.kind());
         let Some(tx) = self.self_tx.upgrade() else {
@@ -3029,12 +3102,23 @@ impl Actor {
         });
     }
 
-    /// After pausing for a lost connection: offline, on to the next song on
-    /// this computer if there is one; otherwise say why it paused.
+    /// The wait is over for now: try the song again.
+    fn try_after_wait(&mut self) {
+        let Some(mut w) = self.waiting.take() else { return };
+        w.next = None;
+        // On error the output wouldn't open, which was said.
+        if self.load_again().is_ok() {
+            self.waiting = Some(w);
+        }
+        self.emit_state();
+    }
+
+    /// After a lost connection: offline, on to the next song on this device
+    /// if there is one; otherwise say what's happening.
     fn on_unreachable(&mut self, item_id: &str, track_id: String, kind: &str, playable: Option<HashSet<String>>) {
         if self.unreachable_at.as_ref().is_none_or(|u| u.item_id != item_id)
             || self.cur_key.is_some()
-            || self.status != PlayerStatus::Paused
+            || (self.status != PlayerStatus::Paused && self.waiting.is_none())
         {
             return;
         }
@@ -3051,7 +3135,14 @@ impl Actor {
                     return;
                 }
                 let _ = self.start_current(true, 0);
-                SKIPPED_MESSAGE
+                OFFLINE_SKIP_MESSAGE
+            }
+            None if self.waiting.is_some() => {
+                if self.wait_said_at.is_some_and(|at| at.elapsed() < WAIT_SAID_GAP) {
+                    return;
+                }
+                self.wait_said_at = Some(Instant::now());
+                WAITING_MESSAGE
             }
             None => UNREACHABLE_MESSAGE,
         };
@@ -3066,6 +3157,9 @@ impl Actor {
         let was_started = self.cur_started;
         self.cur_started = true;
         self.failures_in_row = 0;
+        if self.waiting.take().is_some() {
+            tracing::info!("the server is back; playing on");
+        }
         if self.status == PlayerStatus::Loading || self.engine.is_playing() {
             self.status = PlayerStatus::Playing;
         }
@@ -3109,6 +3203,13 @@ impl Actor {
 
     fn on_tick(&mut self) {
         if !ticks_in(self.status) {
+            return;
+        }
+        if let Some(w) = &self.waiting {
+            // Nothing is loaded: no position to follow until it's back.
+            if w.next.is_some_and(|at| Instant::now() >= at) {
+                self.try_after_wait();
+            }
             return;
         }
         self.emit_position();
