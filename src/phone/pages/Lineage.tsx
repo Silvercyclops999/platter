@@ -17,7 +17,7 @@ import { player, usePlayer } from "../../stores/player";
 import { nav } from "../../stores/router";
 import { useSettings } from "../../stores/settings";
 import { PageFailed, PageLoading } from "./common";
-import { Empty, GoPill, Hero, PageFrame, PlayRow } from "./kit";
+import { Empty, PageFrame, PlayRow, TurnOn } from "./kit";
 import "../../pages/lineage.css";
 
 function Node({ n, playing, active, pickedAs, onPlay, onPick }: { n: LineageNode; playing: boolean; active: boolean; pickedAs: number; onPlay: () => void; onPick: () => void }) {
@@ -77,7 +77,7 @@ export function PhoneLineage({ id }: { id: string }) {
   if (!on)
     return (
       <PageFrame name="lineage" title="Lineage">
-        <Empty title="Lineage is off" text="Turn on Show lineage in Settings to see every version of a song on one timeline." action={<GoPill route={{ name: "settings", row: "showLineage" }}>Open Settings</GoPill>} />
+        <Empty title="Lineage is off" text="Turn it on to see every version of a song on one timeline." action={<TurnOn set={{ showLineage: true }} />} />
       </PageFrame>
     );
   if (error && !data) return <PageFailed what="this song's lineage" retry={retry} framed />;
@@ -89,13 +89,23 @@ export function PhoneLineage({ id }: { id: string }) {
   const pick = (trackId: string) => setPicked((p) => (p.includes(trackId) ? p.filter((x) => x !== trackId) : p.length >= 2 ? [p[1], trackId] : [...p, trackId]));
   const pickedNodes = picked.map((pid) => data.nodes.find((n) => n.track.id === pid)).filter((n): n is LineageNode => !!n);
   return (
-    <PageFrame name="lineage" title={data.title} kicker="Lineage" className="ph-lineage">
-      <Hero art={<Art path={face?.track.thumb ?? null} fluid requestSize={480} alt="" />}>
-        <button type="button" className="ph-album__artist" onClick={() => nav.go({ name: "artist", id: data.artistId })}>
-          {data.artistTitle}
-        </button>
-        <p className="ph-x__meta tabular">{[plural(data.nodes.length, "version"), span].filter(Boolean).join(" · ")}</p>
-      </Hero>
+    <PageFrame
+      name="lineage"
+      title={data.title}
+      kicker="Lineage"
+      className="ph-lineage"
+      hero={{
+        art: <Art path={face?.track.thumb ?? null} fluid requestSize={480} alt="" />,
+        lines: (
+          <>
+            <button type="button" className="ph-album__artist" onClick={() => nav.go({ name: "artist", id: data.artistId })}>
+              {data.artistTitle}
+            </button>
+            <p className="ph-x__meta tabular">{[plural(data.nodes.length, "version"), span].filter(Boolean).join(" · ")}</p>
+          </>
+        ),
+      }}
+    >
       <PlayRow
         name="every version"
         playing={playingHere}

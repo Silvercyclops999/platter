@@ -18,7 +18,7 @@ import { player } from "../stores/player";
 import { createPlaylist } from "../stores/playlists";
 import { nav } from "../stores/router";
 import type { PageId } from "./settingsMeta";
-import { useSettings } from "../stores/settings";
+import { updateSettings, useSettings } from "../stores/settings";
 import { useSoundMap, useSoundMapOn } from "../stores/soundmap";
 import { MapCanvas, type MapApi, type MapMode } from "./soundmap/MapCanvas";
 import { emptyData, joinChunks, legend as makeLegend, type ColourBy, type MapData } from "./soundmap/geometry";
@@ -239,14 +239,17 @@ export function SoundMapPage({ album }: { album?: string } = {}) {
     };
   }, [album, hasPoints]);
 
+  const ready = !!data && !!info;
+  const slow = useTakingLong(!ready && !error);
+
   if (!on) {
     return (
       <div className="page-pad soundmap" data-testid="soundmap-page" ref={setRoot}>
         <h1 className="page-title">Sound map</h1>
         <div className="soundmap__empty">
           <p>The sound map is turned off.</p>
-          <Button variant="secondary" onClick={() => openSetting("showSoundMap")}>
-            Sound map settings
+          <Button variant="secondary" onClick={() => void updateSettings({ showSoundMap: true })}>
+            Turn on
           </Button>
         </div>
       </div>
@@ -254,8 +257,6 @@ export function SoundMapPage({ album }: { album?: string } = {}) {
   }
 
   const placed = info?.placed ?? 0;
-  const ready = !!data && !!info;
-  const slow = useTakingLong(!ready && !error);
   const partial = info && data && placed > 0 && info.analysing && info.analysed < info.total ? info : null;
 
   const play = (ids: number[]) => {

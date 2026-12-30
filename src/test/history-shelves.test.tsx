@@ -108,6 +108,15 @@ describe("On this day", () => {
     expect(load).not.toHaveBeenCalled();
   });
 
+  it("the page turns itself back on with one tap", async () => {
+    await mock.settingsSet({ homeOnThisDay: false });
+    await loadSettings();
+    render(<OnThisDayPage />);
+    await userEvent.click(screen.getByRole("button", { name: "Turn on" }));
+    await waitFor(() => expect(useSettings.getState().settings?.homeOnThisDay).toBe(true));
+    await waitFor(() => expect(screen.queryByText("On this day is off")).toBeNull());
+  });
+
   it("the page lists each year's songs and marks the ones not in the library", async () => {
     vi.spyOn(backend, "homeOnThisDay").mockResolvedValue(DAY);
     const play = vi.spyOn(player, "playTracks").mockResolvedValue(undefined);

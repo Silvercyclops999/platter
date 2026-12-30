@@ -26,7 +26,7 @@ import { nav, useRouter, type StatsTab } from "../../stores/router";
 import { useSettings } from "../../stores/settings";
 import { toast } from "../../stores/toasts";
 import { PageFailed, SongRow } from "./common";
-import { Empty, GhostRows, GoPill, LinkList, PageFrame, Pills, Row, ShowMore } from "./kit";
+import { Empty, GhostRows, GoPill, LinkList, PageFrame, Pills, Row, ShowMore, TurnOn } from "./kit";
 
 const NEVER = new Promise<never>(() => {});
 const TABS: { id: StatsTab; label: string }[] = [
@@ -204,7 +204,7 @@ export function PhoneStats({ tab: openTab, month, friend }: { tab?: StatsTab; mo
   if (!on)
     return (
       <PageFrame name="stats" title="Stats">
-        <Empty title="Stats are off" text="Turn on the Stats page in Settings to see your listening here." action={<GoPill route={{ name: "settings", row: "statsPage" }}>Open Settings</GoPill>} />
+        <Empty title="Stats are off" text="Turn them on to see your listening here. They're counted on this phone." action={<TurnOn set={{ statsPage: true }} />} />
         {more}
       </PageFrame>
     );
@@ -238,7 +238,7 @@ export function PhoneStats({ tab: openTab, month, friend }: { tab?: StatsTab; mo
           {tab === "recaps" && (
             <div className="ph-wrap-in stats stats--phone">
               {!monthly && !wrappedOn ? (
-                <Empty title="Recaps are off" text="Turn on monthly recaps or Wrapped in Settings to see them here." />
+                <Empty title="Recaps are off" text="Turn them on to see each month in a few lines." action={<TurnOn set={{ monthlyStats: true }} />} />
               ) : (
                 <>
                   {monthly && span.data && <MonthlySection months={monthsIn(span.data, range)} />}
@@ -254,8 +254,8 @@ export function PhoneStats({ tab: openTab, month, friend }: { tab?: StatsTab; mo
               ) : (
                 <Empty
                   title="Compare is off"
-                  text="Turn on Compare stats with friends in Settings to see your taste overlap with a friend who shares theirs. Only a summary is shared, never your history."
-                  action={<GoPill route={{ name: "settings", row: "statsCompare" }}>Open Settings</GoPill>}
+                  text="Turn it on to see your taste overlap with a friend who shares theirs. Only a summary is shared, never your history."
+                  action={<TurnOn set={{ statsCompare: true }} />}
                 />
               )}
             </div>

@@ -18,12 +18,11 @@ import type { Album, Crate, CrateKind } from "../lib/types";
 import { useLoad } from "../lib/useLoad";
 import { player } from "../stores/player";
 import { nav, useRouter } from "../stores/router";
-import { useSettings } from "../stores/settings";
+import { updateSettings, useSettings } from "../stores/settings";
 import { useSoundMapOn } from "../stores/soundmap";
 import { AlbumCard } from "./cards";
 import { CRATE_NOUN, CRATE_PLATE, CRATE_SOURCE, CRATE_TAB_LABEL, CRATE_TABS, crateLine, crateSentence, records } from "./crates";
 import { SleeveCard, useStudioLook } from "./RecordHome";
-import { openSetting } from "./SoundMapPage";
 import "./record-home.css";
 import "./crates.css";
 
@@ -131,8 +130,8 @@ function CratesOff() {
     <div className="empty-state" role="status">
       <h2 className="empty-state__title">Crates are turned off</h2>
       <p className="empty-state__text">Turn them on to browse your records by label, producer, studio, era and genre.</p>
-      <Button variant="secondary" onClick={() => openSetting("showCrates")}>
-        Crates settings
+      <Button variant="primary" onClick={() => void updateSettings({ showCrates: true })}>
+        Turn on
       </Button>
     </div>
   );

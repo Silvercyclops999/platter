@@ -303,8 +303,8 @@ describe("Discogs", () => {
 
   it("points to Settings when there's no token", async () => {
     render(<ShelfPage />);
-    expect(await screen.findByText(/add your personal token in Settings/, {}, SLOW)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Open Settings" }));
+    expect(await screen.findByText(/add your personal token once/, {}, SLOW)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add Discogs" }));
     expect(route()).toEqual({ name: "settings", page: "discogs" });
   });
 });

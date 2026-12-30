@@ -16,7 +16,7 @@ import { plural } from "../lib/format";
 import type { DiscogsStatus, LidarrRequestInput, PhysicalFormat, ShelfAlbum, ShelfOnly, ShelfStats } from "../lib/types";
 import { FORMAT_LABEL, ensurePhysical, shelfLabel, usePhysical, useShowPhysical } from "../stores/physical";
 import { nav } from "../stores/router";
-import { useSettings } from "../stores/settings";
+import { updateSettings, useSettings } from "../stores/settings";
 import { toast, useToasts } from "../stores/toasts";
 import { RequestDialog, StoreLinks, errText, requestInput } from "./catalogue";
 import { lidarrNote, useLidarrStatus } from "./lidarrShared";
@@ -169,9 +169,9 @@ function DiscogsPanel({ st }: { st: DiscogsStatus | null }) {
   if (!st.saved)
     return (
       <div className="shelf-discogs">
-        <p className="shelf-discogs__text">Bring in your Discogs collection: add your personal token in Settings, on the Discogs page.</p>
+        <p className="shelf-discogs__text">Bring in your Discogs collection: add your personal token once and Platter marks what you own.</p>
         <Button size="sm" onClick={() => nav.go({ name: "settings", page: "discogs" })}>
-          Open Settings
+          Add Discogs
         </Button>
       </div>
     );
@@ -224,8 +224,8 @@ export function ShelfPage() {
         <div className="empty-state" role="status">
           <Disc3 size={40} strokeWidth={1.5} aria-hidden="true" />
           <h2 className="empty-state__title">Your physical collection is hidden</h2>
-          <p className="empty-state__text">Turn on Show physical collection in Settings to see it here.</p>
-          <Button onClick={() => nav.go({ name: "settings" })}>Open Settings</Button>
+          <p className="empty-state__text">Turn it on to see the vinyl, CDs and tapes you own.</p>
+          <Button variant="primary" onClick={() => void updateSettings({ showPhysicalCollection: true })}>Turn on</Button>
         </div>
       </div>
     );

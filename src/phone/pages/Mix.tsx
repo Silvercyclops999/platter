@@ -27,7 +27,7 @@ import { player, usePlayer } from "../../stores/player";
 import { toast } from "../../stores/toasts";
 import { tap } from "../bits";
 import { PageFailed, PageLoading, SongRow } from "./common";
-import { Empty, Hero, PageFrame, Pills, PlayRow } from "./kit";
+import { Empty, PageFrame, Pills, PlayRow } from "./kit";
 
 const STEER: { id: "none" | MixSteer; label: string }[] = [
   { id: "none", label: "As made" },
@@ -80,12 +80,21 @@ export function PhoneMix({ id, seed }: { id?: string; seed?: string }) {
     }
   };
   return (
-    <PageFrame name={radio ? "radio" : "mix"} title={mix.title} kicker={radio ? "Radio" : mix.kind === "genre" || mix.kind === "mood" ? "Mix" : "Made for you"} className="ph-mix" lede={mix.description || undefined}>
-      <Hero art={mix.kind === "daylist" ? <MixSleeve mix={mix} size={240} /> : <MixArt mix={mix} size={480} />}>
-        <p className="ph-x__meta tabular">
-          {plural(mix.trackCount, "song")}, {formatLongDuration(mix.durationMs)}
-        </p>
-      </Hero>
+    <PageFrame
+      name={radio ? "radio" : "mix"}
+      title={mix.title}
+      kicker={radio ? "Radio" : mix.kind === "genre" || mix.kind === "mood" ? "Mix" : "Made for you"}
+      className="ph-mix"
+      lede={mix.description || undefined}
+      hero={{
+        art: mix.kind === "daylist" ? <MixSleeve mix={mix} size={240} /> : <MixArt mix={mix} size={480} />,
+        lines: (
+          <p className="ph-x__meta tabular">
+            {plural(mix.trackCount, "song")}, {formatLongDuration(mix.durationMs)}
+          </p>
+        ),
+      }}
+    >
       <PlayRow
         name={mix.title}
         playing={isContext && playing}

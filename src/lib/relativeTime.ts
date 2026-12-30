@@ -27,6 +27,15 @@ export function addedLabel(at: number | null | undefined, now = Date.now() / 100
   return now - at < WEEK ? timeAgo(at, now) : dateFmt.format(new Date(at * 1000));
 }
 
+const dayFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+/** The same for a narrow row: this year's dates leave the year out ("Jul 29"). */
+export function addedShort(at: number | null | undefined, now = Date.now() / 1000): string {
+  if (!at || now - at < WEEK) return addedLabel(at, now);
+  const d = new Date(at * 1000);
+  return d.getFullYear() === new Date(now * 1000).getFullYear() ? dayFmt.format(d) : dateFmt.format(d);
+}
+
 /** Last played, always relative. Empty when never played. */
 export function playedLabel(at: number | null | undefined, now = Date.now() / 1000): string {
   return at ? timeAgo(at, now) : "";

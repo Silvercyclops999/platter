@@ -17,7 +17,7 @@ import { nav, useRouter } from "../../stores/router";
 import { useSettings } from "../../stores/settings";
 import { PageFailed, PageLoading } from "./common";
 import { DiscoShelf } from "./DiscoShelf";
-import { CataloguePhoto, Hero, PageFrame, Tile, TileGrid } from "./kit";
+import { CataloguePhoto, PageFrame, Tile, TileGrid } from "./kit";
 
 export function PhoneCatalogueArtist({ mbid }: { mbid: string }) {
   const [version, setVersion] = useState(0);
@@ -39,10 +39,16 @@ export function PhoneCatalogueArtist({ mbid }: { mbid: string }) {
   const meta = [artist.disambiguation, data.area, data.lifeSpan].filter(Boolean).join(" · ");
   const reload = () => setVersion((v) => v + 1);
   return (
-    <PageFrame name="catalogueArtist" title={artist.name} kicker="Not in your library" className="ph-cat">
-      <Hero art={<CataloguePhoto mbid={artist.mbid} name={artist.name} given={artist.photo} fluid />}>
-        {meta && <p className="ph-x__meta">{meta}</p>}
-      </Hero>
+    <PageFrame
+      name="catalogueArtist"
+      title={artist.name}
+      kicker="Not in your library"
+      className="ph-cat"
+      hero={{
+        art: <CataloguePhoto mbid={artist.mbid} name={artist.name} given={artist.photo} fluid />,
+        lines: meta && <p className="ph-x__meta">{meta}</p>,
+      }}
+    >
       <div className="ph-x__pill-row ph-get">
         {lidarrReady && (
           <button type="button" className="ph-pill is-primary" onClick={() => setGetting(true)}>
