@@ -195,6 +195,11 @@ fn bootleg_and_promo_only_groups_are_refused() {
 fn credits_must_be_the_artist_alone() {
     assert_eq!(vet(&group(RG_VA), &want(), &[], true), Err(Refusal::VariousArtists));
     assert_eq!(vet(&group(RG_DUET), &want(), &[], true), Err(Refusal::OtherArtist));
+    // A followed artist's new release they lead with a guest is theirs; the guest's isn't.
+    assert_eq!(vet_lead(&group(RG_DUET), &want(), &[]), Ok(()));
+    let guest = Want { name: "Guest".into(), mbid: Some(OTHER.into()), artist_id: None };
+    assert_eq!(vet_lead(&group(RG_DUET), &guest, &[]), Err(Refusal::OtherArtist));
+    assert_eq!(vet_lead(&group(RG_VA), &want(), &[]), Err(Refusal::VariousArtists));
     let someone_else = Want { name: "Guest".into(), mbid: Some(OTHER.into()), artist_id: None };
     assert_eq!(vet(&group(RG_SECOND), &someone_else, &[], true), Err(Refusal::OtherArtist));
     // Without a MusicBrainz id the folded name decides.

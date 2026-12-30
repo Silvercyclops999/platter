@@ -36,7 +36,7 @@
  */
 import type { Backend, HapticKind, Unlisten } from "../backend";
 import { compareApproximate, compareMap, compareMapLoop } from "../compare";
-import type { BetterCopiesStatus, GoneSong, LastGet, SleepChoice, SleepTimerView, Tap, TapInput, TapOutcome } from "../types";
+import type { BetterCopiesStatus, FollowStatus, GoneSong, LastGet, SleepChoice, SleepTimerView, Tap, TapInput, TapOutcome } from "../types";
 import type {
   SongRow,
   SongsQuery,
@@ -2079,6 +2079,15 @@ export class MockBackend implements Backend {
               rank(this.fx.tracks, (t) => t.artistTitle, (t) => t.viewCount).filter((t) => score(t.title) === 0),
             )
           : [];
+      // Several words: a song naming its title and artist ("artist song"), as the core finds them.
+      const words = q.split(/\s+/).filter(Boolean);
+      if ((f === "all" || f === "songs") && words.length > 1) {
+        const named = this.fx.tracks.filter((t) => {
+          const text = `${t.title} ${t.trackArtist ?? ""} ${t.artistTitle}`.toLowerCase();
+          return !songs.includes(t) && words.every((w) => text.includes(w));
+        });
+        songs.unshift(...named.filter((t) => words.some((w) => t.title.toLowerCase().includes(w))));
+      }
       const playlists = f === "all" || f === "playlists" ? rank(this.fx.playlists, (p) => p.title, () => 0) : [];
       let top: SearchResults["top"] = null;
       const cands: [number, NonNullable<SearchResults["top"]>][] = [];
@@ -2994,6 +3003,46 @@ export class MockBackend implements Backend {
       return out;
     });
   }
+  /**
+   * "Songs that fit": library songs the playlist doesn't have, its own
+   * artists' first, leaving out what was shown.
+   */
+  playlistFits(id: string, shown: string[], n: number) {
+    return this.delay(() => {
+      const have = new Set(this.fx.playlistTracks.get(id) ?? []);
+      if (!have.size) return [];
+      const skip = new Set([...have, ...shown]);
+      const artists = new Set([...have].map((t) => this.trackById(t)?.artistId));
+      const pool = this.fx.tracks.filter((t) => !skip.has(t.id));
+      const ranked = [...pool.filter((t) => artists.has(t.artistId)), ...pool.filter((t) => !artists.has(t.artistId))];
+      // One song once, whatever versions there are.
+      const seen = new Set<string>();
+      return ranked.filter((t) => !seen.has(t.title) && !!seen.add(t.title)).slice(0, n);
+    });
+  }
+  /**
+   * A music link from another app: a song, album or artist from the
+   * fixtures (picked by the link's text), or one the library doesn't have
+   * when the link says "missing". A link with "unknown" isn't known.
+   */
+  musicLinkFind(url: string) {
+    return this.delay(() => {
+      if (url.includes("unknown")) return this.notFound("Link");
+      const n = [...url].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+      if (url.includes("missing")) return { kind: "song" as const, title: "Lucid Dreams", artist: "Juice WRLD", query: "Juice WRLD Lucid Dreams" };
+      if (/\/artist\//.test(url)) {
+        const a = this.fx.artists[n % this.fx.artists.length];
+        return { kind: "artist" as const, title: a.title, artist: "", query: a.title };
+      }
+      if (/\/album\//.test(url) && !url.includes("?i=")) {
+        const a = this.fx.albums[n % this.fx.albums.length];
+        return { kind: "album" as const, title: a.title, artist: a.artistTitle, query: `${a.artistTitle} ${a.title}` };
+      }
+      const t = this.fx.tracks[n % this.fx.tracks.length];
+      const artist = t.trackArtist || t.artistTitle;
+      return { kind: "song" as const, title: t.title, artist, query: `${artist} ${t.title}` };
+    });
+  }
   /** Shuffle for the playing context; remembered for its id. */
   private applyShuffle(shuffle: boolean) {
     if (this.ctxInfo?.id) this.storeShufflePref(this.ctxInfo.id, shuffle);
@@ -3063,11 +3112,24 @@ export class MockBackend implements Backend {
       this.emitState();
     });
   }
-  queueMove(itemId: string, toIndex: number) {
+  queueMove(itemId: string, toIndex: number, nextUp?: boolean) {
     return this.act(() => {
+      const k = nextUp ? this.ctxOrder.findIndex((i) => i.itemId === itemId) : -1;
+      if (nextUp && k > this.ctxPos) {
+        const [it] = this.ctxOrder.splice(k, 1);
+        this.ctxOrder.splice(Math.min(this.ctxPos + 1 + toIndex, this.ctxOrder.length), 0, it);
+        this.emitState();
+        return;
+      }
       const from = this.userQueue.findIndex((i) => i.itemId === itemId);
-      if (from < 0) return;
-      const [it] = this.userQueue.splice(from, 1);
+      let it: QueueItem | undefined;
+      if (from >= 0) [it] = this.userQueue.splice(from, 1);
+      else {
+        // A song next from the album or playlist dragged among the added ones joins them, as the player does.
+        const c = this.ctxOrder.findIndex((i) => i.itemId === itemId);
+        if (c > this.ctxPos) it = { ...this.ctxOrder.splice(c, 1)[0], source: "user" };
+      }
+      if (!it) return;
       this.userQueue.splice(Math.max(0, Math.min(toIndex, this.userQueue.length)), 0, it);
       this.emitState();
     });
@@ -3897,6 +3959,19 @@ export class MockBackend implements Backend {
   }
   followJustShow(id: string, justShow: boolean) {
     return this.delay(() => this.social.justShow(id, justShow));
+  }
+  followStatus(id: string): Promise<FollowStatus> {
+    return this.delay(() => {
+      const f = this.social.list().find((x) => x.id === id);
+      if (!f) return { followed: false, getting: false, line: "" };
+      if (f.justShow) return { followed: true, getting: false, line: "Set to just show new releases, so nothing comes in by itself." };
+      if (this.settings.followGet === false)
+        return { followed: true, getting: false, line: "Getting new music for artists you follow is off in Settings." };
+      if (!this.lidarr.status(this.settings).ready)
+        return { followed: true, getting: false, line: "Lidarr isn't set up, so new music can't come in by itself." };
+      const kinds = this.settings.followSingles === false ? "New albums and EPs" : "New albums and singles";
+      return { followed: true, getting: true, line: `${kinds} come in by themselves.` };
+    });
   }
   whatsNew() {
     return this.delay(() => this.social.whatsNew());

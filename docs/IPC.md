@@ -901,6 +901,9 @@ analysed.
 | `share_info` | `{ kind: "track"|"album"|"artist"|"playlist", id, atSeconds? }` | `{ appLink, public: "available"|"unreleased"|"off"|"none" }` |
 | `share_public_link` | `{ kind, id }` | the public link (string) |
 | `deep_link_take` | – | `DeepLinkOpen` or null |
+| `music_link_find` | `{ url }` | `LinkFind`: what a music link from another app points at; notFound when nobody knows it, invalid for text that isn't one |
+
+`LinkFind = { kind: "song"|"album"|"artist", title, artist, query }` (`query`: the lead artist and the title without featured artists or edition notes, for Search)
 
 `DeepLinkOpen = { status: "open"|"notInLibrary"|"invalid", kind?, id?, albumId?, atSeconds?, join? }` (`join`: a listening session invite to pass to `listen_join`)
 
@@ -3087,18 +3090,19 @@ it answers and any request gets a plain refusal.
 
 ## Release radar
 
-New official albums, EPs and singles from followed artists and the ten artists played most in the last 90 days. About once a day, when MusicBrainz is on, Platter asks MusicBrainz's release group search for a few artists at a time (by MusicBrainz id, first released in the last 90 days or later), through the shared one-a-second limiter, with answers cached for 18 hours. Only release groups that pass the same rules as a request are kept: at least one official release, album, EP or single, credited to the artist alone, no secondary type. What was found is kept on this device. An artist's first look announces nothing, and gets only what comes out after it for a followed artist.
+New official albums, EPs and singles from followed artists and the ten artists played most in the last 90 days. About once a day, when MusicBrainz is on, Platter asks MusicBrainz's release group search for a few artists at a time (by MusicBrainz id, first released in the last 90 days or later), through the shared one-a-second limiter, with answers cached for 18 hours. Only release groups that pass the same rules as a request are kept: at least one official release, album, EP or single, credited to the artist alone or led by them ("Artist & Guest", which Lidarr files under the first artist), no secondary type. What was found is kept on this device. An artist's first look announces nothing, and gets only what comes out after it for a followed artist.
 
-Every followed artist is looked at (up to 500), then the ones played most while there are fewer than 60.
+Every followed artist is looked at (up to 500), then the ones played most while there are fewer than 60. With `releaseRadar` off the look still runs for followed artists while `followGet` is on, someone is followed to get their music and Lidarr is ready: only followed artists are looked at, nothing is shown on the shelf and only the summary of what was asked for is said. A followed artist is matched to what the look found by MusicBrainz id as well as by name, so one followed as "Ye" gets what was first found under "Kanye West", and the request checks the credit by that id.
 
-Following an artist gets their new albums and EPs, and singles too with `followGetSingles`, unless the follow has `justShow` or `followGet` is off. Only releases found after the artist was followed are asked for, oldest first, at most `autoRequestCap` a day (refused ones don't count, the rest wait for the next day), through the same path as `lidarr_request` without the typed name: the owner check, MusicBrainz guards, then the whole setup check. A release asked for once is never asked for again, and only one of your devices asks for it: each claims the release first and asks on a later pass (about half an hour on) once its claim has settled and still wins. A summary notification follows. Artists an older build had auto-request on for become followed artists once, followed when it was turned on. The daily cap counts every device's and Bridge's asks for the day: each keeps its own count in the shared Lidarr state (`follow:day|<device>`) and they're added up. A release already on the Requests list (asked for by hand, or taken in from a Bridge) isn't asked for again.
+Following an artist gets their new albums, EPs and singles (albums and EPs only with `followSingles` off), unless the follow has `justShow` or `followGet` is off. Only releases found after the artist was followed are asked for, oldest first, at most `autoRequestCap` a day (refused ones don't count, the rest wait for the next day), through the same path as `lidarr_request` without the typed name: the owner check, MusicBrainz guards, then the whole setup check. A release asked for once is never asked for again, and only one of your devices asks for it: each claims the release first and asks on a later pass (about half an hour on) once its claim has settled and still wins. A summary notification follows. Artists an older build had auto-request on for become followed artists once, followed when it was turned on. The daily cap counts every device's and Bridge's asks for the day: each keeps its own count in the shared Lidarr state (`follow:day|<device>`) and they're added up. A release already on the Requests list (asked for by hand, or taken in from a Bridge) isn't asked for again.
 
-With a Platter Bridge that says it can (`radar` in its hello), an owner's device sends it a `radarPlan` over the sealed link whenever it changes: `{ on, singles, cap, follows: { id, title, mbid?, followedAt }[] }`, with only the follows that get new albums and their MusicBrainz ids (from the device's last look, and looked up for up to 5 artists followed since). A follow change waits a minute so several go in one plan. A device sends a plan only when it differs from the last one it sent that Bridge (kept across runs), and one that never had it on sends none. The newest plan wins, so an unfollow or turning it off on any device holds. The Bridge runs Lidarr's setup check when it hasn't, sends requests that waited for Lidarr, and runs the same daily look and asks. It sends back `radarMade { records }`, its requests Lidarr has (not ones still waiting to be sent, nor refused ones) from the last 14 days, and each owner's device adds them to its Requests list once. One already there, asked for before, or cleared since isn't added.
+With a Platter Bridge that says it can (`radar` in its hello), an owner's device sends it a `radarPlan` over the sealed link whenever it changes: `{ on, singles, cap, follows: { id, title, mbid?, followedAt }[] }`, with only the follows that get new albums and their MusicBrainz ids. `on` is `followGet` with someone followed to get their music, whatever `releaseRadar` says (from the device's last look, and looked up for up to 5 artists followed since). A follow change waits a minute so several go in one plan. A device sends a plan only when it differs from the last one it sent that Bridge (kept across runs), and one that never had it on sends none. The newest plan wins, so an unfollow or turning it off on any device holds. The Bridge runs Lidarr's setup check when it hasn't, sends requests that waited for Lidarr, and runs the same daily look and asks. It sends back `radarMade { records }`, its requests Lidarr has (not ones still waiting to be sent, nor refused ones) from the last 14 days, and each owner's device adds them to its Requests list once. One already there, asked for before, or cleared since isn't added.
 
 | Command | Args | Returns |
 | --- | --- | --- |
 | `release_radar` | – | `RadarPage` |
 | `release_radar_check` | – | `RadarPage` after a look now; `network` when MusicBrainz can't be asked |
+| `follow_status` | `{ id }` | `FollowStatus = { followed, getting, line }`: whether a followed artist's new music comes in by itself, and `line` saying so plainly, or why not (set to just show, `followGet` off, Lidarr not set up or its check failing, MusicBrainz off, the artist not found on MusicBrainz, or the last new release refused, with why). When it comes in, `line` names the newest release found |
 
 `RadarPage = { shown, items: RadarItem[], checkedAt, checking, lidarrReady, artists }`. `shown` is false while the `releaseRadar` setting is off.
 `RadarItem = { releaseGroupId, title, artist, artistId, kind: "album"|"ep"|"single", date, thumb, libraryAlbumId, request, auto, refusal, new }`, newest first. `libraryAlbumId` is the library album with the same title ("In your library"); `refusal` says why it can't be requested when it shares a title with an album that counts as unreleased (the user's marks included); `request` is the state of a request for it; `new` marks what the latest look found. `thumb` is the Cover Art Archive front cover as an art path.
@@ -3684,7 +3688,7 @@ dropdown parts off; the UI checks them.
 | `set_ab_loop` | `{ abLoop: { aMs, bMs } | null }` (null clears it) |
 | `queue_add` | `{ trackIds, at: "next"|"end"|{ index } }` (`index` puts them at that spot in the user queue; past the end appends) |
 | `queue_remove` | `{ itemId }` |
-| `queue_move` | `{ itemId, toIndex }` (index within the user queue) |
+| `queue_move` | `{ itemId, toIndex, nextUp? }` (index within the user queue; with `nextUp`, a song next from the album or playlist moves to that place among those and stays there) |
 | `queue_clear` | – (clears the user queue only) |
 | `queue_jump` | `{ itemId }` (play that item now) |
 | `player_state` | – → `PlayerState` |
@@ -3787,6 +3791,7 @@ on the server except playlists saved from a mix (`playlist_create`).
 | `radio_page` | `{ seed: "track:<id>"|"artist:<id>", steer?, salt? }` → `MixPage` (about 50 songs, a song radio starting with its song; the same `salt` gives the same songs) |
 | `turn_choices` | `{ trackId }` → `{ mood, songs }[]` (Change the mood: up to 4 of the library's moods the song doesn't have, nearest first; empty when there are none) |
 | `turn_songs` | `{ trackId, mood, avoid }` → `string[]` (8 songs with that mood near the playing song, none of `avoid`; the UI adds them as play next) |
+| `playlist_fits` | `{ id, shown?, n?, salt? }` → `Track[]` (Songs that fit: up to `n` (10) library songs in the playlist's style it doesn't have in any version, none of `shown`; empty for an empty playlist) |
 
 `tzOffsetMin` is the UI's time zone in minutes east of UTC; the core keeps the
 last one for its own checks.
@@ -4435,7 +4440,7 @@ The rest of the fields, with their defaults:
 | `releaseRadar` | bool, false | The release radar looks for new releases about once a day and shows them on Home and its page. Synced. |
 | `radarNotify` | bool, true | A notification when the release radar finds something new (not in a private session). Synced. |
 | `followGet` | bool, true | New albums from followed artists are got through Lidarr; off only shows them on the release radar. Synced. |
-| `followGetSingles` | bool, false | Singles from followed artists are got too. Synced. |
+| `followSingles` | bool, true | Singles from followed artists are got too. Synced. Settings saved under the old name `followGetSingles` (false by default) start with it on. |
 | `autoRequestCap` | 1, 2, 3 (default), 5 or 10 | Most new albums got a day for followed artists. Synced. |
 | `betterCopies` | bool, true | Better copies of the whole library's released albums, swapped in under the upgrade rules. Synced. |
 | `betterCopiesAim` | `lossless` (default) or `hiRes` | What better copies aim for. Synced. |

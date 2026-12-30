@@ -5,6 +5,7 @@
  * their eras; the discography with the records you can get (Get, through
  * Lidarr); Appears on and Fans also like, each with See all.
  */
+import { openAlbumSheet } from "../holdMenus";
 import { Pause, Play, Radio } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Art } from "../../components/Art";
@@ -259,7 +260,7 @@ export function PhoneArtist({ id }: { id: string }) {
         {rest && data.appearsOn.length > 0 && (
           <Shelf title="Appears on" onAll={() => nav.go({ name: "artistShelf", id, shelf: "appearsOn" })}>
             {data.appearsOn.slice(0, 12).map((a) => (
-              <ShelfCard key={a.id} title={a.title} sub={a.artistTitle} thumb={a.thumb} kind="album" onOpen={() => nav.go({ name: "album", id: a.id })} />
+              <ShelfCard key={a.id} title={a.title} sub={a.artistTitle} thumb={a.thumb} kind="album" onOpen={() => nav.go({ name: "album", id: a.id })} onHold={() => openAlbumSheet(a.id)} />
             ))}
           </Shelf>
         )}

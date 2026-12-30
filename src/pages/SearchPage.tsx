@@ -14,9 +14,10 @@ import { plural } from "../lib/format";
 import { modKey } from "../lib/platform";
 import { useLoad } from "../lib/useLoad";
 import type { SearchFilter, SearchHit, SearchResults } from "../lib/types";
+import { LINK_FAILED, LINK_LOOKING, fromLinkText, useLinkSearch } from "../stores/musicLinks";
 import { useApp } from "../stores/app";
 import { player, usePlayer } from "../stores/player";
-import { nav } from "../stores/router";
+import { nav, useRouter } from "../stores/router";
 import { useSettings } from "../stores/settings";
 import { MAX_QUERY } from "../shell/SearchBox";
 import { QueueButton } from "../shell/SearchActions";
@@ -367,7 +368,9 @@ export function SearchPage({ query }: { query: string }) {
   const seq = useRef(0);
   const nowTrackId = usePlayer((s) => s.state?.track?.id);
   const status = usePlayer((s) => s.state?.status);
-  const q = query.trim().slice(0, MAX_QUERY);
+  // A pasted music link: looked up, then searched for by what it points at.
+  const link = useLinkSearch(query, (found) => useRouter.getState().replace({ name: "search", query: found }));
+  const q = link.isLink ? "" : query.trim().slice(0, MAX_QUERY);
   const offline = useApp((s) => isOffline(s.health));
   const helpHits = useHelpHits(q);
   const topSongs = useTopSongsFound(q);
@@ -413,6 +416,15 @@ export function SearchPage({ query }: { query: string }) {
       return next;
     });
 
+  if (link.isLink)
+    return (
+      <div className="page-pad sr">
+        <div className="sr-empty" role="status">
+          <h2 className="section-title">{link.failed ? "That link didn't open" : LINK_LOOKING}</h2>
+          {link.failed && <p>{LINK_FAILED}</p>}
+        </div>
+      </div>
+    );
   if (!q) return <SearchStart />;
 
   const catTop = filter === "all" && res ? catalogueTop(q, cat, res.top) : null;
@@ -433,6 +445,11 @@ export function SearchPage({ query }: { query: string }) {
   return (
     <div className="page-pad sr" aria-busy={!res && !failed}>
       <h1 className="sr-only">Results for “{q}”</h1>
+      {link.from && (
+        <p className="sr-from" role="status">
+          {fromLinkText(link.from)}
+        </p>
+      )}
       <FilterChips label="Filter results" items={FILTERS} value={filter} onChange={setFilter} className="sr-chips" scroll />
       {(filter === "all" || filter === "playlists") && <TopSongsResults found={topSongs} />}
       {offline && (failed || res?.source === "server" || (empty && !hasCatalogue(cat) && !cat?.pending.length)) ? (

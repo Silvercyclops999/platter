@@ -316,6 +316,17 @@ pub fn clash<'a>(title: &str, library: &'a [LibraryAlbum]) -> Option<&'a Library
 
 /// Whether the group passes every rule.
 pub fn vet(g: &Group, want: &Want, library: &[LibraryAlbum], allow_secondary: bool) -> Result<(), Refusal> {
+    vet_as(g, want, library, allow_secondary, false)
+}
+
+/// [`vet`] for a followed artist's new release: one they lead together
+/// with others ("Artist & Friend") passes too. Lidarr files it under the
+/// first artist credited, so it lands with the rest of theirs.
+pub fn vet_lead(g: &Group, want: &Want, library: &[LibraryAlbum]) -> Result<(), Refusal> {
+    vet_as(g, want, library, false, true)
+}
+
+fn vet_as(g: &Group, want: &Want, library: &[LibraryAlbum], allow_secondary: bool, lead: bool) -> Result<(), Refusal> {
     if !g.statuses.iter().any(|x| x == "official") {
         return Err(Refusal::NotOfficial);
     }
@@ -325,11 +336,13 @@ pub fn vet(g: &Group, want: &Want, library: &[LibraryAlbum], allow_secondary: bo
     if g.credit.iter().any(|c| c.id == VARIOUS_ARTISTS) || g.credit.iter().any(|c| fold_artist(&c.name).is_empty()) {
         return Err(Refusal::VariousArtists);
     }
+    let is_want = |c: &CreditArtist| match want.mbid.as_deref().filter(|m| is_mbid(m)) {
+        Some(m) => c.id.eq_ignore_ascii_case(m),
+        None => !want.fold().is_empty() && fold_artist(&c.name) == want.fold(),
+    };
     let alone = match g.credit.as_slice() {
-        [only] => match want.mbid.as_deref().filter(|m| is_mbid(m)) {
-            Some(m) => only.id.eq_ignore_ascii_case(m),
-            None => !want.fold().is_empty() && fold_artist(&only.name) == want.fold(),
-        },
+        [only] => is_want(only),
+        [first, ..] if lead => is_want(first),
         _ => false,
     };
     if !alone {
@@ -804,6 +817,13 @@ impl Picker {
     pub async fn vet_group(&self, rgid: &str, want: &Want, library: &[LibraryAlbum]) -> AppResult<Group> {
         let g = self.group(rgid).await?.ok_or_else(|| Refusal::NotFound.into_error())?;
         vet(&g, want, library, false).map_err(Refusal::into_error)?;
+        Ok(g)
+    }
+
+    /// [`Self::vet_group`] for a followed artist's new release ([`vet_lead`]).
+    pub async fn vet_group_lead(&self, rgid: &str, want: &Want, library: &[LibraryAlbum]) -> AppResult<Group> {
+        let g = self.group(rgid).await?.ok_or_else(|| Refusal::NotFound.into_error())?;
+        vet_lead(&g, want, library).map_err(Refusal::into_error)?;
         Ok(g)
     }
 }

@@ -10,6 +10,10 @@
  * counts the songs while they come in. Storage is in Settings. While the
  * library doctor has something to fix, a quiet row at the end leads to it.
  */
+import { backend } from "../../lib/backend";
+import { PullMark, pullProps, usePullRefresh } from "../pullRefresh";
+import { openAlbumSheet, openPlaylistSheet } from "../holdMenus";
+import { holdRef } from "../gestures";
 import { ArrowUpDown, ChevronRight, Disc3, LayoutGrid, List, Plus, ShieldCheck, SlidersHorizontal, X } from "lucide-react";
 import { memo, useMemo, useRef, useState } from "react";
 import { Art } from "../../components/Art";
@@ -65,6 +69,8 @@ export function PhoneLibrary() {
     useLibraryView.getState().setDownloaded(false);
     useLibraryView.getState().setFilter("all");
   };
+  // Pulled down at the top: ask the server for anything new, and read the library again.
+  const pull = usePullRefresh(() => Promise.all([backend.syncNow(false).catch(() => undefined), useLibraryView.getState().loadItems()]));
   const toggleView = () => {
     const next = view === "list" ? "grid" : "list";
     setView(next);
@@ -75,7 +81,8 @@ export function PhoneLibrary() {
     }
   };
   return (
-    <div className="ph-page ph-library">
+    <div ref={pull.ref} className={`ph-page ph-library ${pullProps(pull).className}`} style={pullProps(pull).style}>
+      <PullMark {...pull} />
       <DownloadingStrip />
       <div className="ph-library__head">
         <h1 className="ph-title">Library</h1>
@@ -383,7 +390,7 @@ export function downloadItemOf(e: Pick<LibEntry, "kind" | "id" | "liked" | "mix"
 /** One tile of the grid. */
 const LibTile = memo(function LibTile({ e, typed }: { e: LibEntry; typed: boolean }) {
   return (
-    <button type="button" className={`ph-card-tile ph-card-tile--fluid ${e.kind === "artist" ? "is-round" : ""}`} onClick={() => openEntry(e)}>
+    <button type="button" ref={holdRef(entryHold(e))} className={`ph-card-tile ph-card-tile--fluid ${e.kind === "artist" ? "is-round" : ""}`} onClick={() => openEntry(e)}>
       {e.liked || e.bookmarks || e.stats ? (
         <LikedCover fluid icon={e.liked ? "heart" : e.bookmarks ? "bookmark" : "stats"} />
       ) : e.mix ? (
@@ -409,11 +416,19 @@ const LibTile = memo(function LibTile({ e, typed }: { e: LibEntry; typed: boolea
   );
 });
 
+/** A long press on a library record or playlist: its sheet (mixes, Liked Songs and artists have none). */
+function entryHold(e: LibEntry): (() => void) | undefined {
+  if (e.liked || e.bookmarks || e.stats || e.mix || e.unavailable) return undefined;
+  if (e.kind === "album") return () => openAlbumSheet(e.id);
+  if (e.kind === "playlist") return () => openPlaylistSheet(e.id);
+  return undefined;
+}
+
 const LibRow = memo(function LibRow({ e, typed, at, of }: { e: LibEntry; typed: boolean; at: number; of: number }) {
   const round = e.kind === "artist";
   return (
     <li aria-posinset={at} aria-setsize={of}>
-      <button type="button" className="ph-lib-row" onClick={() => openEntry(e)} disabled={e.unavailable}>
+      <button type="button" ref={holdRef(entryHold(e))} className="ph-lib-row" onClick={() => openEntry(e)} disabled={e.unavailable}>
         {e.liked || e.bookmarks || e.stats ? (
           <LikedCover size={56} icon={e.liked ? "heart" : e.bookmarks ? "bookmark" : "stats"} />
         ) : e.mix ? (

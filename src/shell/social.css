@@ -128,6 +128,8 @@
 }
 .follow-pill:hover:not(:disabled) { border-color: var(--color-text-primary); transform: scale(1.04); }
 .follow-pill:disabled { opacity: 0.5; }
+/* A followed artist whose new music doesn't come in says why, under the buttons. */
+.follow-status { max-width: 60ch; margin: calc(var(--space-2) * -1) 0 var(--space-4); font-size: var(--font-size-sm); line-height: 1.4; color: var(--color-warning-text); }
 
 /* ---------------------------------------------------------------- listening session */
 .listen-strip {

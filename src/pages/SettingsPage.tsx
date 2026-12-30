@@ -1732,6 +1732,14 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       control: (ids) => toggle(s, "searchTypos", ids),
     },
     {
+      key: "musicLinks",
+      section: "Library and lyrics",
+      title: "Open music links pasted into search",
+      description: "Paste a song, album or artist link from another app and search finds it.",
+      more: "Paste a link someone sent you from another music app and search shows that song, album or artist from your library, or offers to get it. Only the link is sent, to song.link or the store it came from, to learn what it points at.",
+      control: (ids) => toggle(s, "musicLinks", ids),
+    },
+    {
       key: "searchRecents",
       section: "Library and lyrics",
       title: "Remember recent searches",
@@ -2306,6 +2314,14 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       description: "Asks before adding a song a playlist already has.",
       more: "When a song you add from a menu or by dragging is already in that playlist, ask whether to add it again.",
       control: (ids) => toggle(s, "playlistAskDuplicates", ids),
+    },
+    {
+      key: "playlistFits",
+      section: "Library and lyrics",
+      title: "Songs that fit your playlists",
+      description: "Songs from your library in a playlist's style, at the end of it.",
+      more: "At the end of your own playlists, a few songs from your library that fit them, by the same and similar artists and sound. Add one with a tap, or refresh for others. Nothing is added unless you tap.",
+      control: (ids) => toggle(s, "playlistFits", ids),
     },
     {
       key: "playlistNewName",
@@ -3453,18 +3469,18 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             page: "lidarr",
             title: "New albums from artists you follow",
             description: "Get them, or just show them on Release radar.",
-            more: "When an artist you follow puts out a new official album or EP, Lidarr gets it with the same checks as any request, and you hear when it's here. Only releases that come out after you follow, never their older albums. Bootlegs, promos, live albums and anything sharing a title with an album in your library, unreleased ones included, are never asked for. An artist's menu can just show theirs.",
+            more: "When an artist you follow puts out a new official album, EP or single, Lidarr gets it with the same checks as any request, and you hear when it's here. This works with Release radar hidden too. Releases they lead with a guest count; songs they only feature on don't. Only releases that come out after you follow, never their older albums. Bootlegs, promos, live albums and anything sharing a title with an album in your library, unreleased ones included, are never asked for. An artist's menu can just show theirs.",
             control: (ids) =>
               select(s, (x) => (x.followGet === false ? "show" : "get"), FOLLOW_GET_OPTIONS, ids, (v) => updateSettings({ followGet: v === "get" })),
           },
           {
-            key: "followGetSingles",
+            key: "followSingles",
             section: "Accounts and services",
             page: "lidarr",
             title: "Get singles too",
             description: "Singles from artists you follow are got as well as albums and EPs.",
             shown: s?.followGet !== false,
-            control: (ids) => toggle(s, "followGetSingles", ids),
+            control: (ids) => toggle(s, "followSingles", ids),
           },
           {
             key: "autoRequestCap",

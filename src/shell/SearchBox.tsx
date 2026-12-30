@@ -11,6 +11,7 @@ import type { SearchHit } from "../lib/types";
 import { player, usePlayer } from "../stores/player";
 import { nav, useCurrentEntry, useRouter } from "../stores/router";
 import { useSettings } from "../stores/settings";
+import { isMusicLink } from "../stores/musicLinks";
 import { useUi } from "../stores/ui";
 import { QueueButton } from "./SearchActions";
 import {
@@ -175,6 +176,7 @@ export function SearchBox({ collapsed = false }: { collapsed?: boolean }) {
   const routeQuery = entry.route.name === "search" ? (entry.route.query ?? "") : null;
   const suggestOn = useSettings((s) => s.settings?.searchSuggestions !== false);
   const recentsOn = useSettings((s) => s.settings?.searchRecents !== false);
+  const linksOn = useSettings((s) => s.settings?.musicLinks !== false);
   const tick = useUi((s) => s.searchFocusTick);
   const [text, setText] = useState(routeQuery ?? "");
   const [open, setOpen] = useState(false);
@@ -397,6 +399,16 @@ export function SearchBox({ collapsed = false }: { collapsed?: boolean }) {
         placeholder="What do you want to play?"
         className="searchbox__field"
         onChange={(v) => {
+          // A pasted music link goes straight to the results, which read it.
+          if (linksOn && isMusicLink(v)) {
+            setText(v);
+            setOpen(false);
+            // Whole (a cut link opens something else), and one history entry while it's edited.
+            const link = v.trim();
+            if (useRouter.getState().entries[useRouter.getState().index].route.name === "search") useRouter.getState().replace({ name: "search", query: link });
+            else nav.go({ name: "search", query: link });
+            return;
+          }
           setText(v);
           setOpen(true);
           if (!v.trim()) loadRecents();

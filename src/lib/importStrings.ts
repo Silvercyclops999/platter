@@ -146,3 +146,35 @@ export const ACCOUNT_TEXT = {
 export function importSourceName(id: string): string {
   return IMPORT_SOURCES.find((s) => s.id === id)?.name ?? id;
 }
+
+/**
+ * Hosts whose music links Search reads when pasted (the core reads the same
+ * list and does the lookup).
+ */
+export const MUSIC_LINK_HOSTS: readonly string[] = [
+  "open.spotify.com",
+  "play.spotify.com",
+  "spotify.link",
+  "music.apple.com",
+  "geo.music.apple.com",
+  "itunes.apple.com",
+  "music.youtube.com",
+  "youtube.com",
+  "m.youtube.com",
+  "youtu.be",
+  "tidal.com",
+  "listen.tidal.com",
+  "deezer.com",
+  "deezer.page.link",
+  "link.deezer.com",
+  "soundcloud.com",
+  "on.soundcloud.com",
+  "music.amazon.com",
+  "music.amazon.co.uk",
+  "music.amazon.de",
+  "music.amazon.ca",
+  "song.link",
+  "album.link",
+  "artist.link",
+  "odesli.co",
+];

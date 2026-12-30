@@ -68,6 +68,14 @@
 }
 @keyframes ph-page-in { from { opacity: 0; transform: translateY(8px); } }
 .ph-page::-webkit-scrollbar { display: none; }
+/* Pull to refresh: the page's own pull stands in for the system's bounce at the top. */
+.ph-page.can-refresh { overscroll-behavior-y: none; }
+.ph-page.is-pulling > :not(.ph-pull) { translate: 0 var(--ph-pull, 0px); transition: translate 280ms var(--ph-ease); }
+/* The A to Z index is fixed to the screen; inside a moving page it would jump, so it steps away until the page is back. */
+.ph-page.is-pulling .ph-lib-index { visibility: hidden; }
+.ph-page.is-following > :not(.ph-pull) { transition: none; }
+.ph-pull { position: absolute; left: 0; right: 0; top: calc(var(--ph-safe-top) + 10px); display: flex; justify-content: center; color: var(--color-text-secondary); pointer-events: none; }
+.ph-pull.is-armed, .ph-pull.is-refreshing { color: var(--color-accent); }
 /* A full-screen view over the pages (Wrapped) holds them still. */
 .phone.is-under-full .ph-page { overflow: hidden; }
 
@@ -225,6 +233,9 @@
 /* The level bars before a playing song's title, on rows without a number. */
 .ph-row__title > .ph-eq { margin-right: 7px; vertical-align: 1px; }
 .ph-row__sub { display: block; font-size: 13px; line-height: 1.3; color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The Following sheet's line says why new music doesn't come in, whole. */
+.ph-follow-status { white-space: normal; }
+.ph-follow-status.is-off { color: var(--color-warning-text); }
 .ph-row__lyric { display: block; font-size: 12px; line-height: 1.3; font-style: italic; color: var(--color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* On an album the artist line goes when it only repeats the album's artist (its marks, like E, stay). */
 .ph-row__sub.is-marks-only:has(> .ph-glyphs:empty) { display: none; }
@@ -287,7 +298,10 @@
   color: #f6f1e8;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
-.ph-mini__open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; height: 100%; }
+/* The mini player takes its own sideways and upward swipes (nothing scrolls under it). */
+.ph-mini.is-swipeable { touch-action: none; }
+.ph-mini__open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; height: 100%; overflow: hidden; margin-left: -6px; padding-left: 6px; }
+.ph-mini__slide { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; height: 100%; }
 .ph-mini__art { flex: none; border-radius: 5px; overflow: hidden; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
 .ph-mini__text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .ph-mini__title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -580,7 +594,7 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
   color: #fffaf0;
   animation: ph-rise var(--ph-slide) var(--ph-ease);
 }
-.ph-lyrics__top { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; padding: calc(var(--ph-safe-top) + 4px) 10px 4px; }
+.ph-lyrics__top { touch-action: none; display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; padding: calc(var(--ph-safe-top) + 4px) 10px 4px; }
 .ph-lyrics__top .ph-icon-btn { color: #fffaf0; }
 .ph-lyrics__who { display: flex; flex-direction: column; align-items: center; text-align: center; min-width: 0; }
 .ph-lyrics__title { font-size: 15px; font-weight: 700; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -706,6 +720,9 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-queue__row { height: 64px; position: relative; }
 .ph-queue__line { display: flex; align-items: center; gap: 4px; height: 100%; }
 .ph-queue__row.is-dragging { z-index: 2; background: var(--color-bg-raised2); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); border-radius: 8px; }
+/* While a row is dragged, the ones it passes step aside; the dragged one follows the finger with no lag. */
+.ph-queue__row.is-making-room, .ph-song.is-making-room { transition: transform 200ms var(--ph-ease); }
+:root[data-reduced-motion="true"] :is(.ph-queue__row, .ph-song).is-making-room { transition: none; }
 .ph-queue__song { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; height: 100%; text-align: left; }
 .ph-queue__smart { display: inline-flex; margin-right: 4px; vertical-align: -1px; color: var(--color-accent); }
 .ph-queue__by { display: grid; place-items: center; flex: none; width: 32px; }
@@ -879,6 +896,10 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-artist .ph-songs { transition: opacity var(--ph-quick) var(--ph-ease); }
 .ph-songs--waiting { opacity: .45; }
 .ph-song { display: flex; align-items: center; height: 64px; }
+.ph-song--edit { position: relative; }
+.ph-song--edit.is-dragging { z-index: 2; background: var(--color-bg-raised2); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); border-radius: 8px; }
+.ph-playlist__edit { min-width: 44px; justify-content: center; }
+.ph-playlist__edit.is-on { color: var(--color-accent); font-weight: 600; }
 .ph-song__main { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; height: 100%; }
 .ph-song__num { flex: none; min-width: 22px; text-align: right; font-size: 14px; color: var(--color-text-muted); }
 .ph-song__num.is-playing { color: var(--color-accent); }
@@ -1408,3 +1429,10 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 /* Status is said in words, not lit dots. */
 .ph-server__lamp, .ph-signin__pulse { display: none; }
 .ph-server__state.is-on { color: var(--color-accent); }
+
+/* Songs that fit, under your own playlist. */
+.ph-fits { margin-top: 32px; }
+.ph-fits__title { margin-bottom: 2px; }
+.ph-fits__sub { margin: 0 0 8px; font-size: 13px; color: var(--color-text-secondary); }
+.ph-fits__refresh { margin-top: 12px; }
+.ph-search__from { margin: 4px 0 0; color: var(--color-text-secondary); }
