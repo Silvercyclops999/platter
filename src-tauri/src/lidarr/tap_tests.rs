@@ -12,11 +12,12 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::mbpick::tests::RG_SECOND;
-use super::quick::NO_COPY;
+use super::quick::{CLIENT_NOTE, NO_COPY, SLOW_NOTE};
+use super::request::{CATALOG_NOTE, CATALOG_WAIT};
 use super::request_tests::{FakeLidarr, Rig, for_real, rig};
 use super::tap::{
-    AWAY_NOTE, LATE_EVERY, LibraryTrack, PLEX_GAVE_UP_NOTE, PLEX_GIVE_UP, PLEX_LATE_NOTE, PLEX_WAIT, STALLED_AFTER, STALLED_NOTE, TAP_RETRY_EVERY, Tap, TapHost, TapInput,
-    TapPhase, Taps,
+    AWAY_NOTE, LATE_EVERY, LibraryTrack, PLAYS_WITHIN, PLEX_GAVE_UP_NOTE, PLEX_GIVE_UP, PLEX_LATE_NOTE, PLEX_WAIT, STALLED_AFTER, STALLED_NOTE, TAP_RETRY_EVERY, Tap, TapHost, TapInput,
+    TapPhase, Taps, WAITING_EVERY,
 };
 use crate::error::AppResult;
 use crate::web::Method;
@@ -60,6 +61,26 @@ struct T {
     host: Arc<Host>,
     taps: Taps,
     dl: tempfile::TempDir,
+}
+
+/// A readable, silent audio file this long (a WAV at a tiny rate).
+pub(super) fn silence(secs: u32) -> Vec<u8> {
+    const RATE: u32 = 200;
+    let n = secs * RATE;
+    let mut b = b"RIFF".to_vec();
+    b.extend((36 + n).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(RATE.to_le_bytes());
+    b.extend(RATE.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(8u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend(n.to_le_bytes());
+    b.resize(b.len() + n as usize, 128);
+    b
 }
 
 fn release(guid: &str, protocol: &str, seeders: Option<i64>) -> Value {
@@ -116,7 +137,7 @@ impl T {
         let dir = self.dl.path().join("Second Wind");
         std::fs::create_dir_all(&dir).unwrap();
         for f in ["01 - Rise.flac", "02 - Dawn.flac"] {
-            std::fs::write(dir.join(f), b"fLaC").unwrap();
+            std::fs::write(dir.join(f), silence(201)).unwrap();
         }
         let id = album_id(&self.r.web);
         self.r.web.st.lock().queue = vec![json!({"albumId": id, "status": "completed", "trackedDownloadState": "importPending", "size": 100.0, "sizeleft": 0.0,
@@ -284,12 +305,43 @@ async fn copies_that_are_incomplete_or_unofficial_are_turned_down_with_why() {
 }
 
 #[tokio::test]
-async fn a_download_client_that_refuses_fails_the_tap_with_why() {
+async fn a_download_client_that_refuses_every_copy_is_tried_again_soon() {
     let t = setup().await;
-    t.r.web.st.lock().refuse_grab = true;
+    t.r.web.st.lock().refuse_grabs = 99;
     let tap = t.taps.tap(tap_in()).await.unwrap().tap.unwrap();
-    assert_eq!(tap.phase, TapPhase::Failed);
-    assert!(tap.message.unwrap().contains("download client"));
+    assert_eq!(tap.phase, TapPhase::Waiting);
+    let m = tap.message.unwrap();
+    assert!(m.contains(CLIENT_NOTE) && m.contains("isn't accepting downloads") && m.contains("tries again in a few minutes"), "{m}");
+    assert_eq!(count(&t.r.web, Method::Post, "/api/v1/release"), 2, "both copies were offered");
+    assert!(t.r.web.st.lock().grabbed.is_empty());
+    // A few minutes later Lidarr is asked again, by itself.
+    t.r.lidarr.check().await.unwrap();
+    *t.r.now.lock() += 5 * 60;
+    t.r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(count(&t.r.web, Method::Post, "/api/v1/command"), 1);
+}
+
+#[tokio::test]
+async fn a_copy_the_download_client_refuses_is_followed_by_the_next_one() {
+    let t = setup().await;
+    t.r.web.st.lock().refuse_grabs = 1;
+    let tap = t.taps.tap(tap_in()).await.unwrap().tap.unwrap();
+    assert_eq!(tap.phase, TapPhase::Downloading);
+    assert_eq!(t.r.web.st.lock().grabbed, ["t-1"], "the second best");
+}
+
+#[tokio::test]
+async fn indexers_that_never_answer_leave_the_search_to_lidarr() {
+    let t = setup().await;
+    t.r.web.st.lock().releases_down = true;
+    let tap = t.taps.tap(tap_in()).await.unwrap().tap.unwrap();
+    assert_eq!(tap.phase, TapPhase::Searching);
+    assert_eq!(tap.message.as_deref(), Some(SLOW_NOTE));
+    assert_eq!(count(&t.r.web, Method::Post, "/api/v1/command"), 1, "Lidarr's own search");
+    // Lidarr finds one: the tap carries on.
+    t.downloading(50.0);
+    t.taps.follow().await;
+    assert_eq!((t.tap0().phase, t.tap0().progress), (TapPhase::Downloading, Some(50)));
 }
 
 #[tokio::test]
@@ -607,7 +659,7 @@ async fn someone_who_doesnt_own_the_server_requests_instead_and_lidarr_never_hea
     assert!(writes(&t.r.web).is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_copy_lidarr_cant_import_says_so_and_the_tap_carries_on_with_another() {
     let t = setup().await;
     t.taps.tap(tap_in()).await.unwrap();
@@ -617,17 +669,19 @@ async fn a_copy_lidarr_cant_import_says_so_and_the_tap_carries_on_with_another()
     assert_eq!(t.tap0().phase, TapPhase::Importing);
     assert!(t.tap0().message.unwrap().contains("Practice mode"));
     for_real(&t.r);
+    // The tap has it cleared itself, without waiting for the requests' follow.
+    tokio::time::advance(Duration::from_secs(10)).await;
     t.taps.follow().await;
-    assert_eq!(t.tap0().phase, TapPhase::Searching);
-    assert_eq!(
-        t.tap0().message.as_deref(),
-        Some("The copy Lidarr got couldn't be imported (has missing tracks). Platter is clearing it and looking for another.")
-    );
-    // The requests' follow clears it; the tap keeps going.
-    t.r.lidarr.refresh_statuses().await.unwrap();
     assert!(t.r.web.st.lock().queue.is_empty());
-    t.taps.follow().await;
     assert_eq!(t.tap0().phase, TapPhase::Searching);
+    let note = "The copy Lidarr got couldn't be imported (has missing tracks). Platter cleared it and is looking for another.";
+    assert_eq!(t.tap0().message.as_deref(), Some(note));
+    t.taps.follow().await;
+    assert_eq!((t.tap0().phase, t.tap0().message.as_deref()), (TapPhase::Searching, Some(note)));
+    // The next copy is fine.
+    t.finished();
+    t.taps.follow().await;
+    assert_eq!(t.tap0().phase, TapPhase::Playing);
 }
 
 #[tokio::test]
@@ -639,7 +693,144 @@ async fn a_failed_import_platter_wont_clear_fails_the_tap() {
     t.import_failed("2027-01-15T07:00:00Z");
     t.taps.follow().await;
     assert_eq!(t.tap0().phase, TapPhase::Failed);
-    assert_eq!(t.tap0().message.as_deref(), Some("Lidarr couldn't import the copy it got (has missing tracks). Lidarr's Activity page has it."));
-    t.r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(t.tap0().message.as_deref(), Some("Lidarr couldn't download or import it: Has missing tracks"));
     assert_eq!(t.r.web.st.lock().queue.len(), 1, "left alone");
+}
+
+#[tokio::test]
+async fn a_broken_copy_isnt_the_end_the_next_one_plays() {
+    let t = setup().await;
+    t.taps.tap(tap_in()).await.unwrap();
+    let id = album_id(&t.r.web);
+    t.downloading(40.0);
+    t.taps.follow().await;
+    // The download client couldn't put it together; Lidarr drops it.
+    {
+        let mut st = t.r.web.st.lock();
+        st.queue.clear();
+        st.history = vec![json!({"id": 5, "albumId": id, "downloadId": "dl1", "eventType": "downloadFailed", "date": "2027-01-15T08:01:00Z", "data": {"message": "Repair failed, not enough repair blocks"}})];
+    }
+    t.taps.follow().await;
+    assert_eq!(t.tap0().phase, TapPhase::Searching);
+    assert_eq!(t.tap0().message.as_deref(), Some("That copy was broken (Repair failed, not enough repair blocks). Getting another."));
+    assert_eq!(t.tap0().progress, None);
+    // Lidarr found another by itself.
+    t.finished();
+    t.taps.follow().await;
+    assert_eq!(t.tap0().phase, TapPhase::Playing);
+    assert_eq!(t.host.files.lock().len(), 1);
+}
+
+#[tokio::test]
+async fn a_whole_cd_in_one_file_never_plays_as_the_song() {
+    let t = setup().await;
+    t.taps.tap(tap_in()).await.unwrap();
+    t.finished();
+    let dir = t.dl.path().join("Second Wind");
+    for f in std::fs::read_dir(&dir).unwrap().flatten() {
+        std::fs::remove_file(f.path()).unwrap();
+    }
+    std::fs::write(dir.join("Northlight - Second Wind.flac"), silence(2_900)).unwrap();
+    t.taps.follow().await;
+    assert!(t.host.files.lock().is_empty());
+    assert_eq!(t.tap0().phase, TapPhase::Importing, "waits for the library instead");
+}
+
+#[tokio::test]
+async fn a_download_still_unpacking_isnt_played() {
+    let t = setup().await;
+    t.taps.tap(tap_in()).await.unwrap();
+    t.finished();
+    {
+        // Nothing left to download, and the client is still putting it together.
+        let mut st = t.r.web.st.lock();
+        st.queue[0]["status"] = json!("downloading");
+        st.queue[0]["trackedDownloadState"] = json!("downloading");
+    }
+    t.taps.follow().await;
+    assert!(t.host.files.lock().is_empty());
+    assert_eq!(t.tap0().phase, TapPhase::Downloading);
+}
+
+#[tokio::test]
+async fn a_paused_download_client_says_so() {
+    let t = setup().await;
+    t.taps.tap(tap_in()).await.unwrap();
+    t.downloading(50.0);
+    t.r.web.st.lock().queue[0]["status"] = json!("paused");
+    t.taps.follow().await;
+    assert_eq!((t.tap0().phase, t.tap0().message.as_deref()), (TapPhase::Downloading, Some(super::recover::PAUSED_NOTE)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_song_nothing_turned_up_for_is_looked_at_gently_and_doesnt_start_by_itself_much_later() {
+    let t = setup().await;
+    t.r.web.st.lock().releases.clear();
+    t.taps.tap(tap_in()).await.unwrap();
+    assert_eq!(t.tap0().phase, TapPhase::Waiting);
+    t.taps.follow().await;
+    let reads = t.r.web.log.lock().len();
+    t.taps.follow().await;
+    assert_eq!(t.r.web.log.lock().len(), reads, "not every couple of seconds");
+    tokio::time::advance(WAITING_EVERY).await;
+    t.taps.follow().await;
+    assert!(t.r.web.log.lock().len() > reads);
+    // It turns up long after: there to play, without taking over.
+    tokio::time::advance(PLAYS_WITHIN).await;
+    t.imported();
+    t.in_library();
+    t.taps.follow().await;
+    assert_eq!(t.tap0().phase, TapPhase::Ready);
+    assert!(t.host.library.lock().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn tapping_again_a_while_later_looks_again() {
+    let t = setup().await;
+    let releases = std::mem::take(&mut t.r.web.st.lock().releases);
+    t.taps.tap(tap_in()).await.unwrap();
+    t.taps.tap(tap_in()).await.unwrap();
+    assert_eq!(count(&t.r.web, Method::Get, "/api/v1/release"), 1, "not on every tap");
+    assert_eq!(t.taps.list().len(), 1);
+    *t.r.now.lock() += 10 * 60;
+    t.r.web.st.lock().releases = releases;
+    let tap = t.taps.tap(tap_in()).await.unwrap().tap.unwrap();
+    assert_eq!(tap.phase, TapPhase::Downloading);
+    assert_eq!(t.r.web.st.lock().grabbed, ["nzb-1"]);
+    assert_eq!(t.taps.list().len(), 1);
+}
+
+#[tokio::test]
+async fn an_album_lidarr_never_found_is_looked_for_when_a_song_is_tapped() {
+    let t = setup().await;
+    // On Lidarr's own list for a while, with nothing coming.
+    {
+        let mut st = t.r.web.st.lock();
+        st.artists.push(json!({"id": 5, "artistName": "Northlight", "foreignArtistId": super::mbpick::tests::ARTIST, "path": "/downloads/lidarr/Northlight", "monitored": true}));
+        st.albums.push(json!({"id": 9, "title": "Second Wind", "foreignAlbumId": RG_SECOND, "artistId": 5, "monitored": true,
+            "statistics": {"trackFileCount": 0, "trackCount": 10, "percentOfTracks": 0}}));
+        st.history = vec![json!({"id": 1, "albumId": 9, "downloadId": "old", "eventType": "downloadFailed", "date": "2026-12-01T00:00:00Z"})];
+    }
+    let tap = t.taps.tap(tap_in()).await.unwrap().tap.unwrap();
+    assert_eq!(tap.phase, TapPhase::Downloading, "{:?}", tap.message);
+    assert_eq!(t.r.web.st.lock().grabbed, ["nzb-1"]);
+    // Its downloads stay Lidarr's: never cleared.
+    for_real(&t.r);
+    t.import_failed("2027-01-15T08:00:30Z");
+    t.taps.follow().await;
+    assert_eq!(t.r.web.st.lock().queue.len(), 1);
+}
+
+#[tokio::test]
+async fn a_tap_on_an_album_lidarrs_catalog_lacks_waits_and_says_so() {
+    let t = setup().await;
+    t.r.web.st.lock().lookup_empty = true;
+    let tap = t.taps.tap(tap_in()).await.unwrap().tap.unwrap();
+    assert_eq!((tap.phase, tap.message.as_deref()), (TapPhase::Waiting, Some(CATALOG_NOTE)));
+    t.taps.follow().await;
+    assert_eq!((t.tap0().phase, t.tap0().message.as_deref()), (TapPhase::Waiting, Some(CATALOG_NOTE)));
+    t.r.web.st.lock().lookup_empty = false;
+    *t.r.now.lock() += CATALOG_WAIT;
+    t.r.lidarr.retry_queued().await.unwrap();
+    assert_eq!(t.r.web.st.lock().grabbed, ["nzb-1"]);
 }

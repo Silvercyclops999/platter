@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Lidarr;
 use super::paths::NormPath;
+use super::recover;
 use super::request::{GetNeeds, RequestInput, RequestRecord, Speed};
 use super::status::{RequestState, map_status};
 use crate::db::store::{kv_get, kv_set};
@@ -43,6 +44,17 @@ pub const PLEX_GIVE_UP: Duration = Duration::from_secs(60 * 60);
 /// A request still waiting to reach Lidarr is sent again at most this often
 /// while a tap waits on it.
 pub const TAP_RETRY_EVERY: Duration = Duration::from_secs(30);
+/// A tap nothing has turned up for is looked at this often (the search again
+/// is on the request's own schedule).
+pub const WAITING_EVERY: Duration = Duration::from_secs(60);
+/// A song that lands this long after its tap doesn't start by itself any
+/// more: whoever tapped it is doing something else by now.
+pub const PLAYS_WITHIN: Duration = Duration::from_secs(15 * 60);
+/// With nothing grabbed this long after the tap, it says it's still looking.
+pub const STILL_LOOKING_AFTER: Duration = Duration::from_secs(3 * 60);
+/// While a download went wrong, the request is brought up to date at most
+/// this often.
+const CATCH_UP_EVERY: Duration = Duration::from_secs(10);
 /// Taps kept in the list (the newest).
 const KEEP_TAPS: usize = 20;
 const LAST_GET_KEY: &str = "lidarr.lastGet";
@@ -139,6 +151,9 @@ pub struct Tap {
     /// Stopped following: Plex never showed it.
     #[serde(skip)]
     gave_up: bool,
+    /// When a download gone wrong last had the request brought up to date.
+    #[serde(skip)]
+    caught_up_at: Option<tokio::time::Instant>,
 }
 
 impl Tap {
@@ -292,6 +307,20 @@ pub fn find_song(at: &Path, title: &str) -> Option<PathBuf> {
     tagged.or_else(|| files.iter().find(longer)).cloned()
 }
 
+/// Whether a file is the song that was asked for, by its length: a whole CD
+/// in one file, a sample, or a file that can't be read isn't. Versions of a
+/// song differ, so it only has to be near. With no length to go by, anything
+/// up to half an hour will do.
+pub fn right_length(file: &Path, duration_ms: Option<u64>) -> bool {
+    use lofty::file::AudioFile;
+    let read = || lofty::probe::Probe::open(file).ok()?.guess_file_type().ok()?.read().ok();
+    let Some(ms) = read().map(|f| f.properties().duration().as_millis() as u64).filter(|ms| *ms > 0) else { return false };
+    match duration_ms.filter(|d| *d > 0) {
+        Some(want) => ms + 15_000 >= want * 7 / 10 && ms <= want * 3 / 2 + 30_000,
+        None => ms <= 30 * 60_000,
+    }
+}
+
 /// A file name without its leading number: "01 - Dawn" is "Dawn". A name
 /// that is only a number ("1999") or runs on from one ("2Dawn") stays. The
 /// caller also compares the name as it is, for titles like "99 Problems".
@@ -352,10 +381,10 @@ pub struct Probe {
     pub finished_at: Option<String>,
     /// Imported files, as Lidarr sees them.
     pub imported: Vec<String>,
-    /// Lidarr couldn't import the download, and why.
-    pub import_failed: Option<String>,
-    /// That download is the request's to clear (`failed::ours`).
-    pub clearable: bool,
+    /// The download went wrong (broken, or Lidarr couldn't import it).
+    pub trouble: bool,
+    /// Why the download client isn't getting anywhere, when it says so.
+    pub note: Option<String>,
 }
 
 impl Lidarr {
@@ -366,31 +395,26 @@ impl Lidarr {
 
     /// Lidarr's queue, history and files for one album. Reads only.
     pub async fn probe(&self, album_id: i64, rgid: &str, rec: &RequestRecord) -> AppResult<Probe> {
-        let (client, _) = self.connection().await?;
-        let Some(album) = client.album_by_release_group(rgid).await? else {
+        let s = self.look(album_id, rgid).await?;
+        let Some(album) = s.album else {
             return Ok(Probe { state: Some(RequestState::Failed), ..Default::default() });
         };
-        let mut history = client.history(album_id).await.unwrap_or_default();
-        // Downloads Platter cleared are gone: neither their events nor their
-        // queue items count.
-        history.retain(|h| !h.download_id.as_ref().is_some_and(|d| rec.cleared.contains(d)));
-        let queue = super::failed::without_cleared(&client.queue(&[album_id]).await.unwrap_or_default(), &rec.cleared);
+        let history = recover::history_that_counts(rec, s.history);
+        let queue = recover::queue_that_counts(rec, &s.queue);
         let state = map_status(&album, &queue, &history);
         let mine = queue.iter().find(|q| q.album_id == Some(album_id));
-        let failed = mine.filter(|q| q.import_failed());
-        let import_failed = failed.map(super::failed::reason);
-        let clearable = failed.is_some_and(|q| super::failed::ours(rec, q, &history));
-        let done = mine.is_some_and(|q| {
-            let t = q.tracked_download_state.as_deref().unwrap_or_default().to_ascii_lowercase();
-            q.status.eq_ignore_ascii_case("completed") || matches!(t.as_str(), "importpending" | "importing") || q.sizeleft.is_some_and(|l| l <= 0.0)
-        });
+        let trouble = state == RequestState::Failed || mine.is_some_and(|q| q.import_failed() || q.import_blocked());
+        // Only once the client says it's complete: with nothing left to
+        // download it may still be unpacking.
+        let done = !trouble
+            && mine.is_some_and(|q| {
+                let t = q.tracked_download_state.as_deref().unwrap_or_default().to_ascii_lowercase();
+                q.status.eq_ignore_ascii_case("completed") || matches!(t.as_str(), "importpending" | "importing")
+            });
+        let note = mine.and_then(recover::client_note).map(str::to_string);
         let finished_at = mine.filter(|_| done).and_then(|q| q.output_path.clone()).filter(|p| !p.trim().is_empty());
-        let imported = if state == RequestState::Imported {
-            client.track_files(album_id).await.unwrap_or_default().into_iter().map(|f| f.path).collect()
-        } else {
-            Vec::new()
-        };
-        Ok(Probe { state: Some(state), progress: super::status::progress(album_id, &queue), finished_at, imported, import_failed, clearable })
+        let imported = if state == RequestState::Imported { s.files } else { Vec::new() };
+        Ok(Probe { state: Some(state), progress: super::status::progress(album_id, &queue), finished_at, imported, trouble, note })
     }
 
     /// The last get's timings.
@@ -414,14 +438,21 @@ impl Lidarr {
 }
 
 fn phase_of(r: &RequestRecord) -> TapPhase {
+    let waits = r.wait_until.is_some() || r.comes_out.is_some() || r.message.as_deref().is_some_and(|m| [super::quick::NO_COPY, super::quick::CLIENT_NOTE, super::quick::INDEXER_NOTE].iter().any(|n| m.contains(n)));
     match r.state {
-        RequestState::Queued | RequestState::Requested | RequestState::Searching if r.message.as_deref().is_some_and(|m| m.contains(super::quick::NO_COPY)) => TapPhase::Waiting,
+        RequestState::Queued | RequestState::Requested | RequestState::Searching if waits => TapPhase::Waiting,
         RequestState::Queued | RequestState::Requested | RequestState::Searching => TapPhase::Searching,
         RequestState::NotFound => TapPhase::Waiting,
         RequestState::Downloading => TapPhase::Downloading,
         RequestState::Importing | RequestState::Imported => TapPhase::Importing,
         RequestState::Failed => TapPhase::Failed,
     }
+}
+
+/// What a tap says while its request hasn't reached Lidarr: the request's
+/// own words, unless it's only out of reach.
+fn waiting_note(r: &RequestRecord) -> String {
+    r.message.clone().filter(|m| !m.is_empty() && m != super::request::QUEUED_NOTE).unwrap_or_else(|| AWAY_NOTE.into())
 }
 
 /// The folder Plex scans for an imported song: its file's folder.
@@ -440,6 +471,12 @@ impl Taps {
     /// Whether a tap is the latest now (another may have come meanwhile).
     fn wanted_now(&self, t: &Tap) -> bool {
         self.list.lock().iter().find(|x| x.id == t.id).map_or(t.wanted, |x| x.wanted)
+    }
+
+    /// Whether a tap still starts by itself when it lands: the latest, and
+    /// not long ago.
+    fn plays_now(&self, t: &Tap) -> bool {
+        self.wanted_now(t) && t.started.is_none_or(|s| s.elapsed() < PLAYS_WITHIN)
     }
 
     /// Make one tap the latest.
@@ -504,7 +541,9 @@ impl Taps {
         };
         // Coming already (or here): the same tap, no second grab.
         let fold_title = fold(&input.title);
-        let hit = self.list.lock().iter().find(|t| t.phase != TapPhase::Failed && t.release_group_id == rgid && fold(&t.title) == fold_title).map(|t| t.id.clone());
+        // One nothing has turned up for yet is asked for again below.
+        let same = |t: &Tap| t.release_group_id == rgid && fold(&t.title) == fold_title;
+        let hit = self.list.lock().iter().find(|t| !matches!(t.phase, TapPhase::Failed | TapPhase::Waiting) && same(t)).map(|t| t.id.clone());
         if let Some(id) = hit {
             self.want_only(&id);
             let Some(t) = self.list.lock().iter().find(|t| t.id == id).cloned() else {
@@ -543,12 +582,13 @@ impl Taps {
             }
             Err(e) => return Err(e),
         };
+        self.list.lock().retain(|t| !(t.phase == TapPhase::Waiting && same(t)));
         let mut t = Tap {
             id: uuid::Uuid::new_v4().to_string(),
             title: input.title.trim().to_string(),
             artist: input.artist.trim().to_string(),
             album: if album.trim().is_empty() { rec.title.clone() } else { album },
-            release_group_id: rgid,
+            release_group_id: rgid.clone(),
             thumb: input.thumb.clone(),
             duration_ms: input.duration_ms,
             phase: phase_of(&rec),
@@ -567,12 +607,13 @@ impl Taps {
             flagged: false,
             looked_at: None,
             gave_up: false,
+            caught_up_at: None,
         };
         if rec.state == RequestState::Downloading {
             t.timings.found_ms = t.since();
         }
-        if rec.state == RequestState::Queued && rec.message.as_deref() == Some(super::request::QUEUED_NOTE) {
-            t.message = Some(AWAY_NOTE.into());
+        if rec.state == RequestState::Queued {
+            t.message = Some(waiting_note(&rec));
         }
         {
             // The new tap is the latest; only now, so a refusal leaves the last one playing.
@@ -590,8 +631,18 @@ impl Taps {
     /// Follow every live tap once.
     pub async fn follow(&self) {
         let _one = self.following.lock().await;
-        // A tap Plex is late with is looked at once a minute, not every couple of seconds.
-        let due = |t: &Tap| t.phase.live() && !(t.flagged && t.looked_at.is_some_and(|l| l.elapsed() < LATE_EVERY));
+        // A tap Plex is late with, or one nothing has turned up for, is
+        // looked at once a minute, not every couple of seconds.
+        let every = |t: &Tap| match t.phase {
+            _ if t.flagged => LATE_EVERY,
+            TapPhase::Waiting => WAITING_EVERY,
+            // Through a home side, no more often than it can carry.
+            _ => match self.lidarr.pace() {
+                p if p > TAP_EVERY => p,
+                _ => Duration::ZERO,
+            },
+        };
+        let due = |t: &Tap| t.phase.live() && t.looked_at.is_none_or(|l| l.elapsed() >= every(t));
         let live: Vec<Tap> = self.list.lock().iter().filter(|t| due(t)).cloned().collect();
         for t in live {
             let next = self.step(t).await;
@@ -624,8 +675,8 @@ impl Taps {
         };
         let Some(album_id) = rec.lidarr_album_id else {
             // Still waiting to reach Lidarr: the background retry sends it.
-            t.phase = if rec.state == RequestState::Failed { TapPhase::Failed } else { TapPhase::Searching };
-            t.message = if rec.state == RequestState::Failed { rec.message.clone() } else { Some(AWAY_NOTE.into()) };
+            t.phase = phase_of(&rec);
+            t.message = if rec.state == RequestState::Failed { rec.message.clone() } else { Some(waiting_note(&rec)) };
             if rec.state != RequestState::Failed {
                 let due = {
                     let mut at = self.retried_at.lock();
@@ -661,50 +712,28 @@ impl Taps {
                 return t;
             }
         };
-        // Lidarr couldn't import the copy it got: say so. Platter clears it
-        // and looks for another (the requests' follow does it), or it failed.
-        // It says what the request says: the follow decides.
-        if let Some(lower) = &probe.import_failed {
-            let s = crate::settings::load(self.lidarr.db());
-            let clears = probe.clearable && s.lidarr_clear_failed && rec.cleared.len() < super::failed::MAX_CLEARS;
-            if clears && rec.state != RequestState::Failed && self.lidarr.practice_active() {
-                t.phase = TapPhase::Importing;
-                t.progress = None;
-                t.message = Some(super::failed::practice_note(lower));
-            } else if clears && rec.state != RequestState::Failed {
-                t.phase = TapPhase::Searching;
-                t.progress = None;
-                // A clear that didn't go out yet says so, as the request does.
-                t.message = rec
-                    .message
-                    .clone()
-                    .filter(|_| rec.clear_fails > 0)
-                    .or_else(|| Some(format!("The copy Lidarr got couldn't be imported ({lower}). Platter is clearing it and looking for another.")));
-            } else {
-                t.phase = TapPhase::Failed;
-                t.message = rec
-                    .message
-                    .clone()
-                    .filter(|m| rec.state == RequestState::Failed && !m.is_empty())
-                    .or_else(|| Some(format!("Lidarr couldn't import the copy it got ({lower}). Lidarr's Activity page has it.")));
-                tracing::info!(title = %t.title, reason = t.message.as_deref().unwrap_or_default(), "lidarr tap: failed");
-            }
-            return t;
+        // The download went wrong: the request gets another copy or gives
+        // up, and the tap says what the request says.
+        if probe.trouble {
+            return self.trouble(t, rec).await;
         }
         let state = probe.state.unwrap_or(rec.state);
         let was = (t.phase, t.progress);
         match state {
-            RequestState::Failed => {
-                t.phase = TapPhase::Failed;
-                t.message = rec.message.clone().or_else(|| Some("Lidarr couldn't download or import it. Lidarr's Activity page says why.".into()));
-                tracing::info!(title = %t.title, reason = t.message.as_deref().unwrap_or_default(), "lidarr tap: failed");
-                return t;
-            }
-            RequestState::Searching | RequestState::NotFound | RequestState::Requested | RequestState::Queued => {
+            RequestState::Searching | RequestState::NotFound | RequestState::Requested | RequestState::Queued | RequestState::Failed => {
+                if t.phase == TapPhase::Playing {
+                    return t;
+                }
                 if t.phase != TapPhase::Waiting {
                     t.phase = phase_of(&rec);
                 }
                 t.message = rec.message.clone();
+                if t.phase == TapPhase::Searching && t.moved_at.is_some_and(|m| m.elapsed() >= STILL_LOOKING_AFTER) {
+                    t.phase = TapPhase::Waiting;
+                }
+                if t.phase == TapPhase::Waiting && t.message.is_none() {
+                    t.message = Some(super::quick::NO_COPY.into());
+                }
             }
             RequestState::Downloading => {
                 if t.timings.found_ms.is_none() {
@@ -714,7 +743,7 @@ impl Taps {
                     t.phase = TapPhase::Downloading;
                 }
                 t.progress = probe.progress;
-                t.message = None;
+                t.message = probe.note.clone();
             }
             RequestState::Importing | RequestState::Imported => {
                 if t.timings.found_ms.is_none() {
@@ -724,7 +753,8 @@ impl Taps {
                     t.phase = TapPhase::Importing;
                 }
                 t.progress = None;
-                t.message = None;
+                // One Lidarr can't add for a while says so.
+                t.message = rec.message.clone().filter(|_| state == RequestState::Importing && rec.state == state);
             }
         }
         if (t.phase, t.progress) != was {
@@ -733,7 +763,7 @@ impl Taps {
             if t.message.is_none() {
                 tracing::info!(title = %t.title, progress = ?t.progress, "lidarr tap: download stalled");
             }
-            t.message = Some(STALLED_NOTE.into());
+            t.message = t.message.or_else(|| Some(STALLED_NOTE.into()));
         }
 
         // The file is complete: play it from the download when it's in reach.
@@ -745,11 +775,15 @@ impl Taps {
             if t.file.is_none() && self.settings().lidarr_play_arriving {
                 let share = crate::musicshare::load(self.lidarr.db());
                 t.file = local_path(&share, path).and_then(|p| find_song(&p, &t.title));
+                if let Some(f) = t.file.take_if(|f| !right_length(f, t.duration_ms)) {
+                    // A whole CD in one file, or a broken one: never played as the song.
+                    tracing::info!(title = %t.title, kind = ?f.extension(), "lidarr tap: the file isn't the song's length; waits for the library");
+                }
             }
             if let Some(file) = t.file.clone()
                 && !t.from_download
                 && t.phase != TapPhase::Playing
-                && self.wanted_now(&t)
+                && self.plays_now(&t)
             {
                 match self.host.play_file(&t, &file).await {
                     Ok(()) => {
@@ -800,6 +834,37 @@ impl Taps {
         t
     }
 
+    /// A download that went wrong. The requests' follow clears it or looks
+    /// for another copy; here it's asked to at once, and the tap shows what
+    /// came of it.
+    async fn trouble(&self, mut t: Tap, rec: RequestRecord) -> Tap {
+        let mut rec = rec;
+        if t.caught_up_at.is_none_or(|a| a.elapsed() >= CATCH_UP_EVERY) {
+            t.caught_up_at = Some(tokio::time::Instant::now());
+            match self.lidarr.refresh_statuses().await {
+                Ok(list) => rec = list.into_iter().find(|r| r.id == rec.id).unwrap_or(rec),
+                Err(e) => tracing::info!(error = %e, title = %t.title, "lidarr tap: couldn't bring the request up to date; looks again"),
+            }
+        }
+        // What's playing from the download plays on; the library's copy still comes.
+        if t.phase == TapPhase::Playing && rec.state != RequestState::Failed {
+            return t;
+        }
+        let was = t.phase;
+        t.phase = phase_of(&rec);
+        t.message = rec.message.clone();
+        t.progress = None;
+        t.file = None;
+        if t.phase != was {
+            t.timings.downloaded_ms = None;
+            t.moved_at = Some(tokio::time::Instant::now());
+            if t.phase == TapPhase::Failed {
+                tracing::info!(title = %t.title, reason = t.message.as_deref().unwrap_or_default(), "lidarr tap: failed");
+            }
+        }
+        t
+    }
+
     /// The library has the song: play it (or move to it), and remember the timings.
     async fn in_library(&self, mut t: Tap, track: LibraryTrack) -> Tap {
         if t.timings.in_library_ms.is_none() {
@@ -808,7 +873,7 @@ impl Taps {
         if t.timings.downloaded_ms.is_none() {
             t.timings.downloaded_ms = t.timings.in_library_ms;
         }
-        let played = if t.from_download || self.wanted_now(&t) { self.host.play_library(&t, &track, t.from_download).await.unwrap_or(false) } else { false };
+        let played = if t.from_download || self.plays_now(&t) { self.host.play_library(&t, &track, t.from_download).await.unwrap_or(false) } else { false };
         if played && t.timings.playing_ms.is_none() {
             t.timings.playing_ms = t.since();
         }
@@ -866,6 +931,7 @@ pub mod tests_support {
             flagged: false,
             looked_at: None,
             gave_up: false,
+            caught_up_at: None,
         }
     }
 }
@@ -897,6 +963,27 @@ mod tests {
         assert_eq!(find_song(&single, "Whatever It's Called").unwrap(), single.join("track.mp3"), "the only song there");
         assert_eq!(find_song(&single.join("track.mp3"), "x").unwrap(), single.join("track.mp3"));
         assert!(find_song(&album.join("cover.jpg"), "x").is_none());
+    }
+
+    #[test]
+    fn only_a_file_about_the_songs_length_is_the_song() {
+        let d = tempfile::tempdir().unwrap();
+        let file = |name: &str, secs: u32| {
+            let p = d.path().join(name);
+            std::fs::write(&p, super::super::tap_tests::silence(secs)).unwrap();
+            p
+        };
+        let song = file("song.flac", 200);
+        assert!(right_length(&song, Some(201_000)));
+        assert!(right_length(&song, Some(240_000)), "another version");
+        assert!(right_length(&song, None));
+        assert!(!right_length(&file("cd.flac", 2_900), Some(201_000)), "a whole CD in one file");
+        assert!(!right_length(&file("cd.flac", 2_900), None));
+        assert!(!right_length(&file("sample.flac", 20), Some(201_000)));
+        let junk = d.path().join("junk.flac");
+        std::fs::write(&junk, b"fLaC").unwrap();
+        assert!(!right_length(&junk, None), "can't be read");
+        assert!(!right_length(&d.path().join("gone.flac"), None));
     }
 
     #[test]

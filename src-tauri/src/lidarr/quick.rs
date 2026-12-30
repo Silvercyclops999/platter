@@ -11,7 +11,18 @@ use super::{Checked, Lidarr};
 use crate::error::AppResult;
 
 /// What the user sees when the indexers have nothing usable.
-pub const NO_COPY: &str = "Your indexers have no copy of this yet. Platter will keep looking and tell you.";
+pub const NO_COPY: &str = "Nobody has a copy of this yet. Platter keeps looking and tells you.";
+
+/// What it adds when the download client took none of the copies.
+pub const CLIENT_NOTE: &str = "Your download client isn't taking downloads right now";
+/// What it adds when no indexer handed over the copies it listed.
+pub const INDEXER_NOTE: &str = "The copies found couldn't be fetched";
+/// The indexers took too long; Lidarr's own search carries on without Platter.
+pub const SLOW_NOTE: &str = "The search is slow to answer. Lidarr keeps looking.";
+/// Most copies offered to the download client for one tap.
+const MAX_OFFERS: usize = 3;
+/// How soon a tap the download client turned away is looked for again.
+const CLIENT_AGAIN_S: i64 = 5 * 60;
 
 /// Whether Lidarr would take a release at all: approved against the
 /// profile, nothing rejected it, the indexer can hand it over, and it's
@@ -42,24 +53,27 @@ fn is_torrent(r: &Release) -> bool {
 /// torrents, torrents with more seeders before thin ones, Lidarr's order
 /// after that. Without it, Lidarr's own first choice.
 pub fn pick<'a>(releases: &'a [Release], profile: Option<&QualityProfile>, fastest: bool) -> Option<&'a Release> {
+    ranked(releases, profile, fastest).into_iter().next()
+}
+
+/// Every release that would do, the one to grab first.
+fn ranked<'a>(releases: &'a [Release], profile: Option<&QualityProfile>, fastest: bool) -> Vec<&'a Release> {
     let ok: Vec<(usize, &Release)> = releases.iter().enumerate().filter(|(_, r)| usable(r)).collect();
     if !fastest {
-        return ok.first().map(|(_, r)| *r);
+        return ok.into_iter().map(|(_, r)| r).collect();
     }
     let cutoff = profile.and_then(cutoff_rank);
     let good = |r: &Release| cutoff.is_some_and(|c| Rank::of_lidarr(r.quality_name()) >= c);
-    let mut pool: Vec<(usize, &Release)> = ok.iter().copied().filter(|(_, r)| good(r)).collect();
-    if pool.is_empty() {
-        pool = ok;
-    }
-    pool.into_iter().min_by_key(|(i, r)| (is_torrent(r), std::cmp::Reverse(if is_torrent(r) { r.seeders.unwrap_or(0) } else { 0 }), *i)).map(|(_, r)| r)
+    let mut all = ok;
+    all.sort_by_key(|(i, r)| (!good(r), is_torrent(r), std::cmp::Reverse(if is_torrent(r) { r.seeders.unwrap_or(0) } else { 0 }), *i));
+    all.into_iter().map(|(_, r)| r).collect()
 }
 
 /// Why nothing could be grabbed, in a few words, when the indexers had
 /// copies Lidarr turned down.
 fn turned_down(releases: &[Release]) -> Option<String> {
     let why = releases.iter().filter(|r| !usable(r)).flat_map(|r| r.rejections.iter()).find(|w| !w.trim().is_empty())?;
-    Some(format!("Every copy your indexers have was turned down (Lidarr said: {}).", why.trim().trim_end_matches('.')))
+    Some(format!("Every copy found was turned down (Lidarr said: {}).", why.trim().trim_end_matches('.')))
 }
 
 impl Lidarr {
@@ -67,8 +81,23 @@ impl Lidarr {
     /// of the indexers, and the fastest good release grabbed.
     pub(super) async fn grab_step(&self, c: &Checked, mut rec: RequestRecord, album_id: i64, artist_id: i64, now: i64) -> AppResult<RequestRecord> {
         let started = tokio::time::Instant::now();
-        let releases = c.client.releases(album_id).await?;
-        let fastest = crate::settings::load(&self.inner.db).lidarr_prefer_fastest;
+        let releases = match c.client.releases(album_id).await {
+            Ok(r) => r,
+            Err(e) => {
+                // The search took too long to wait for, or an indexer broke
+                // it: Lidarr runs its own, which nobody has to wait on.
+                tracing::info!(album = album_id, error = %e, "lidarr quick get: no list of copies; Lidarr searches itself");
+                c.writer.search(vec![album_id]).await?;
+                rec.searched_at = Some(now);
+                rec.searches = 1;
+                rec.next_search_at = next_search(now, 1);
+                rec.updated_at = now;
+                rec.state = RequestState::Searching;
+                rec.message = Some(SLOW_NOTE.into());
+                return Ok(rec);
+            }
+        };
+        let fastest = self.prefers_fastest();
         let profile = c.snap.artists.iter().find(|a| a.id == artist_id).and_then(|a| c.snap.profiles.iter().find(|p| Some(p.id) == a.quality_profile_id));
         // The search went out: anything Lidarr does from here (a later search
         // on the usual schedule) counts from now.
@@ -76,7 +105,8 @@ impl Lidarr {
         rec.searches = 1;
         rec.next_search_at = next_search(now, 1);
         rec.updated_at = now;
-        let Some(r) = pick(&releases, profile, fastest) else {
+        let ranked = ranked(&releases, profile, fastest);
+        if ranked.is_empty() {
             tracing::info!(album = album_id, found = releases.len(), ms = started.elapsed().as_millis() as u64, "lidarr quick get: nothing usable on the indexers");
             rec.state = RequestState::Searching;
             rec.message = Some(match turned_down(&releases) {
@@ -84,18 +114,33 @@ impl Lidarr {
                 None => NO_COPY.into(),
             });
             return Ok(rec);
-        };
-        let grab = GrabRelease::of(r)?;
-        let what = format!("{} ({}, {})", r.title, r.quality_name(), r.protocol);
-        if let Err(e) = c.writer.grab(grab).await {
+        }
+        // The best copy, or the next one when the download client (or its
+        // indexer) doesn't hand it over.
+        let mut why = String::new();
+        let mut grabbed: Option<String> = None;
+        for r in ranked.into_iter().take(MAX_OFFERS) {
+            let what = format!("{} ({}, {})", r.title, r.quality_name(), r.protocol);
+            let Err(e) = (match GrabRelease::of(r) {
+                Ok(g) => c.writer.grab(g).await,
+                Err(e) => Err(e),
+            }) else {
+                grabbed = Some(what);
+                break;
+            };
             if e.kind() == "network" {
                 return Err(e);
             }
             tracing::info!(album = album_id, release = %what, error = %e, "lidarr quick get: the download client didn't take it");
-            rec.state = RequestState::Failed;
-            rec.message = Some(format!("Your download client didn't take it. {}", e.message()));
-            return Ok(rec);
+            why = e.message();
         }
+        let Some(what) = grabbed else {
+            rec.state = RequestState::Searching;
+            rec.next_search_at = Some(now + CLIENT_AGAIN_S);
+            let who = if why.to_ascii_lowercase().contains("indexer") { INDEXER_NOTE } else { CLIENT_NOTE };
+            rec.message = Some(format!("{who} ({}). Platter tries again in a few minutes.", super::recover::plain(&why)));
+            return Ok(rec);
+        };
         tracing::info!(album = album_id, release = %what, of = releases.len(), ms = started.elapsed().as_millis() as u64, "lidarr quick get: grabbed");
         rec.notes.push(format!("Grabbed {what}."));
         rec.state = RequestState::Downloading;

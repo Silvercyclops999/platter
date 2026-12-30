@@ -378,7 +378,7 @@ async fn the_bridge_passes_on_only_lidarr_reads_and_platters_fixed_writes() {
 #[test]
 fn an_older_bridges_hello_means_no_waves() {
     let old: Msg = serde_json::from_value(json!({"t": "hello", "name": "Shed", "version": "0.2.20", "music": "none"})).unwrap();
-    assert!(matches!(old, Msg::Hello { waves: false, radar: false, .. }));
+    assert!(matches!(old, Msg::Hello { waves: false, radar: false, asks: false, .. }));
 }
 
 struct Quiet;
@@ -1090,7 +1090,10 @@ async fn lidarr_from_anywhere_off_stops_the_bridges_lidarr_work_and_the_route() 
     let (link, _) = pair_links();
     desk.wire.links.add(&link, "Shed Bridge", "0.2.34", (NOW / 1000) as i64).unwrap();
     desk.handle(&link, lyrics_status(None)).await;
-    assert!(desk.route().is_some());
+    assert!(!desk.route().unwrap().whole_asks(), "a Bridge that never said so gets it step by step");
+    let hello = Msg::Hello { name: "Shed Bridge".into(), version: "0.2.50".into(), music: Default::default(), waves: false, radar: false, asks: true, device: String::new() };
+    desk.handle(&link, hello).await;
+    assert!(desk.route().unwrap().whole_asks());
     let mut s = crate::settings::load(&d.db);
     s.bridge_lidarr = false;
     crate::settings::save(&d.db, &s).unwrap();
@@ -1268,6 +1271,10 @@ async fn the_bridge_gets_the_followed_artists_sealed_and_its_requests_show_on_th
         clear_fails: 0,
         clear_after: None,
         wait_until: None,
+        bad: Vec::new(),
+        stuck_since: None,
+        had: false,
+        comes_out: None,
     };
     let json = serde_json::to_string(&vec![asked.clone()]).unwrap();
     b.db.write(|c| crate::db::store::kv_set(c, "lidarr.requests", &json)).unwrap();

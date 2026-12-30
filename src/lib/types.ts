@@ -3426,6 +3426,8 @@ export interface LidarrRequest {
   nextSearchAt?: number | null;
   /** A waiting automatic request isn't tried before this (Lidarr's catalog doesn't list its album yet). */
   waitUntil?: number | null;
+  /** When an album that isn't out yet comes out (unix seconds): it's searched for then. */
+  comesOut?: number | null;
   /** Once imported: what Lidarr got ("FLAC, 13 tracks"), and whether it keeps looking for better. */
   grabbed?: { line: string; upgradeNote: string | null } | null;
 }

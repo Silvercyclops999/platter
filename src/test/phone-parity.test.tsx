@@ -322,7 +322,7 @@ describe("Get on the phone's artist page", () => {
     expect(within(disco).getByText("Checking")).toBeInTheDocument();
     expect(within(disco).getByRole("button", { name: "Undo Get Paper Lanterns" })).toBeInTheDocument();
     // Waiting: sent, and Lidarr is looking.
-    expect(await within(disco).findByLabelText("Looking on your indexers", {}, AFTER_UNDO)).toBeInTheDocument();
+    expect(await within(disco).findByLabelText("Looking for a copy", {}, AFTER_UNDO)).toBeInTheDocument();
     expect(get).toHaveBeenCalledWith(expect.objectContaining({ title: "Paper Lanterns", artistId: "100" }));
     const rg = "6f1c0c55-0000-4000-8000-000000000001";
     mock.lidarr.advance(rg, "downloading", 50);

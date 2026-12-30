@@ -85,7 +85,7 @@ pub struct Exclusion {
     pub artist_name: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Artist {
     #[serde(default)]
@@ -118,7 +118,7 @@ pub struct Artist {
 }
 
 /// One picture in a lookup answer.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LookupImage {
     /// `poster`, `fanart`, `banner`, `logo`, `cover`, `disc`...
@@ -130,7 +130,7 @@ pub struct LookupImage {
 }
 
 /// Lookup ratings (how many people rated it, as a popularity hint).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ratings {
     #[serde(default)]
@@ -301,7 +301,7 @@ pub struct MetadataProfile {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumStatistics {
     #[serde(default)]
@@ -313,7 +313,7 @@ pub struct AlbumStatistics {
 }
 
 /// An album in Lidarr, or one a lookup found (`id` 0: not in Lidarr).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Album {
     #[serde(default)]
@@ -401,7 +401,7 @@ pub fn queue_item_stuck(r: &serde_json::Value) -> bool {
 }
 
 /// Why Lidarr is stuck on one file of a download.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusMessage {
     #[serde(default)]
@@ -411,7 +411,7 @@ pub struct StatusMessage {
 }
 
 /// One download in Lidarr's queue.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueItem {
     /// Lidarr's id for the queue item.
@@ -456,9 +456,29 @@ pub struct QueueItem {
 }
 
 impl QueueItem {
+    fn state_is(&self, any: &[&str]) -> bool {
+        self.tracked_download_state.as_deref().is_some_and(|s| any.iter().any(|a| s.eq_ignore_ascii_case(a)))
+    }
+
     /// Downloaded, and Lidarr couldn't import it (it won't try again).
     pub fn import_failed(&self) -> bool {
-        self.tracked_download_state.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("importFailed"))
+        self.state_is(&["importFailed"])
+    }
+
+    /// Downloaded, and Lidarr waits for someone to import it by hand.
+    pub fn import_blocked(&self) -> bool {
+        self.state_is(&["importBlocked"])
+    }
+
+    /// The download itself failed (broken, incomplete, a wrong password).
+    pub fn download_failed(&self) -> bool {
+        !self.import_failed()
+            && (self.status.eq_ignore_ascii_case("failed") || self.state_is(&["failed", "failedPending", "downloadFailed", "downloadFailedPending"]))
+    }
+
+    /// Lidarr has something to say about it.
+    pub fn warned(&self) -> bool {
+        self.tracked_download_status.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("warning") || s.eq_ignore_ascii_case("error"))
     }
 
     /// Lidarr's reasons in a few words ("Has missing tracks").
@@ -475,7 +495,7 @@ impl QueueItem {
 }
 
 /// One event in Lidarr's history.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryItem {
     #[serde(default)]
@@ -492,10 +512,20 @@ pub struct HistoryItem {
     pub event_type: String,
     #[serde(default)]
     pub date: String,
+    /// More about the event, by its kind.
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
+}
+
+impl HistoryItem {
+    /// Why a download failed, as the download client worded it.
+    pub fn message(&self) -> Option<String> {
+        self.data.as_ref()?.get("message")?.as_str().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string)
+    }
 }
 
 /// One release (edition) of an album; the monitored one is current.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumRelease {
     #[serde(default)]
@@ -705,6 +735,12 @@ pub enum Route {
     Computer,
 }
 
+/// How often a download someone waits for is looked at, straight to Lidarr.
+pub const LOOK_EVERY: Duration = Duration::from_secs(2);
+/// The same through a computer on this network, and through the relay.
+pub const LOOK_EVERY_COMPUTER: Duration = Duration::from_secs(4);
+pub const LOOK_EVERY_RELAY: Duration = Duration::from_secs(8);
+
 /// How GETs reach Lidarr. Only GETs exist at this layer, so nothing built
 /// on it can change Lidarr. The direct route is below; another route (a
 /// paired home device) can be added behind the same trait.
@@ -719,6 +755,20 @@ pub trait LidarrGet: Send + Sync {
         self.get(path, query).await
     }
     fn route(&self) -> Route;
+    /// Whether the other end does a whole job in one message ([`Self::ask`]).
+    fn whole_asks(&self) -> bool {
+        false
+    }
+    /// One whole job at the home side. None: this route can't, and it's
+    /// done step by step.
+    async fn ask(&self, _ask: &super::homeask::HomeAsk) -> Option<AppResult<HttpResponse>> {
+        None
+    }
+    /// How often one download is looked at over this route while someone
+    /// waits for it. A relay only carries a few messages a minute.
+    fn pace(&self) -> Duration {
+        LOOK_EVERY
+    }
 }
 
 /// A way to reach Lidarr for both reads and the fixed writes: the direct

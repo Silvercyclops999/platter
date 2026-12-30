@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { backend } from "../lib/backend";
 import type { MockBackend } from "../lib/mock";
 import { MockCatalogue } from "../lib/mock/catalogue";
-import { DEFAULT_SETTINGS, type DoctorFinding, type Tap, type TapInput } from "../lib/types";
+import { DEFAULT_SETTINGS, type DoctorFinding, type Tap, type TapInput, type TapOutcome } from "../lib/types";
 import { ArtistPage, popularItems } from "../pages/ArtistPage";
 import { DoctorPage } from "../pages/DoctorPage";
 import { lastGetText } from "../pages/LidarrSettings";
@@ -25,7 +25,8 @@ import { connectPlayer, usePlayer } from "../stores/player";
 import { resetRequests } from "../stores/requests";
 import { useRouter } from "../stores/router";
 import { loadSettings, useSettings } from "../stores/settings";
-import { dismissTap, followTaps, getting, gettingFill, gettingLabel, useTaps } from "../stores/taps";
+import { MiniPlayer } from "../phone/MiniPlayer";
+import { dismissTap, followTaps, getting, gettingFill, gettingLabel, tapToPlay, useTaps } from "../stores/taps";
 import { useToasts } from "../stores/toasts";
 
 const mock = backend as MockBackend;
@@ -144,7 +145,7 @@ describe("the Getting it line", () => {
   });
 
   it("says when nothing can be found, and OK clears it", async () => {
-    const msg = "Your indexers have no copy of this yet. Platter will keep looking and tell you.";
+    const msg = "Nobody has a copy of this yet. Platter keeps looking and tells you.";
     render(<PlayerBar />);
     act(() => useTaps.setState({ current: tap({ phase: "waiting", progress: null, message: msg }) }));
     const line = await screen.findByRole("status", { name: /Getting/ });
@@ -175,7 +176,57 @@ describe("the Getting it line", () => {
     dismissTap();
   });
 
+  it("a broken copy that starts over comes as a notice", async () => {
+    followTaps();
+    await act(async () => {});
+    const again = "That copy was broken (CRC failed). Getting another.";
+    act(() => mock.emit("lidarr://tap", tap({ id: "tap-b", phase: "searching", progress: null, message: again })));
+    expect(useToasts.getState().toasts.map((t) => t.message)).toContain(`First Frost: ${again}`);
+    dismissTap();
+  });
+
+  it("shows the song at once, while every check still runs", async () => {
+    let answer: (o: TapOutcome) => void = () => {};
+    vi.spyOn(mock, "lidarrTap").mockReturnValue(new Promise((r) => (answer = r)));
+    const out = tapToPlay({ title: "First Frost", artist: "Cold Coast" });
+    expect(useTaps.getState().current).toMatchObject({ title: "First Frost", phase: "searching", wanted: true });
+    await act(async () => {
+      answer({ tap: tap({ id: "tap-real" }), needs: null });
+      await out;
+    });
+    expect(useTaps.getState().current?.id).toBe("tap-real");
+    dismissTap();
+  });
+
+  it("puts back what was there when a tap is refused or fails", async () => {
+    const earlier = tap({ id: "tap-early", title: "Tidewater" });
+    useTaps.setState({ current: earlier });
+    const sent = vi.spyOn(mock, "lidarrTap").mockResolvedValueOnce({ tap: null, needs: { kind: "refused", reason: "No official release has it." } });
+    await act(async () => void (await tapToPlay({ title: "First Frost", artist: "Cold Coast" })));
+    expect(useTaps.getState().current?.title).toBe("Tidewater");
+    sent.mockRejectedValueOnce({ kind: "network", message: "Can't reach home." });
+    await act(async () => void (await tapToPlay({ title: "First Frost", artist: "Cold Coast" })));
+    expect(useTaps.getState().current?.title).toBe("Tidewater");
+    expect(useToasts.getState().toasts.map((t) => t.message)).toContain("Can't reach home.");
+    dismissTap();
+  });
+
+  it("says the step on the phone's mini player, which still pauses the music or puts a waiting song away", async () => {
+    render(<MiniPlayer />);
+    act(() => useTaps.setState({ current: tap() }));
+    const mini = screen.getByTestId("mini-player");
+    expect(mini).toHaveTextContent("Downloading 62% · Cold Coast");
+    expect(within(mini).getByRole("button", { name: /^(Pause|Play) / })).toBeInTheDocument();
+    act(() => useTaps.setState({ current: tap({ phase: "waiting", progress: null, message: "Comes out January 22. Platter gets it then." }) }));
+    expect(mini).toHaveTextContent("Comes out January 22");
+    await userEvent.click(within(mini).getByRole("button", { name: "Put away First Frost" }));
+    expect(useTaps.getState().current).toBeNull();
+  });
+
   it("labels and fills each step", () => {
+    expect(gettingLabel("waiting", null, "Comes out January 22. Platter gets it then.")).toBe("Not out yet");
+    expect(gettingLabel("waiting", null, "Nobody has a copy of this yet.")).toBe("Not found yet");
+    expect(gettingLabel("waiting", null, "Your download client isn't taking downloads right now.")).toBe("Waiting");
     expect(gettingLabel("searching", null)).toBe("Searching");
     expect(gettingLabel("downloading", 62)).toBe("Downloading 62%");
     expect(gettingLabel("ready", null)).toBe("Ready");

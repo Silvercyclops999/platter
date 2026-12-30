@@ -105,7 +105,8 @@ pub struct Found {
     /// The first release date (`YYYY-MM-DD`, `YYYY-MM` or `YYYY`).
     pub date: String,
     pub found_at: i64,
-    /// Found on the artist's first look: shown, never announced or got.
+    /// Found on the artist's first look: shown, never announced, and got
+    /// only when it comes out after the follow.
     #[serde(default)]
     pub baseline: bool,
 }
@@ -146,6 +147,13 @@ impl Getting {
     fn takes(&self, f: &Found) -> bool {
         let kind = f.kind == "album" || f.kind == "ep" || (f.kind == "single" && self.singles);
         self.get && kind && self.artists.contains(&fold_artist(&f.artist))
+    }
+}
+
+impl Found {
+    /// Whether it comes out after the day of `at` (known to the day only).
+    fn out_after(&self, at: i64) -> bool {
+        self.date.len() == 10 && self.date > ymd(at)
     }
 }
 
@@ -646,8 +654,9 @@ impl Radar {
         let mut todo: Vec<Found> = st
             .items
             .iter()
-            .filter(|f| now_getting.takes(f) && !f.baseline && !tried.contains(&f.release_group_id))
-            .filter(|f| on.get(&fold_artist(&f.artist)).is_some_and(|a| f.found_at > a.followed_at))
+            .filter(|f| now_getting.takes(f) && !tried.contains(&f.release_group_id))
+            // New since the follow: listed since, or announced before and out since.
+            .filter(|f| on.get(&fold_artist(&f.artist)).is_some_and(|a| (!f.baseline && f.found_at > a.followed_at) || f.out_after(f.found_at.max(a.followed_at))))
             .cloned()
             .collect();
         todo.sort_by(|a, b| a.date.cmp(&b.date).then(a.title.cmp(&b.title)));
@@ -723,10 +732,11 @@ impl Radar {
         let passed: Vec<String> = st
             .items
             .iter()
-            .filter(|f| !f.baseline && !tried.contains(&f.release_group_id) && next.takes(f))
+            // One still to come out isn't older than anything.
+            .filter(|f| !tried.contains(&f.release_group_id) && next.takes(f) && !f.out_after(now))
             .filter(|f| match &before {
                 // A first pass: anything already on the radar stays shown only.
-                None => true,
+                None => !f.baseline,
                 Some(b) => !b.takes(f) && f.found_at <= b.at,
             })
             .map(|f| f.release_group_id.clone())

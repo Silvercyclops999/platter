@@ -262,6 +262,9 @@ pub enum Msg {
         /// It can run the daily look for followed artists (`crate::radar::bridge`).
         #[serde(default)]
         radar: bool,
+        /// It does a whole Lidarr job in one message ([`Msg::Ask`]).
+        #[serde(default)]
+        asks: bool,
         /// The Bridge's Plex client id (empty from older builds).
         #[serde(default, skip_serializing_if = "String::is_empty")]
         device: String,
@@ -279,6 +282,10 @@ pub enum Msg {
     /// The home Platter route: one of Lidarr's fixed writes, checked again
     /// on the Bridge (or the computer answering on a device link).
     Write { id: u64, method: String, path: String, body: String },
+    /// One whole Lidarr job for the home side (send an album's request, or
+    /// say where one stands), instead of many reads and writes. Only to one
+    /// whose hello says it takes them. Answered with [`Msg::Answer`].
+    Ask { id: u64, ask: Box<crate::lidarr::homeask::HomeAsk> },
     /// Lidarr's answer (body base64).
     Answer { id: u64, status: u16, body: String },
     /// Lidarr couldn't be reached, or the home side refused.
@@ -368,6 +375,9 @@ pub struct SyncHello {
     /// when not, so an older build's hello and a newer one's read the same.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lidarr: bool,
+    /// And does a whole Lidarr job in one message ([`Msg::Ask`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lidarr_asks: bool,
     /// This device writes lyrics down for the user's other devices when
     /// they ask (transcription on, with a graphics card to hear the voice).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -393,6 +403,7 @@ impl Msg {
             Msg::Status(_) => "status",
             Msg::Get { .. } => "get",
             Msg::Write { .. } => "write",
+            Msg::Ask { .. } => "ask",
             Msg::Answer { .. } => "answer",
             Msg::Failed { .. } => "failed",
             Msg::Unpair => "unpair",

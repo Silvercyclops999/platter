@@ -27,6 +27,8 @@ pub mod provenance;
 pub mod quality;
 pub mod quick;
 pub mod rematch;
+pub mod homeask;
+pub mod recover;
 pub mod relayed;
 pub mod request;
 pub mod shared;
@@ -50,6 +52,8 @@ mod changes_tests;
 mod get_tests;
 #[cfg(test)]
 mod homeside_tests;
+#[cfg(test)]
+mod homeask_tests;
 #[cfg(test)]
 mod modes_tests;
 #[cfg(test)]
@@ -311,6 +315,12 @@ pub struct Lidarr {
     said: Arc<parking_lot::Mutex<String>>,
     /// Gets that failed or started over since the follow last told them.
     notices: Arc<parking_lot::Mutex<Vec<(String, String)>>>,
+    /// The way Lidarr was last reached, and how often to look over it.
+    last_route: Arc<parking_lot::Mutex<Option<(Route, Duration)>>>,
+    /// Set on a copy of this that works for a linked device (`homeask`).
+    for_device: Option<homeask::ForDevice>,
+    /// What linked devices were answered lately.
+    remembered: homeask::Remembered,
 }
 
 /// The address as a key for stored confirmations (and, from the home
@@ -362,7 +372,7 @@ pub fn parse_headers(text: &str) -> AppResult<Vec<(String, String)>> {
 
 impl Lidarr {
     pub fn new(deps: LidarrDeps) -> Self {
-        Self { inner: Arc::new(deps), lock: Arc::new(tokio::sync::Mutex::new(())), modes_cache: Default::default(), proposals: Default::default(), announcer: Default::default(), hosts: Default::default(), home: Default::default(), auto_check: Default::default(), said: Default::default(), notices: Default::default() }
+        Self { inner: Arc::new(deps), lock: Arc::new(tokio::sync::Mutex::new(())), modes_cache: Default::default(), proposals: Default::default(), announcer: Default::default(), hosts: Default::default(), home: Default::default(), auto_check: Default::default(), said: Default::default(), notices: Default::default(), last_route: Default::default(), for_device: None, remembered: Default::default() }
     }
 
     /// (home, away) addresses from Settings; empty when not set.
@@ -533,8 +543,10 @@ impl Lidarr {
                 out.push(Arc::new(DirectRoute::new(self.inner.web.clone(), &away, key, headers, Route::Away)?));
             }
         }
-        out.extend(computer);
-        out.extend(bridge);
+        // One that does a whole job in one message goes first.
+        let mut sides: Vec<Arc<dyn LidarrRoute>> = computer.into_iter().chain(bridge).collect();
+        sides.sort_by_key(|r| !r.whole_asks());
+        out.extend(sides);
         if out.is_empty() {
             return Err(AppError::Invalid(self.moved(&home_set, &away_set).unwrap_or_else(|| "Set Lidarr's address first.".into())));
         }
@@ -717,6 +729,7 @@ impl Lidarr {
         let (home, away) = self.urls();
         let connect = async {
             let (client, status, route) = Self::connect(routes).await?;
+            self.reached(route.as_ref());
             let snap = Self::snapshot(&client, status).await?;
             Ok::<_, AppError>((client, snap, route))
         };
