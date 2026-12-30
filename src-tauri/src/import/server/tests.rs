@@ -207,6 +207,9 @@ impl Courier for Post {
     fn known(&self) -> bool {
         self.known.load(Ordering::SeqCst)
     }
+    fn linked(&self, _: &str) -> bool {
+        self.can
+    }
     fn sides(&self) -> Vec<Side> {
         if !self.can || !self.known() {
             return Vec::new();
@@ -586,6 +589,7 @@ fn handover(id: &str, good_until: i64) -> Handover {
         plex_user: "sam".into(),
         plex_server: "home".into(),
         prefs: Prefs::default(),
+        prefs_at: 0,
         kept: Kept::default(),
     }
 }
@@ -871,6 +875,26 @@ async fn signing_in_brings_the_music_over_with_nothing_else_to_press() {
     d.bring.pass().await;
     assert!(h.plex.liked().is_empty());
 
+    // Another device of the user's doesn't do it over: what was taken off
+    // since is only known on the first.
+    let other = h.device(false);
+    other.signs_in("two", START + MINUTE);
+    other.db.write(|c| Ok(c.execute("DELETE FROM import_bring_sources", [])?)).unwrap();
+    assert_eq!(other.at.signed_in().await.unwrap(), Some(false));
+    other.at.read_here(false).await;
+    other.bring.pass().await;
+    assert!(h.plex.liked().is_empty());
+    assert!(!other.counts(), "the page offers it with a button");
+    // Nor one that can't know, but sees the playlists there.
+    other.at.0.d.shared.remove(BROUGHT_KEY).unwrap();
+    assert_eq!(other.at.signed_in().await.unwrap(), Some(true));
+    other
+        .db
+        .write(|c| Ok(c.execute("INSERT INTO playlists (id, title) VALUES ('p9', 'Evening')", [])?))
+        .unwrap();
+    other.at.read_here(true).await;
+    assert!(h.plex.liked().is_empty() && !other.counts());
+
     // With one, from there.
     let h = home().await;
     let d = h.device(true);
@@ -1063,6 +1087,44 @@ async fn a_sign_in_made_while_the_bridge_answers_stays() {
 }
 
 #[tokio::test]
+async fn signing_in_while_the_bridge_answers_doesnt_spin() {
+    let h = home().await;
+    let d = h.device(true);
+    *d.post.link.lock() = Link::NoAnswer;
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    d.post.status(h.now());
+    // The browser is open for another sign-in.
+    let a = d.account.clone();
+    let signing = tokio::spawn(async move { a.sign_in().await });
+    while !matches!(d.account.status().state, crate::import::account::State::SigningIn) {
+        tokio::task::yield_now().await;
+    }
+    d.at.keep_up().await;
+    // Nothing asks for another pass at once.
+    let again = tokio::time::timeout(std::time::Duration::from_millis(100), d.at.0.wake.notified()).await;
+    assert!(again.is_err());
+    d.account.cancel();
+    let _ = signing.await;
+    d.at.keep_up().await;
+    assert_eq!((d.token(), h.held().as_deref()), (None, Some("one")));
+}
+
+#[tokio::test]
+async fn the_first_read_is_told_at_once() {
+    let h = home().await;
+    let d = h.device(true);
+    d.signs_in("one", START);
+    d.at.hand_over().await.unwrap();
+    h.host.news().await;
+    h.round().await;
+    tokio::time::timeout(std::time::Duration::from_secs(1), h.host.news()).await.expect("a page waits for it");
+    h.later(2 * 60 * MINUTE);
+    h.round().await;
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(50), h.host.news()).await.is_err(), "later ones go with the next status");
+}
+
+#[tokio::test]
 async fn album_picks_wait_for_the_first_read() {
     let h = home().await;
     let d = h.device(true);
@@ -1094,6 +1156,12 @@ async fn the_newest_change_of_settings_is_the_one_followed() {
     h.host.set_prefs(&other, h.now() + MINUTE).unwrap();
     assert_eq!(remove(), !was);
     h.host.set_prefs(&Prefs::default(), h.now()).unwrap();
+    assert_eq!(remove(), !was);
+
+    // A device handing over doesn't undo a newer change either.
+    d.signs_in("two", h.now());
+    d.post.status(h.now());
+    d.at.hand_over().await.unwrap();
     assert_eq!(remove(), !was);
 
     // Only a change moves the time.

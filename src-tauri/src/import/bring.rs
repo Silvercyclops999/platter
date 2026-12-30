@@ -139,6 +139,18 @@ pub fn is_brought(c: &Connection, source: &str) -> AppResult<bool> {
     Ok(c.query_row("SELECT EXISTS (SELECT 1 FROM import_bring_sources WHERE source = ?1)", [source], |r| r.get(0))?)
 }
 
+/// Whether a playlist of the account's is on the server by name already.
+pub fn lists_there(c: &Connection) -> AppResult<bool> {
+    let mut st = c.prepare("SELECT title FROM playlists")?;
+    let mut has = c.prepare("SELECT EXISTS (SELECT 1 FROM import_playlists WHERE source = ?1 AND name_key = ?2)")?;
+    for t in st.query_map([], |r| r.get::<_, String>(0))? {
+        if has.query_row(params![ACCOUNT, store::name_key(&t?)], |r| r.get(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A service's data download, and the same service through a connected account.
 pub const DOWNLOAD: &str = "streaming";
 const ACCOUNT: &str = super::account::SOURCE;

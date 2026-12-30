@@ -131,7 +131,9 @@ export function accountLine(s: AccountStatus): string {
       const who = s.name ? `Connected as ${s.name}.` : "Connected.";
       const when = s.lastRead
         ? ` Last read ${day(s.lastRead)}, ${clock(s.lastRead)}.`
-        : " Your music hasn't been read yet.";
+        : s.server
+          ? " Your server is reading your music. It shows up here when it's done."
+          : " Your music hasn't been read yet.";
       const kept = s.server?.keeps && !s.server.silentSince ? " Your server keeps it in step, so this can be closed." : "";
       const more = s.moreAccess ? " Sign in again to bring your liked songs, saved albums and followed artists too." : "";
       return `${who}${when}${kept}${more}${s.message ? ` ${s.message}` : ""}`;
@@ -293,7 +295,7 @@ export function AccountCard() {
 }
 
 /** What was pasted: the Client ID in it, or what it is instead. */
-export function readClientId(text: string): { id: string } | { why: string } {
+export function readClientId(text: string): { id: string } | { why: string; part?: boolean } {
   const t = text.trim();
   if (/secret/i.test(t)) return { why: "That's the Client secret. Platter never needs it. Copy the Client ID above it." };
   // On its own, after its label, or in the address of the app's page.
@@ -301,7 +303,7 @@ export function readClientId(text: string): { id: string } | { why: string } {
   if (found.length === 1) return { id: found[0] };
   if (/^https?:\/\//i.test(t) || /^[\w-]+(\.[\w-]+)+\//.test(t))
     return { why: "That's a page address. The Client ID is on your app's page: 32 letters and digits." };
-  if (/^[0-9a-z]+$/i.test(t) && t.length < 32) return { why: `A Client ID is 32 letters and digits. This has ${t.length}, so some of it is missing.` };
+  if (/^[0-9a-z]+$/i.test(t) && t.length < 32) return { part: true, why: `A Client ID is 32 letters and digits. This has ${t.length}, so some of it is missing.` };
   return { why: "That isn't a Client ID. It's 32 letters and digits, on your app's page." };
 }
 
@@ -313,15 +315,16 @@ const open = (url: string) => void backend.importOpenLink(url).catch((e) => toas
  * form's order, and one field for the Client ID that comes back. A good
  * one is kept as soon as it's pasted and the sign-in opens.
  */
-function ConnectSteps({ a, zip }: { a: AccountControls; zip: boolean }) {
+function ConnectSteps({ a, zip, onKept }: { a: AccountControls; zip: boolean; onKept: () => void }) {
   const id = useDomId();
   const [started, setStarted] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const field = useRef<HTMLInputElement>(null);
+  /** Typed by hand it's too short until the end: said once they leave the field. */
+  const [left, setLeft] = useState(false);
   const uri = a.status?.redirectUri ?? "http://127.0.0.1:8000/callback";
   const got = text.trim() ? readClientId(text) : null;
-  const why = got && "why" in got ? got.why : null;
+  const why = got && "why" in got && (!got.part || left) ? got.why : null;
   const start = () => {
     setStarted(true);
     open(CONNECT_PAGE);
@@ -333,7 +336,9 @@ function ConnectSteps({ a, zip }: { a: AccountControls; zip: boolean }) {
     setBusy(true);
     void a.setClientId(r.id).then((ok) => {
       setBusy(false);
-      if (ok) void a.signIn();
+      if (!ok) return;
+      onKept();
+      void a.signIn();
     });
   };
   return (
@@ -371,7 +376,6 @@ function ConnectSteps({ a, zip }: { a: AccountControls; zip: boolean }) {
               Paste the Client ID it shows you
             </label>
             <input
-              ref={field}
               id={`${id}-cid`}
               type="text"
               className="setting-text connect__field"
@@ -383,6 +387,9 @@ function ConnectSteps({ a, zip }: { a: AccountControls; zip: boolean }) {
               disabled={busy}
               aria-invalid={!!why}
               aria-describedby={`${id}-cid-d`}
+              onPaste={() => setLeft(true)}
+              onFocus={() => setLeft(false)}
+              onBlur={() => setLeft(true)}
               onChange={(e) => change(e.target.value)}
             />
             <p id={`${id}-cid-d`} className={why ? "connect__why" : "connect__hint"} role={why ? "alert" : undefined}>
@@ -404,20 +411,16 @@ export function AccountSetup({ zip = true }: { zip?: boolean }) {
   const a = useAccount();
   const recheck = useSettings((s) => s.settings?.streamingRecheck);
   const s = a.status;
-  if (!s)
+  const root = useRef<HTMLDivElement>(null);
+  if (!s || s.state === "notSetUp")
     return (
-      <div className="import-account-setup" data-testid="account-setup">
-        <Skeleton width="60%" height={32} />
-      </div>
-    );
-  if (s.state === "notSetUp")
-    return (
-      <div className="import-account-setup" data-testid="account-setup">
-        <ConnectSteps a={a} zip={zip} />
+      <div ref={root} tabIndex={-1} className="import-account-setup" data-testid="account-setup">
+        {/* The field goes away once it's kept: the keyboard stays here. */}
+        {s ? <ConnectSteps a={a} zip={zip} onKept={() => root.current?.focus()} /> : <Skeleton width="60%" height={32} />}
       </div>
     );
   return (
-    <div className="import-account-setup" data-testid="account-setup">
+    <div ref={root} tabIndex={-1} className="import-account-setup" data-testid="account-setup">
       <div className="import-source__actions">
         <AccountButtons a={a} inSettings />
         <span className="import-source__busy" role="status" data-state={s.state}>

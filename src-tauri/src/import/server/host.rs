@@ -250,11 +250,11 @@ impl Host {
         Some(Line { taken: self.kv(TAKEN_KEY).unwrap_or_default(), expired: super::expired(st.state), last_read: st.last_read, asks })
     }
 
-    /// Tell the devices when the line changed (a read by itself goes with
-    /// the next status).
+    /// Tell the devices when the line changed. The first read counts, as a
+    /// page is waiting for it; later ones go with the next status.
     fn say(&self) {
         let now = self.line();
-        let same = |a: &Line, b: &Line| (&a.taken, a.expired, a.asks) == (&b.taken, b.expired, b.asks);
+        let same = |a: &Line, b: &Line| (&a.taken, a.expired, a.asks, a.last_read.is_some()) == (&b.taken, b.expired, b.asks, b.last_read.is_some());
         let mut said = self.said.lock();
         let quiet = match (&*said, &now) {
             (Some(a), Some(b)) => same(a, b),
@@ -306,7 +306,7 @@ impl Host {
     /// The settings a device sent, changed there at `at`. One that hasn't
     /// heard of a newer change doesn't undo it.
     pub fn set_prefs(&self, p: &Prefs, at: i64) -> AppResult<()> {
-        if at <= self.kv(PREFS_AT_KEY).and_then(|s| s.parse().ok()).unwrap_or(0) {
+        if self.kv(PREFS_AT_KEY).and_then(|s| s.parse::<i64>().ok()).is_some_and(|had| at <= had) {
             return Ok(());
         }
         self.db.write(|c| kv_set(c, PREFS_AT_KEY, &at.to_string()))?;
@@ -423,7 +423,7 @@ impl Host {
         if server != h.plex_server {
             return Err(AppError::Invalid(OTHER_SERVER.into()));
         }
-        self.set_prefs(&h.prefs, (self.clock)())?;
+        self.set_prefs(&h.prefs, h.prefs_at)?;
         // The same sign-in in a new handover comes from a device that went on
         // with it after this went quiet, so its copy is the later one.
         let held: i64 = self.kv(SIGNED_KEY).and_then(|s| s.parse().ok()).unwrap_or(0);

@@ -73,6 +73,7 @@
 .import-account__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .import-account-setup { display: flex; flex-direction: column; gap: var(--space-2); }
 .import-account-setup > .setting-row { padding-inline: 0; }
+.import-account-setup:focus { outline: none; }
 .connect { display: grid; gap: var(--space-4); max-width: 640px; }
 .connect p, .connect dl, .connect dd { margin: 0; }
 .connect__needs { color: var(--color-text-secondary); font-size: var(--font-size-sm); }

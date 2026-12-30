@@ -98,6 +98,7 @@ describe("Settings", () => {
     expect(mock.account.clientId).toBe(CLIENT);
     expect(JSON.stringify(useSettings.getState().settings)).not.toContain(CLIENT);
     expect(screen.queryByTestId("account-connect")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("account-setup"));
     const recheck = screen.getByRole("switch", { name: "Keep in step" });
     expect(recheck.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(recheck);
@@ -131,6 +132,11 @@ describe("Settings", () => {
     expect(field.getAttribute("aria-invalid")).toBe("true");
     fireEvent.change(field, { target: { value: "" } });
     expect(within(setup).queryByRole("alert")).toBeNull();
+    // Typing it by hand isn't interrupted; leaving it half done is said.
+    fireEvent.change(field, { target: { value: "0123" } });
+    expect(within(setup).queryByRole("alert")).toBeNull();
+    fireEvent.blur(field);
+    expect(within(setup).getByRole("alert").textContent).toMatch(/This has 4/);
     expect(mock.account.clientId).toBe("");
   });
 

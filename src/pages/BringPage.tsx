@@ -88,8 +88,9 @@ function FromAccount({ onBrought, brought }: { onBrought: (s: BringStatus) => vo
   const a = useAccount();
   const [busy, setBusy] = useState(false);
   useEffect(() => keepSource(ACCOUNT_SOURCE), []);
-  // Read by an older Platter, which left bringing it over to a button.
-  const waiting = !brought && !!a.status?.lastRead && a.status.state !== "notSetUp" && a.status.state !== "reading";
+  // Read by an older Platter, or brought over from another device before:
+  // what was taken off since would come back, so it's the user's to press.
+  const waiting = !brought && !!a.status?.lastRead && a.status.state === "connected";
   const adopt = () => {
     setBusy(true);
     backend.bringAdopt(ACCOUNT_SOURCE).then(
@@ -418,6 +419,11 @@ export function BringPage() {
   const sum = st?.summary;
   /** Signed in, with the account not read yet: nothing to show so far. */
   const unread = !!sum && sum.sources.join() === ACCOUNT_SOURCE && !sum.songs.total && !sum.saved.total && !sum.plays;
+  useEffect(() => {
+    if (!unread) return;
+    const t = setInterval(load, 60_000);
+    return () => clearInterval(t);
+  }, [unread, load]);
   const some = !!sum && sum.sources.length > 0 && !unread;
   const sent = st?.sent;
   const done: string[] = [];

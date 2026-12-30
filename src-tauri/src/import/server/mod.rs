@@ -40,6 +40,10 @@ use crate::social::follows::FollowedArtist;
 /// Set on a device while a Bridge keeps the account in step: the account's
 /// music is left to it here.
 pub const AWAY_KEY: &str = "bring.away";
+/// Set in the shared Lidarr state once the account was brought over from any
+/// device: another one signing in doesn't do it by itself, as what the user
+/// took off in Platter since is only known where it was sent from.
+pub const BROUGHT_KEY: &str = "importBrought";
 /// Follows the Bridge found, in the shared Lidarr state.
 pub const FOLLOW_PREFIX: &str = "importFollow:";
 /// A handover the Bridge gets later than this is refused, so a device that
@@ -144,6 +148,9 @@ pub struct Handover {
     pub plex_user: String,
     pub plex_server: String,
     pub prefs: Prefs,
+    /// When they were last changed there ([`prefs_now`]).
+    #[serde(default)]
+    pub prefs_at: i64,
     pub kept: Kept,
 }
 

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{AWAY_KEY, FOLLOW_PREFIX, FoundFollow, GOOD_FOR_MS, Handover, Kept, Line, Prefs, Request};
+use super::{AWAY_KEY, BROUGHT_KEY, FOLLOW_PREFIX, FoundFollow, GOOD_FOR_MS, Handover, Kept, Line, Request};
 use crate::db::DbHandle;
 use crate::db::store::{kv_get, kv_set};
 use crate::error::{AppError, AppResult};
@@ -91,6 +91,9 @@ pub trait Courier: Send + Sync {
     /// Whether [`Self::sides`] is the whole truth. False while it isn't
     /// known yet whether the Bridges are this user's to ask.
     fn known(&self) -> bool;
+    /// Whether that Bridge is still linked, also while it isn't in
+    /// [`Self::sides`] (another server's user is signed in).
+    fn linked(&self, link: &str) -> bool;
     fn sides(&self) -> Vec<Side>;
     async fn ask(&self, link: &str, ask: Request) -> Result<Value, Miss>;
     /// What a Bridge just answered about holding the account, ahead of its
@@ -170,17 +173,17 @@ struct Page {
 }
 
 #[derive(Clone)]
-pub struct AtServer(Arc<Inner>);
+pub struct AtServer(pub(super) Arc<Inner>);
 
-struct Inner {
-    d: DeviceDeps,
+pub(super) struct Inner {
+    pub(super) d: DeviceDeps,
     /// One handover at a time.
     turn: tokio::sync::Mutex<()>,
     /// One ask for the page at a time.
     asking: tokio::sync::Mutex<()>,
     /// When the page was last asked for in vain.
     missed: Mutex<Option<i64>>,
-    wake: Notify,
+    pub(super) wake: Notify,
 }
 
 impl AtServer {
@@ -239,6 +242,7 @@ impl AtServer {
             return;
         }
         self.set_away(self.holder().is_some() || self.pending().is_some());
+        self.tell_brought();
         if let Err(e) = self.hand_over().await {
             tracing::info!("connected account: not handed to the server: {}", e.message());
         }
@@ -251,6 +255,17 @@ impl AtServer {
             }
         }
         self.take_follows();
+    }
+
+    /// Tells the user's other devices that the account came over.
+    fn tell_brought(&self) {
+        let shared = &self.0.d.shared;
+        if self.0.d.db.read(|c| crate::import::bring::is_brought(c, super::SOURCE)).unwrap_or(false)
+            && shared.get::<bool>(BROUGHT_KEY).is_none()
+            && let Err(e) = shared.put(BROUGHT_KEY, &true)
+        {
+            tracing::warn!("connected account: {e}");
+        }
     }
 
     async fn leave(&self) {
@@ -294,7 +309,7 @@ impl AtServer {
             // It can't be taken any more, and it said since that it wasn't.
             // One that isn't heard from again is given a day.
             let late = p.until + 60_000;
-            if side.is_none_or(|s| s.said_at > late) || self.now() > late + SILENT_MS {
+            if side.map_or(!d.courier.linked(&p.link), |s| s.said_at > late) || self.now() > late + SILENT_MS {
                 self.drop_pending();
                 self.keep(REFUSED_KEY, &Refused { why: String::new(), at: self.now(), signed_in_at: p.signed_in_at, wait: UNANSWERED_FOR_MS })?;
                 return Ok(false);
@@ -308,7 +323,8 @@ impl AtServer {
         let Some((client_id, refresh, signed_in_at)) = signed else {
             return Ok(self.holder().is_some());
         };
-        let prefs = Prefs::of(&crate::settings::load(&d.db));
+        let now = self.now();
+        let (prefs, prefs_at) = d.db.write(|c| super::prefs_now(c, &crate::settings::load(&d.db), now))?;
         let Some(to) = self.able().filter(|_| prefs.keep || self.holder().is_some()) else { return Ok(false) };
         let refused: Refused = self.kept(REFUSED_KEY);
         let again = refused.why.is_empty() && to.last_heard > refused.at;
@@ -337,7 +353,7 @@ impl AtServer {
             self.set_away(true);
             (p, kept)
         };
-        let handover = Handover { id: p.id.clone(), good_until: p.until, signed_in_at, client_id, refresh, plex_user, plex_server, prefs, kept };
+        let handover = Handover { id: p.id.clone(), good_until: p.until, signed_in_at, client_id, refresh, plex_user, plex_server, prefs, prefs_at, kept };
         match d.courier.ask(&p.link, Request::Take { handover: Box::new(handover) }).await {
             Ok(v) if v.get("signedOut") == Some(&Value::Bool(true)) => {
                 // The user signed out on another device since.
@@ -382,11 +398,10 @@ impl AtServer {
     }
 
     /// The Bridge has it: this device's copy goes. A sign-in made since, or
-    /// being made, stays and is handed over next.
+    /// being made, stays: signing in hands it over when it's done.
     async fn handed_over(&self, signed_in_at: i64) {
         let d = &self.0.d;
         if !self.still(signed_in_at) {
-            self.0.wake.notify_one();
             return;
         }
         self.set_away(true);
@@ -456,6 +471,8 @@ impl AtServer {
         let reading = account.and_then(|a| a.get("state")) == Some(&json!(State::Reading));
         // MusicBrainz is picking albums.
         let picking = last.view.pointer("/bring/albums").and_then(Value::as_array).is_some_and(|l| l.iter().any(|a| a.get("state") == Some(&json!("picking"))));
+        // Its first read is still to come.
+        let reading = reading || account.is_some_and(|a| a.get("lastRead").is_none_or(Value::is_null));
         let keep = if reading { READING_FOR_MS } else if picking { PICKING_FOR_MS } else { PAGE_FOR_MS };
         let fresh = self.holder().and_then(|s| s.line) == last.line && within(last.at, keep);
         if !(fresh || self.0.missed.lock().is_some_and(|at| within(at, MISSED_FOR_MS))) {
@@ -533,31 +550,48 @@ impl AtServer {
         Ok(self.account_now())
     }
 
-    /// Just signed in. Some when this device has to read the account: whether
+    /// Just signed in, and the Bridge or this device brings the music over,
+    /// unless another device did before. Some when this device has to read the account: whether
     /// that's the first time its music comes over.
     pub(super) async fn signed_in(&self) -> AppResult<Option<bool>> {
         let now = self.now();
+        let elsewhere = self.0.d.shared.get::<bool>(BROUGHT_KEY).is_some();
         let first = self
             .0
             .d
             .db
             .write_async(move |c| {
-                let first = !crate::import::bring::is_brought(c, super::SOURCE)?;
+                let first = !elsewhere && !crate::import::bring::is_brought(c, super::SOURCE)?;
                 if first {
                     crate::import::bring::mark_brought(c, super::SOURCE, now)?;
                 }
                 Ok(first)
             })
             .await?;
-        Ok((!self.hand_over().await.unwrap_or(false)).then_some(first))
+        if self.hand_over().await.unwrap_or(false) {
+            self.0.d.shared.put(BROUGHT_KEY, &true)?;
+            return Ok(None);
+        }
+        if first && self.pending().is_none() {
+            // It's read here, and only then known whether it was brought over
+            // before.
+            self.0.d.db.write_async(|c| Ok(c.execute("DELETE FROM import_bring_sources WHERE source = ?1", [super::SOURCE])?)).await?;
+        }
+        Ok(Some(first))
     }
 
     pub(super) async fn read_here(&self, first: bool) {
         let d = &self.0.d;
         let st = d.account.read().await;
-        // Not read this time: the next look that works sends it.
-        if first && st.state == State::Connected && st.last_read.is_some() && !self.away() {
-            if let Err(e) = d.bring.adopt(super::SOURCE).await {
+        // Not read, or playlists of the same names are on the server, maybe
+        // from a device that did this before: the page has a button for it.
+        if first
+            && st.state == State::Connected
+            && st.last_read.is_some()
+            && !self.away()
+            && !d.db.read(crate::import::bring::lists_there).unwrap_or(true)
+        {
+            if let Err(e) = self.adopt(super::SOURCE).await {
                 tracing::info!("bring over: {}", e.message());
             }
             self.emit();
@@ -620,9 +654,11 @@ impl AtServer {
     pub async fn adopt(&self, source: &str) -> AppResult<Value> {
         if source == super::SOURCE && self.holder().is_some() {
             let view = self.ask(Request::Adopt).await?;
+            self.0.d.shared.put(BROUGHT_KEY, &true)?;
             return self.whole(Some(view)).await;
         }
         self.0.d.bring.adopt(source).await?;
+        self.tell_brought();
         self.bring_status().await
     }
 
