@@ -136,7 +136,8 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes", "AVAudioSessionRoute"] }
 # Lock screen and Control Centre: now-playing info and the remote commands.
-objc2 = "0.6"
+# "exception": some Siri and CarPlay calls throw when the system says no.
+objc2 = { version = "0.6", features = ["exception"] }
 block2 = "0.6"
 # Main-queue work for Bonjour (other Platters on the Wi-Fi).
 dispatch2 = "0.3"
@@ -144,7 +145,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-media-player = { version = "0.3.2", default-features = false, features = ["std", "block2", "MPNowPlayingInfoCenter", "MPRemoteCommandCenter", "MPRemoteCommand", "MPRemoteCommandEvent", "MPMediaItem", "MPNowPlayingInfoLanguageOption"] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "UIImage", "UIScene", "UISceneDefinitions", "UISceneOptions", "UISceneSession", "UIResponder", "UIApplication"] }
 # CarPlay: the car's screen, built from Apple's templates.
-objc2-car-play = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "objc2-ui-kit", "CPTemplateApplicationScene", "CPInterfaceController", "CPTemplate", "CPTabBarTemplate", "CPListTemplate", "CPListSection", "CPListItem", "CPListImageRowItem", "CPListImageRowItemElement", "CPListImageRowItemRowElement", "CPListItemTypes", "CPNowPlayingTemplate", "CPNowPlayingButton", "CPAlertTemplate", "CPAlertAction"] }
+objc2-car-play = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "objc2-ui-kit", "CPTemplateApplicationScene", "CPInterfaceController", "CPTemplate", "CPTabBarTemplate", "CPListTemplate", "CPListSection", "CPListItem", "CPListImageRowItem", "CPListImageRowItemElement", "CPListImageRowItemRowElement", "CPListItemTypes", "CPNowPlayingTemplate", "CPNowPlayingButton", "CPAlertTemplate", "CPAlertAction", "CPSearchTemplate", "CPSessionConfiguration"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 souvlaki = { version = "0.8.3", default-features = false }

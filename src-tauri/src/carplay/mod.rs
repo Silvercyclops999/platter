@@ -25,8 +25,9 @@ pub const LIST_MAX: usize = 100;
 /// Rows every car shows: some cut any list to 12 while driving, and the
 /// fewest a list may be given room for.
 pub const LIST_SHORT: usize = 12;
-/// Most releases an artist's list pages through: far more than anyone has.
-const RELEASES_MAX: usize = 2000;
+/// Most rows a list pages through: more releases by one artist, or
+/// playlists, than anyone has.
+const ROWS_MAX: usize = 2000;
 
 /// One row on the car's screen.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,10 +54,14 @@ pub enum CarAction {
     /// [`CarAction::Play`] but is never the row marked as playing (the song
     /// playing is).
     Start { context: PlayContext, shuffle: bool },
+    /// Play this song within its album: a song found by searching.
+    PlaySong { album_id: String, track_id: String },
     /// Shuffle every song: the songs are drawn when it's picked.
     ShuffleLibrary,
     /// Open another list.
     Open(CarList),
+    /// Open the car's search.
+    Search,
     /// Show another page of this list in place of the one showing, so a
     /// long list never goes deeper than the car allows.
     /// `room` is the rows the pages were laid out for, so a page number
@@ -76,6 +81,8 @@ pub enum CarList {
     Playlists,
     Albums,
     Artists,
+    Mixes,
+    Downloaded,
     /// One artist: Popular, then everything they put out, newest first, a
     /// page at a time when it's longer than the car shows.
     Artist { id: String, name: String },
@@ -92,6 +99,8 @@ impl CarList {
             CarList::Playlists => "Playlists",
             CarList::Albums => "Albums",
             CarList::Artists => "Artists",
+            CarList::Mixes => "Made for you",
+            CarList::Downloaded => "Downloaded",
             CarList::Artist { name, .. } => name,
             CarList::Songs { title, .. } => title,
         }
@@ -143,8 +152,9 @@ pub enum CarRow {
 
 /// The Home tab, as you'd use it in a car: shuffle everything or play your
 /// likes in one tap, then what you played lately as covers, then your
-/// mixes, then the longer lists.
-pub fn home_sections(c: &Connection) -> AppResult<Vec<CarSection>> {
+/// mixes, then the longer lists. All of it fits a car that shows `room`
+/// rows: mixes past that are behind a row of their own.
+pub fn home_sections(c: &Connection, room: usize) -> AppResult<Vec<CarSection>> {
     let mut first = Vec::new();
     if has_songs(c)? {
         first.push(CarRow::Item(shuffle_library()));
@@ -163,8 +173,16 @@ pub fn home_sections(c: &Connection) -> AppResult<Vec<CarSection>> {
             rows: vec![CarRow::Covers { title: "Jump back in".into(), items: recent }],
         });
     }
-    let mixes = mixes(c)?;
+    let mut mixes = mixes(c)?;
     if !mixes.is_empty() {
+        // The rows so far, and the two under More.
+        let used = out.iter().map(|s| s.rows.len()).sum::<usize>() + 2;
+        let fit = room.max(LIST_SHORT).saturating_sub(used).min(MIXES_MAX);
+        if mixes.len() > fit {
+            let all = format!("{} in all", mixes.len());
+            mixes.truncate(fit - 1);
+            mixes.push(CarItem { title: "All mixes".into(), subtitle: Some(all), ..open(CarList::Mixes) });
+        }
         out.push(CarSection { header: Some("Made for you".into()), rows: mixes.into_iter().map(CarRow::Item).collect() });
     }
     out.push(CarSection {
@@ -172,18 +190,6 @@ pub fn home_sections(c: &Connection) -> AppResult<Vec<CarSection>> {
         rows: vec![CarRow::Item(open(CarList::RecentlyPlayed)), CarRow::Item(open(CarList::RecentlyAdded))],
     });
     Ok(out)
-}
-
-/// The rows of [`home_sections`], flattened (covers become plain rows).
-pub fn home(c: &Connection) -> AppResult<Vec<CarItem>> {
-    Ok(home_sections(c)?
-        .into_iter()
-        .flat_map(|s| s.rows)
-        .flat_map(|r| match r {
-            CarRow::Item(i) => vec![i],
-            CarRow::Covers { items, .. } => items,
-        })
-        .collect())
 }
 
 fn liked_item() -> CarItem {
@@ -212,11 +218,10 @@ pub fn shuffle_library_context(c: &Connection) -> AppResult<PlayContext> {
 }
 
 /// The made-for-you mixes (Daily Mixes, the daylist, Discover...), in their
-/// shelf order, each played in one tap.
+/// shelf order.
 fn mixes(c: &Connection) -> AppResult<Vec<CarItem>> {
     Ok(crate::mixes::store::all(c)?
         .into_iter()
-        .take(MIXES_MAX)
         .map(|(m, _, _)| CarItem {
             thumb: m.art.clone().or_else(|| m.covers.first().cloned()),
             subtitle: (!m.description.is_empty()).then(|| m.description.clone()),
@@ -226,43 +231,120 @@ fn mixes(c: &Connection) -> AppResult<Vec<CarItem>> {
         .collect())
 }
 
-/// The Library tab.
-pub fn library() -> Vec<CarItem> {
-    vec![
-        liked_item(),
-        open(CarList::Playlists),
-        open(CarList::Albums),
-        open(CarList::Artists),
-    ]
+/// The Library tab. `search`: this car can search.
+pub fn library(search: bool) -> Vec<CarItem> {
+    let mut out = Vec::new();
+    if search {
+        out.push(CarItem { title: "Search".into(), subtitle: None, thumb: None, action: CarAction::Search });
+    }
+    out.extend([liked_item(), open(CarList::Playlists), open(CarList::Albums), open(CarList::Artists)]);
+    out
 }
 
-/// One of the lists a row opens, at most [`LIST_MAX`] long. `liked_min` is
-/// the rating that counts as liked (Settings).
-pub fn list(c: &Connection, which: &CarList, liked_min: f64) -> AppResult<Vec<CarItem>> {
-    page(c, which, liked_min, 0, LIST_MAX)
+/// With no signal: what's kept, and whether the rest is left out ("Show
+/// downloads only when offline") or shown as needing a connection.
+#[derive(Debug, Clone, Default)]
+pub struct Offline {
+    pub kept: Kept,
+    pub only: bool,
 }
 
-/// A page of a list, for a car that shows `room` rows. Only an artist's
-/// list has pages; the others are the same on every page.
-pub fn page(c: &Connection, which: &CarList, liked_min: f64, page: usize, room: usize) -> AppResult<Vec<CarItem>> {
+/// How a list is laid out.
+#[derive(Debug, Clone, Default)]
+pub struct View {
+    /// The rating that counts as liked (Settings).
+    pub liked_min: f64,
+    /// Rows the car shows.
+    pub room: usize,
+    pub offline: Option<Offline>,
+}
+
+impl View {
+    fn room(&self) -> usize {
+        self.room.clamp(LIST_SHORT, LIST_MAX)
+    }
+
+    /// The rows as they show with or without a signal. Before a list is cut
+    /// into pages, so no page comes out short or empty.
+    fn filter(&self, rows: Vec<CarItem>) -> Vec<CarItem> {
+        match &self.offline {
+            Some(o) => offline_rows(rows, &o.kept, o.only),
+            None => rows,
+        }
+    }
+
+    /// Whether a row stays, for lists that keep more than the rows.
+    fn row(&self, row: CarItem) -> Option<CarItem> {
+        self.filter(vec![row]).pop()
+    }
+}
+
+/// A page of one of the lists a row opens. Every list longer than the car
+/// shows turns its pages in place.
+pub fn page(c: &Connection, which: &CarList, view: &View, page: usize) -> AppResult<Vec<CarItem>> {
+    let plain = |rows: Vec<CarItem>, names: (&str, &str)| paged(which, view, Vec::new(), rows, None, page, names);
     Ok(match which {
-        CarList::RecentlyPlayed => queries::recently_played(c, LIST_MAX)?.into_iter().map(home_item).collect(),
-        CarList::RecentlyAdded => queries::recently_added(c, LIST_MAX)?.into_iter().map(album_item).collect(),
+        CarList::RecentlyPlayed => plain(queries::recently_played(c, RECENT_MAX)?.into_iter().map(home_item).collect(), ("Newer", "Older")),
+        CarList::RecentlyAdded => plain(queries::recently_added(c, RECENT_MAX)?.into_iter().map(album_item).collect(), ("Newer", "Older")),
         // In the phone Library's order.
-        CarList::Playlists => queries::library_playlists(c, LIST_MAX)?.into_iter().map(playlist_item).collect(),
+        CarList::Playlists => plain(queries::library_playlists(c, ROWS_MAX)?.into_iter().map(playlist_item).collect(), BACK_MORE),
+        CarList::Mixes => plain(mixes(c)?, BACK_MORE),
+        CarList::Downloaded => plain(downloads(c)?, BACK_MORE),
         CarList::Albums => {
             let albums = every(|off| Ok(queries::albums(c, AlbumSort::Name, off, PAGE_READ, None)?.items))?;
-            let rows = albums.into_iter().map(|a| (filing(&a.sort_title), album_item(a))).collect();
-            a_to_z(which, rows, ("album", "albums"), page, room.clamp(LIST_SHORT, LIST_MAX))
+            let rows = albums.into_iter().filter_map(|a| Some((filing(&a.sort_title), view.row(album_item(a))?))).collect();
+            a_to_z(which, rows, ("album", "albums"), page, view.room())
         }
         CarList::Artists => {
             let artists = every(|off| Ok(queries::artists(c, ArtistSort::Name, off, PAGE_READ)?.items))?;
-            let rows = artists.into_iter().map(|a| (filing(&a.sort_title), artist_item(a))).collect();
-            a_to_z(which, rows, ("artist", "artists"), page, room.clamp(LIST_SHORT, LIST_MAX))
+            let rows = artists.into_iter().filter_map(|a| Some((filing(&a.sort_title), view.row(artist_item(a))?))).collect();
+            a_to_z(which, rows, ("artist", "artists"), page, view.room())
         }
-        CarList::Artist { id, .. } => artist(c, which, id, page, room.clamp(LIST_SHORT, LIST_MAX))?,
-        CarList::Songs { kind, id, .. } => songs_list(c, *kind, id, liked_min)?,
+        CarList::Artist { id, .. } => artist(c, which, id, view, page)?,
+        CarList::Songs { kind, id, .. } => songs_list(c, which, *kind, id, view, page)?,
     })
+}
+
+/// How far back the recent lists go.
+const RECENT_MAX: usize = 200;
+/// What the rows that turn a list's pages are called: back, and on.
+const BACK_MORE: (&str, &str) = ("Back", "More");
+
+/// A page of a list: its own first rows (`head`) on the first page or a row
+/// back on the others, the rows, and a row on to the rest. `tail` is a last
+/// row that isn't one of the list's things. Short of rows but not of a
+/// signal, it says nothing; the car shows its own empty text.
+fn paged(
+    which: &CarList,
+    view: &View,
+    head: Vec<CarItem>,
+    rows: Vec<CarItem>,
+    tail: Option<CarItem>,
+    page: usize,
+    (back, on): (&str, &str),
+) -> Vec<CarItem> {
+    let room = view.room();
+    let head = view.filter(head);
+    let mut rows = view.filter(rows);
+    let things = rows.len();
+    rows.extend(tail.and_then(|t| view.row(t)));
+    let starts = page_starts(rows.len(), room, head.len());
+    let page = page.min(starts.len() - 1);
+    let end = starts.get(page + 1).copied().unwrap_or(rows.len());
+    let turn = |title: &str, subtitle, page| CarItem {
+        title: title.to_string(),
+        subtitle,
+        thumb: None,
+        action: CarAction::Turn { list: which.clone(), page, room },
+    };
+    let mut out = if page == 0 { head } else { vec![turn(back, None, page - 1)] };
+    let more = rows.len() > end;
+    let left = things.saturating_sub(end);
+    out.extend(rows.drain(starts[page]..end));
+    if more {
+        out.push(turn(on, (left > 0).then(|| format!("{left} more")), page + 1));
+    }
+    out
 }
 
 /// Rows read from the library at a time.
@@ -386,7 +468,7 @@ fn a_to_z(which: &CarList, mut rows: Vec<((char, String), CarItem)>, noun: (&str
     let mut firsts = Vec::new();
     for (i, run) in runs.iter().enumerate() {
         firsts.push(pages.len() + 1);
-        let starts = page_starts(run.end - run.start, room);
+        let starts = page_starts(run.end - run.start, room, 1);
         for (k, s) in starts.iter().enumerate() {
             let e = starts.get(k + 1).copied().unwrap_or(run.end - run.start);
             pages.push((i, run.start + s, run.start + e));
@@ -411,32 +493,36 @@ fn a_to_z(which: &CarList, mut rows: Vec<((char, String), CarItem)>, noun: (&str
 }
 
 /// An artist's list: Popular (which plays on through the albums, as the
-/// artist page's play does), then every release, newest first. When that's
-/// more than the car shows, the first page ends in Older releases and the
-/// next ones start with Newer releases; both turn the page in place.
-fn artist(c: &Connection, which: &CarList, id: &str, page: usize, room: usize) -> AppResult<Vec<CarItem>> {
-    let mut albums = queries::artist_albums(c, id, RELEASES_MAX)?;
+/// artist page's play does), then every release, newest first. With no
+/// signal, their downloaded songs come first instead: Popular is the
+/// server's.
+fn artist(c: &Connection, which: &CarList, id: &str, view: &View, page: usize) -> AppResult<Vec<CarItem>> {
+    let mut albums = queries::artist_albums(c, id, ROWS_MAX)?;
     sort_newest_first(&mut albums);
-    let starts = page_starts(albums.len(), room);
-    let page = page.min(starts.len() - 1);
-    let start = starts[page];
-    let end = starts.get(page + 1).copied().unwrap_or(albums.len());
-    let turn = |page| CarAction::Turn { list: which.clone(), page, room };
-    let head = if page == 0 {
-        CarItem { title: "Popular".to_string(), subtitle: None, thumb: None, action: play(ContextKind::Artist, id) }
-    } else {
-        CarItem { title: "Newer releases".to_string(), subtitle: None, thumb: None, action: turn(page - 1) }
-    };
-    let older = albums.len() - end;
-    let mut out = vec![head];
+    let mut head = Vec::new();
+    if let Some(o) = &view.offline {
+        let ids = kept_by_artist(c, id, &o.kept)?;
+        if !ids.is_empty() {
+            let ctx = PlayContext { kind: ContextKind::Tracks, id: None, track_ids: Some(ids.clone()) };
+            head.push(CarItem { title: "Downloaded songs".into(), subtitle: Some(songs_count(ids.len())), thumb: None, action: CarAction::Play(ctx) });
+        }
+    }
+    head.push(CarItem { title: "Popular".to_string(), subtitle: None, thumb: None, action: play(ContextKind::Artist, id) });
     // On the artist's own list the name says nothing new: the year and the
     // kind of release do.
-    out.extend(albums.drain(start..end).map(artist_album_item));
-    if older > 0 {
-        let more = if older == 1 { "1 more".to_string() } else { format!("{older} more") };
-        out.push(CarItem { title: "Older releases".to_string(), subtitle: Some(more), thumb: None, action: turn(page + 1) });
-    }
-    Ok(out)
+    let rows = albums.into_iter().map(artist_album_item).collect();
+    Ok(paged(which, view, head, rows, None, page, ("Newer releases", "Older releases")))
+}
+
+/// An artist's songs that are on the phone, most played first.
+fn kept_by_artist(c: &Connection, id: &str, kept: &Kept) -> AppResult<Vec<String>> {
+    let mut st = c.prepare_cached("SELECT id FROM tracks WHERE artist_id = ?1 ORDER BY view_count DESC, id")?;
+    let ids = st.query_map([id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(ids.into_iter().filter(|t| kept.tracks.contains(t)).collect())
+}
+
+fn songs_count(n: usize) -> String {
+    if n == 1 { "1 song".to_string() } else { format!("{n} songs") }
 }
 
 /// Newest first, as a discography is; demos and unreleased music after
@@ -449,25 +535,39 @@ fn sort_newest_first(albums: &mut [crate::model::Album]) {
     });
 }
 
-/// Where each page of an artist's `total` releases starts, for a car that
-/// shows `room` rows: every page has its first row (Popular or Newer
-/// releases), and each page but the last ends in Older releases.
-fn page_starts(total: usize, room: usize) -> Vec<usize> {
+/// Where each page of a list's `total` rows starts, for a car that shows
+/// `room` rows. The first page has `head` rows of its own first, the others
+/// one that goes back, and each page but the last ends in one that goes on.
+fn page_starts(total: usize, room: usize, head: usize) -> Vec<usize> {
     let mut starts = vec![0];
     let mut at = 0;
+    let mut first = head;
     loop {
-        // All that's left fits with just the first row.
-        if total - at < room {
+        if total - at + first <= room {
             return starts;
         }
-        at += room - 2;
+        at += room - first - 1;
+        first = 1;
         starts.push(at);
     }
 }
 
-/// The Downloaded tab: everything kept on the phone, newest first, so the
-/// car has music with no signal.
-pub fn downloaded(c: &Connection) -> AppResult<Vec<CarItem>> {
+/// The Downloaded tab, for a car that shows `room` rows: past that, the
+/// last row opens them all.
+pub fn downloaded(c: &Connection, room: usize) -> AppResult<Vec<CarItem>> {
+    let room = room.clamp(LIST_SHORT, LIST_MAX);
+    let mut rows = downloads(c)?;
+    if rows.len() > room {
+        let all = format!("{} in all", rows.len());
+        rows.truncate(room - 1);
+        rows.push(CarItem { title: "All downloads".into(), subtitle: Some(all), ..open(CarList::Downloaded) });
+    }
+    Ok(rows)
+}
+
+/// Everything kept on the phone, newest first, so the car has music with
+/// no signal.
+fn downloads(c: &Connection) -> AppResult<Vec<CarItem>> {
     use crate::downloads::store::{self, ItemKind};
     let mut rows = store::items(c)?;
     rows.reverse();
@@ -475,7 +575,6 @@ pub fn downloaded(c: &Connection) -> AppResult<Vec<CarItem>> {
     let albums = queries::albums_by_ids(c, &albums)?;
     Ok(rows
         .into_iter()
-        .take(LIST_MAX)
         .map(|r| match r.key.kind {
             ItemKind::Album => match albums.iter().find(|a| a.id == r.key.id) {
                 Some(a) => album_item(a.clone()),
@@ -516,9 +615,59 @@ pub struct Playing {
     pub artist: String,
 }
 
+/// The albums the Radio tab offers, picked once per drive so the rows stay
+/// put while you look at them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RadioPicks {
+    random: Option<String>,
+    forgotten: Option<String>,
+}
+
+impl RadioPicks {
+    /// Nothing to offer (an empty library, or one not read yet): worth
+    /// picking again.
+    pub fn is_empty(&self) -> bool {
+        self.random.is_none()
+    }
+
+    /// Picks them; with no signal, from the albums on the phone.
+    pub fn draw(c: &Connection, kept: Option<&Kept>) -> AppResult<Self> {
+        let here = |id: &str| kept.is_none_or(|k| k.item(ItemKind::Album, id));
+        let pick = |sql: &str| -> AppResult<Option<String>> {
+            let mut st = c.prepare(sql)?;
+            let mut rows = st.query([])?;
+            while let Some(r) = rows.next()? {
+                let id: String = r.get(0)?;
+                if here(&id) {
+                    return Ok(Some(id));
+                }
+            }
+            Ok(None)
+        };
+        Ok(Self {
+            random: pick("SELECT id FROM albums ORDER BY random()")?,
+            // Played before, but not in the last 90 days.
+            forgotten: pick(
+                "SELECT id FROM albums WHERE view_count > 0 AND last_viewed_at < strftime('%s','now') - 90 * 86400
+                 ORDER BY random()",
+            )?,
+        })
+    }
+}
+
+/// Stations for the artists you play most.
+const TOP_STATIONS: usize = 4;
+
 /// The Radio tab: one-tap stations, Platter's own (nothing from outside).
-pub fn radio(c: &Connection, playing: Option<&Playing>) -> AppResult<Vec<CarItem>> {
+pub fn radio(c: &Connection, playing: Option<&Playing>, picks: &RadioPicks) -> AppResult<Vec<CarItem>> {
     let mut out = Vec::new();
+    let station = |a_id: &str, name: &str, thumb: Option<String>| CarItem {
+        title: format!("{name} radio"),
+        subtitle: None,
+        thumb,
+        action: play(ContextKind::Radio, &format!("artist:{a_id}")),
+    };
+    let theirs = playing.filter(|p| !p.artist_id.is_empty() && !p.artist.is_empty());
     if let Some(p) = playing {
         out.push(CarItem {
             title: format!("Radio from {}", p.title),
@@ -526,34 +675,21 @@ pub fn radio(c: &Connection, playing: Option<&Playing>) -> AppResult<Vec<CarItem
             thumb: None,
             action: play(ContextKind::Radio, &format!("track:{}", p.track_id)),
         });
-        if !p.artist_id.is_empty() {
-            out.push(CarItem {
-                title: format!("{} radio", p.artist),
-                subtitle: None,
-                thumb: None,
-                action: play(ContextKind::Radio, &format!("artist:{}", p.artist_id)),
-            });
-        }
     }
-    let pick = |sql: &str| -> AppResult<Option<String>> {
-        Ok(c.query_row(sql, [], |r| r.get::<_, String>(0)).ok())
-    };
-    if let Some(id) = pick("SELECT id FROM albums ORDER BY random() LIMIT 1")? {
-        out.extend(queries::albums_by_ids(c, &[id])?.into_iter().map(|a| CarItem {
-            title: "A random album".into(),
-            subtitle: Some(format!("{} by {}", a.title, a.artist_title)),
-            thumb: a.thumb.clone(),
-            action: play(ContextKind::Album, &a.id),
-        }));
+    if let Some(p) = theirs {
+        out.push(station(&p.artist_id, &p.artist, None));
     }
-    // Played before, but not in the last 90 days (or never, when nothing is old).
-    let forgotten = pick(
-        "SELECT id FROM albums WHERE view_count > 0 AND last_viewed_at < strftime('%s','now') - 90 * 86400
-         ORDER BY random() LIMIT 1",
-    )?;
-    if let Some(id) = forgotten {
-        out.extend(queries::albums_by_ids(c, &[id])?.into_iter().map(|a| CarItem {
-            title: "One you haven't played in a while".into(),
+    out.extend(
+        queries::top_artists(c, TOP_STATIONS + 1)?
+            .into_iter()
+            .filter(|a| theirs.is_none_or(|p| p.artist_id != a.id) && !crate::lyrics::various_artists(&a.title))
+            .take(TOP_STATIONS)
+            .map(|a| station(&a.id, &a.title, a.thumb)),
+    );
+    for (id, title) in [(&picks.random, "A random album"), (&picks.forgotten, "One you haven't played in a while")] {
+        let Some(id) = id else { continue };
+        out.extend(queries::albums_by_ids(c, std::slice::from_ref(id))?.into_iter().map(|a| CarItem {
+            title: title.into(),
             subtitle: Some(format!("{} by {}", a.title, a.artist_title)),
             thumb: a.thumb.clone(),
             action: play(ContextKind::Album, &a.id),
@@ -607,9 +743,8 @@ fn artist_album_item(a: crate::model::Album) -> CarItem {
 }
 
 fn playlist_item(p: crate::model::Playlist) -> CarItem {
-    let count = if p.track_count == 1 { "1 song".to_string() } else { format!("{} songs", p.track_count) };
     CarItem {
-        subtitle: Some(count),
+        subtitle: Some(songs_count(p.track_count as usize)),
         thumb: p.thumb.clone(),
         action: songs(ContextKind::Playlist, &p.id, &p.title),
         title: p.title,
@@ -640,44 +775,131 @@ pub fn like_goes_back(shown_track: Option<&str>, shown_liked: bool, track: &str,
 }
 
 /// An opened album, playlist, mix or Liked songs: Play and Shuffle first,
-/// then each song, which plays it from there.
-fn songs_list(c: &Connection, kind: ContextKind, id: &str, liked_min: f64) -> AppResult<Vec<CarItem>> {
+/// then each song, which plays it from there. An album ends with a way to
+/// the rest of the artist's music.
+fn songs_list(c: &Connection, which: &CarList, kind: ContextKind, id: &str, view: &View, page: usize) -> AppResult<Vec<CarItem>> {
     let tracks = match kind {
         ContextKind::Album => queries::album_tracks(c, id)?,
         // The list the player plays, so a row's place is the song's place
         // there (and a playlist made here opens by the id it had).
         ContextKind::Playlist => queries::playlist_page(c, id)?.tracks,
         ContextKind::Mix => crate::mixes::store::tracks(c, id)?.0,
-        ContextKind::Liked => crate::db::likes::liked_tracks(c, liked_min)?,
+        ContextKind::Liked => crate::db::likes::liked_tracks(c, view.liked_min)?,
         ContextKind::Artist | ContextKind::Tracks | ContextKind::Search | ContextKind::Radio => Vec::new(),
     };
     let context = || PlayContext { kind, id: Some(id.to_string()), track_ids: None };
-    let total = tracks.len();
-    let count = if total == 1 { "1 song".to_string() } else { format!("{total} songs") };
-    let mut out = vec![
+    let head = vec![
         CarItem {
             title: "Play".into(),
-            subtitle: Some(count),
+            subtitle: Some(songs_count(tracks.len())),
             thumb: None,
             action: CarAction::Start { context: context(), shuffle: false },
         },
         CarItem { title: "Shuffle".into(), subtitle: None, thumb: None, action: CarAction::Start { context: context(), shuffle: true } },
     ];
-    // Room for the songs, and a last row saying how many more there are.
-    let room = if total > LIST_MAX - 2 { LIST_MAX - 3 } else { LIST_MAX - 2 };
+    let more_by = match kind {
+        ContextKind::Album => queries::albums_by_ids(c, &[id.to_string()])?
+            .into_iter()
+            .next()
+            .filter(|a| !a.artist_id.is_empty() && !crate::lyrics::various_artists(&a.artist_title))
+            .map(|a| CarItem {
+                title: format!("More by {}", a.artist_title),
+                subtitle: None,
+                thumb: None,
+                action: CarAction::Open(CarList::Artist { id: a.artist_id, name: a.artist_title }),
+            }),
+        _ => None,
+    };
     // An album's songs share its cover; other lists show each song's.
     let own_covers = kind != ContextKind::Album;
-    out.extend(tracks.into_iter().take(room).enumerate().map(|(index, t)| CarItem {
-        subtitle: Some(t.track_artist.clone().unwrap_or_else(|| t.artist_title.clone())),
-        thumb: if own_covers { t.thumb.clone() } else { None },
-        action: CarAction::PlayFrom { context: context(), track_id: t.id.clone(), index },
+    let rows = tracks
+        .into_iter()
+        .enumerate()
+        .map(|(index, t)| CarItem {
+            subtitle: Some(t.track_artist.clone().unwrap_or_else(|| t.artist_title.clone())),
+            thumb: if own_covers { t.thumb.clone() } else { None },
+            action: CarAction::PlayFrom { context: context(), track_id: t.id.clone(), index },
+            title: t.title,
+        })
+        .collect();
+    Ok(paged(which, view, head, rows, more_by, page, ("Earlier songs", "More songs")))
+}
+
+/// Most rows a search shows: what every car has room for.
+pub const FOUND_MAX: usize = LIST_SHORT;
+
+/// What the car's search shows for what's typed: the best match, then
+/// artists, songs, albums and playlists from the library copy on the phone,
+/// so it's quick and works with no signal (for what's kept). Nothing typed
+/// yet shows nothing.
+pub fn search_rows(db: &crate::db::DbHandle, query: &str, offline: Option<&Offline>) -> AppResult<Vec<CarItem>> {
+    use crate::db::types::{SearchFilter, SearchKind};
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found = crate::db::search::search(db, query, SearchFilter::All, Some(FOUND_MAX as u32))?;
+    let said = |what: &str, by: &str| Some(format!("{what} by {by}"));
+    let song = |t: crate::model::Track| CarItem {
+        subtitle: said("Song", t.track_artist.as_deref().unwrap_or(&t.artist_title)),
+        thumb: t.thumb.clone(),
+        action: CarAction::PlaySong { album_id: t.album_id, track_id: t.id },
         title: t.title,
-    }));
-    if total > room {
-        out.push(info(&format!("Showing {room} of {total} songs"), Some("Play or Shuffle plays them all")));
+    };
+    let album = |a: crate::model::Album| CarItem { subtitle: said("Album", &a.artist_title), ..album_item(a) };
+    let artist = |a| CarItem { subtitle: Some("Artist".into()), ..artist_item(a) };
+    let playlist = |p| CarItem { subtitle: Some("Playlist".into()), ..playlist_item(p) };
+    let top = found.top.and_then(|t| match t.kind {
+        SearchKind::Artist => t.artist.map(artist),
+        SearchKind::Album => t.album.map(album),
+        SearchKind::Playlist => t.playlist.map(playlist),
+        _ => t.track.map(song),
+    });
+    let keep = |rows: Vec<CarItem>, most: usize| -> Vec<CarItem> {
+        let rows = match offline {
+            Some(o) => offline_rows(rows, &o.kept, o.only),
+            None => rows,
+        };
+        rows.into_iter().take(most).collect()
+    };
+    let mut out = keep(top.into_iter().collect(), 1);
+    let kinds = [
+        keep(found.artists.into_iter().map(artist).collect(), 3),
+        keep(found.songs.into_iter().map(song).collect(), 5),
+        keep(found.albums.into_iter().map(album).collect(), 3),
+        keep(found.playlists.into_iter().map(playlist).collect(), 2),
+    ];
+    for row in kinds.into_iter().flatten() {
+        if out.len() < FOUND_MAX && !out.contains(&row) {
+            out.push(row);
+        }
+    }
+    if out.is_empty() {
+        out.push(match offline {
+            Some(_) => info("Nothing on your phone by that name", Some("The rest of your library needs a connection")),
+            None => info("Nothing in your library by that name", Some(ASK_SIRI)),
+        });
     }
     Ok(out)
 }
+
+/// What to do instead of typing.
+pub const ASK_SIRI: &str = "Ask Siri to play it on Platter";
+
+/// What the car says when a picked row doesn't play, longest first (the car
+/// shows the one that fits).
+pub fn wont_play(offline: bool) -> [&'static str; 2] {
+    if offline {
+        ["That needs a connection. Your downloads still play.", "Needs a connection"]
+    } else {
+        ["That wouldn't play. Try it again in a moment.", "That wouldn't play"]
+    }
+}
+
+/// What the car says when Search is picked while it hides the keyboard,
+/// longest first.
+pub const NO_KEYBOARD: [&str; 2] =
+    ["Your car hides the keyboard while you drive. Ask Siri to play something on Platter.", "Ask Siri instead"];
 
 /// What's playing, as far as marking rows goes.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -864,6 +1086,8 @@ pub fn on_connect(c: &Connect) -> OnConnect {
 pub struct Kept {
     pub items: HashSet<(ItemKind, String)>,
     pub tracks: HashSet<String>,
+    /// Artists with a finished song.
+    pub artists: HashSet<String>,
 }
 
 impl Kept {
@@ -874,7 +1098,12 @@ impl Kept {
             .filter_map(|((kind, id), _)| Some((ItemKind::parse(&kind).ok()?, id)))
             .collect();
         let tracks = dl_store::done_files(c)?.into_iter().map(|(t, _)| t).collect();
-        Ok(Self { items, tracks })
+        let mut st = c.prepare_cached(
+            "SELECT DISTINCT t.artist_id FROM download_files f JOIN tracks t ON t.id = f.track_id
+             WHERE f.state = 'done' AND f.file IS NOT NULL AND t.artist_id IS NOT NULL",
+        )?;
+        let artists = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(Self { items, tracks, artists })
     }
 
     fn item(&self, kind: ItemKind, id: &str) -> bool {
@@ -894,10 +1123,11 @@ impl Kept {
             // An album, playlist or mix to open: as playing it would.
             CarAction::Open(CarList::Songs { kind, id, .. }) => (*kind, id.as_str()),
             // A song in an opened list: that song.
-            CarAction::PlayFrom { track_id, .. } => return self.tracks.contains(track_id),
+            CarAction::PlayFrom { track_id, .. } | CarAction::PlaySong { track_id, .. } => return self.tracks.contains(track_id),
+            CarAction::Open(CarList::Artist { id, .. }) => return self.artists.contains(id),
             CarAction::Start { context, .. } => (context.kind, context.id.as_deref().unwrap_or_default()),
             CarAction::ShuffleLibrary => return !self.tracks.is_empty(),
-            CarAction::Open(_) | CarAction::Turn { .. } | CarAction::Jump(_) | CarAction::Info => return true,
+            CarAction::Open(_) | CarAction::Search | CarAction::Turn { .. } | CarAction::Jump(_) | CarAction::Info => return true,
         };
         match kind {
             ContextKind::Album => self.item(ItemKind::Album, id),
@@ -986,7 +1216,7 @@ impl ExplicitRows {
     /// Whether a row gets the car's explicit mark.
     pub fn marks(&self, item: &CarItem) -> bool {
         match &item.action {
-            CarAction::PlayFrom { track_id, .. } => self.tracks.contains(track_id),
+            CarAction::PlayFrom { track_id, .. } | CarAction::PlaySong { track_id, .. } => self.tracks.contains(track_id),
             CarAction::Jump(item_id) => self.queue.contains(item_id),
             CarAction::Open(CarList::Songs { kind: ContextKind::Album, id, .. }) => self.albums.contains(id),
             CarAction::Play(ctx) | CarAction::Shuffle(ctx) if ctx.kind == ContextKind::Album => {
@@ -1009,7 +1239,7 @@ pub fn explicit_rows<'a>(c: &Connection, items: impl IntoIterator<Item = &'a Car
     let mut out = ExplicitRows::default();
     for item in items {
         match &item.action {
-            CarAction::PlayFrom { track_id, .. } => {
+            CarAction::PlayFrom { track_id, .. } | CarAction::PlaySong { track_id, .. } => {
                 if crate::explicit::track_explicit(c, track_id)? {
                     out.tracks.insert(track_id.clone());
                 }
@@ -1058,6 +1288,8 @@ pub mod siri;
 pub mod ios;
 #[cfg(target_os = "ios")]
 pub mod siri_ios;
+#[cfg(target_os = "ios")]
+mod siri_tell;
 
 #[cfg(test)]
 mod tests;
