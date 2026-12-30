@@ -39,7 +39,8 @@ pub const HEARD_MIX: i64 = 2;
 pub const HEARD_VOICE_EARLY: i64 = 3;
 pub const HEARD_VOICE: i64 = 4;
 /// Heard in pieces cut where the song is quiet, so no verse goes missing:
-/// from the whole mix, or from both the voice and the mix.
+/// from the whole mix, or from both the voice and the mix. A song too long
+/// for the voice to be separated is noted as the second: it won't get better.
 pub const HEARD_MIX_PIECES: i64 = 5;
 pub const HEARD_BOTH_PIECES: i64 = 6;
 
@@ -101,7 +102,8 @@ pub fn heard(c: &Connection, track_id: &str) -> AppResult<Option<i64>> {
 /// the last played first. Lyrics the user wrote or edited aren't among
 /// them, nor songs no longer in the library, nor ones a bigger model than
 /// `model` wrote down (its result would win again, here and elsewhere), nor
-/// ones already tried as well as that ([`set_tried`]). A transcription from another
+/// ones already tried as well as that, with `model` or a bigger one
+/// ([`set_tried`]). A transcription from another
 /// device is noted as it was heard there (an older build's as the old way).
 pub fn redo_due(c: &Connection, below: i64, model: &str, limit: usize) -> AppResult<Vec<String>> {
     use crate::sync::transcripts::rank;
