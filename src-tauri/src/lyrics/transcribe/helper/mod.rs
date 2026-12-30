@@ -325,6 +325,8 @@ impl Helper {
                 prompt: hints.prompt.clone(),
                 plain_times,
                 beam: hints.beam,
+                pieces: hints.pieces.clone(),
+                words_only: hints.words_only,
                 samples: pcm.len(),
                 lowest,
             }
