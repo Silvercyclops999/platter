@@ -52,13 +52,15 @@ export function useMiniSwipe(opts: {
   box: () => HTMLElement | null;
   song: () => HTMLElement | null;
   songKey: string;
-  next: () => void;
-  previous: () => void;
+  next: () => unknown;
+  previous: () => unknown;
   open: () => void;
 }) {
   const o = useRef(opts);
   o.current = opts;
   const p = useRef<Press | null>(null);
+  const back = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(back.current), []);
   // The side the next song comes in from, once the player answers.
   const [incoming, setIncoming] = useState<1 | -1 | 0>(0);
 
@@ -109,17 +111,26 @@ export function useMiniSwipe(opts: {
         song.style.opacity = "0";
         void a.done.then(() => a.cancel());
         setIncoming(dir === -1 ? 1 : -1);
-        // A song that never changes (the last one) still comes back.
-        setTimeout(() => {
-          if (song.style.opacity === "0") {
-            song.style.transform = "";
-            song.style.opacity = "";
-            setIncoming(0);
-          }
-        }, 1500);
       }
-      if (outcome === "next") o.current.next();
-      else o.current.previous();
+      const key = o.current.songKey;
+      // The same song again (back to its start, or nothing after the last one): it comes back in.
+      const comeBack = () => {
+        clearTimeout(back.current);
+        if (!song || o.current.songKey !== key || song.style.opacity !== "0") return;
+        song.style.transform = "";
+        song.style.opacity = "";
+        setIncoming(0);
+        if (!reduced()) run(song, [{ transform: `translateX(${-dir * 48}px)`, opacity: 0 }, { transform: "none", opacity: 1 }], 220, { easing: EASE });
+      };
+      clearTimeout(back.current);
+      back.current = setTimeout(comeBack, 1500);
+      void Promise.resolve(outcome === "next" ? o.current.next() : o.current.previous())
+        .catch(() => undefined)
+        .then(() => {
+          clearTimeout(back.current);
+          // A moment for the new song's state to arrive before deciding it didn't change.
+          back.current = setTimeout(comeBack, 250);
+        });
       return;
     }
     if (song && song.style.transform) {
@@ -133,7 +144,8 @@ export function useMiniSwipe(opts: {
 
   return {
     onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
-      if (p.current || (e.pointerType === "mouse" && e.button !== 0)) return;
+      // A new first finger takes over from a press that never ended (its node went away mid-press).
+      if ((p.current && !e.isPrimary) || (e.pointerType === "mouse" && e.button !== 0)) return;
       p.current = { id: e.pointerId, x0: e.clientX, y0: e.clientY, axis: null, dx: 0, dy: 0, last: { x: e.clientX, y: e.clientY, t: now() }, v: { x: 0, y: 0 } };
     },
     onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {

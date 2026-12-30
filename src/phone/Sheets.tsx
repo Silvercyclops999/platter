@@ -361,6 +361,7 @@ export function QueueSheet() {
   };
   const { drag, handle } = useListDrag({
     scroller,
+    keys: () => upcoming.map((u) => u.itemId),
     rows: () => [...(panel.current?.querySelectorAll<HTMLElement>("[data-queue-row]") ?? [])],
     target: (from, mid, moved, mids) => {
       // Measured where the rows sit (the headings between them); without a layout, by whole rows.

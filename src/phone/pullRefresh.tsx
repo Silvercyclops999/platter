@@ -27,6 +27,9 @@ export function pullDistance(dy: number): number {
   return Math.max(0, Math.min(PULL_MAX_PX, dy * PULL_PACE));
 }
 
+/** Where a touch is left alone: what has its own drag. */
+const OWN_PULL = ".ph-lib-index, .ph-handle, .ph-seek, [role=slider], input, textarea, select, [data-no-pull]";
+
 type Phase = "idle" | "pulling" | "armed" | "refreshing" | "settling";
 
 /** Sliding back takes this long. */
@@ -56,8 +59,9 @@ export function usePullRefresh(refresh: () => Promise<unknown>) {
     let g: { x0: number; y0: number; claimed: boolean | null; d: number } | null = null;
     const start = (e: TouchEvent) => {
       const t = e.touches[0];
-      clearTimeout(settleTimer.current);
-      g = !busy.current && t && e.touches.length === 1 && el.scrollTop <= 0 ? { x0: t.clientX, y0: t.clientY, claimed: null, d: 0 } : null;
+      // What has its own drag (the A to Z index, a slider, a handle) never pulls the page.
+      const own = e.target instanceof Element && e.target.closest(OWN_PULL);
+      g = !own && !busy.current && t && e.touches.length === 1 && el.scrollTop <= 0 ? { x0: t.clientX, y0: t.clientY, claimed: null, d: 0 } : null;
     };
     const move = (e: TouchEvent) => {
       const t = e.touches[0];
@@ -71,6 +75,8 @@ export function usePullRefresh(refresh: () => Promise<unknown>) {
           g = null;
           return;
         }
+        // A new pull while the last one slides back carries on from here.
+        clearTimeout(settleTimer.current);
       }
       if (e.cancelable) e.preventDefault();
       const d = pullDistance(dy);

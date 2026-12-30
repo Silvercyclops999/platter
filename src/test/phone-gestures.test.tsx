@@ -274,6 +274,24 @@ describe("pull to refresh", () => {
     await waitFor(() => expect(screen.queryByRole("status", { name: "Refreshing" })).toBeNull(), { timeout: 3000 });
   });
 
+  it("a drag down the A to Z index never refreshes", () => {
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    render(
+      <div>
+        <Page refresh={refresh} />
+      </div>,
+    );
+    const el = screen.getByTestId("page");
+    const index = document.createElement("nav");
+    index.className = "ph-lib-index";
+    el.appendChild(index);
+    touch(index, "touchStart", 100);
+    touch(index, "touchMove", 120);
+    touch(index, "touchMove", 400);
+    touch(index, "touchEnd", 400);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("a refresh that fails still ends (the page stays as it was)", async () => {
     const refresh = vi.fn().mockRejectedValue(new Error("offline"));
     render(<Page refresh={refresh} />);
@@ -321,6 +339,17 @@ describe("the queue's handles", () => {
     down(own, 300, 100, 4);
     moveTo(own, 300, 400, 4);
     up(own, 300, 400, 4);
+    expect(move).toHaveBeenCalledTimes(1);
+    // The song under the finger finishes mid-drag and the list moves up: the drag ends and nothing moves.
+    const next = screen.getByTestId("handle-q2");
+    down(next, 300, 100, 5);
+    moveTo(next, 300, 170, 5);
+    act(() => {
+      const st = { ...s, queue: { ...s.queue, current: item(t[1], 1), nextUp: [item(t[2], 2), item(t[3], 3)] } };
+      usePlayer.setState({ state: st as never, local: st as never });
+    });
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    up(next, 300, 230, 5);
     expect(move).toHaveBeenCalledTimes(1);
   });
 });

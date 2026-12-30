@@ -61,6 +61,8 @@ interface Live {
   mids: number[];
   to: number;
   frame: number;
+  el: HTMLElement;
+  key: string | undefined;
 }
 
 export function useListDrag(opts: {
@@ -74,6 +76,8 @@ export function useListDrag(opts: {
   drop: (from: number, to: number, mid: number) => void;
   /** Where the list shows on screen when bars cover part of the box (client px); the box's own edges otherwise. */
   edges?: () => { top: number; bottom: number };
+  /** Each row's id in list order. When the row under the finger changes or leaves (a song ends), the drag stops. */
+  keys?: () => string[];
 }) {
   const o = useRef(opts);
   o.current = opts;
@@ -92,9 +96,15 @@ export function useListDrag(opts: {
     setDrag({ from: g.from, to, moved });
     return { moved, mid, to };
   };
+  /** The list moved under the drag, or the row went away: the place it would land no longer means anything. */
+  const stale = (g: Live) => !g.el.isConnected || (o.current.keys ? o.current.keys()[g.from] !== g.key : false);
   const tick = () => {
     const g = live.current;
     if (!g) return;
+    if (stale(g)) {
+      stop();
+      return;
+    }
     const box = o.current.scroller();
     if (box) {
       const r = o.current.edges?.() ?? box.getBoundingClientRect();
@@ -138,7 +148,9 @@ export function useListDrag(opts: {
       const mids = rows.map(contentY);
       const own = e.currentTarget.closest("li");
       const mid0 = mids[index] ?? (own ? contentY(own) : e.clientY - top + scroll0);
-      live.current = { id: e.pointerId, from: index, y0: e.clientY, y: e.clientY, scroll0, mid0, mids, to: index, frame: 0 };
+      const el = e.currentTarget;
+      const key = o.current.keys?.()[index];
+      live.current = { id: e.pointerId, from: index, y0: e.clientY, y: e.clientY, scroll0, mid0, mids, to: index, frame: 0, el, key };
       tap("light");
       setDrag({ from: index, to: index, moved: 0 });
       live.current.frame = requestAnimationFrame(tick);
@@ -152,6 +164,10 @@ export function useListDrag(opts: {
     onPointerUp: (e: ReactPointerEvent<HTMLElement>) => {
       const g = live.current;
       if (!g || g.id !== e.pointerId) return;
+      if (stale(g)) {
+        stop();
+        return;
+      }
       g.y = e.clientY;
       const { mid, to } = measure(g);
       stop();

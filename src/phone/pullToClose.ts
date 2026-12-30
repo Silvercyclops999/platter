@@ -13,8 +13,8 @@ import { reduced, release, run } from "./motion";
 
 /** Where a press is left alone: what has its own drag. */
 export const OWN_DRAG = ".ph-np__art, .ph-seek, [role=slider], input, textarea, .ph-handle, [data-no-pull]";
-/** The finger moves this far before the pull decides it is one. */
-export const PULL_LOCK_PX = 8;
+/** The finger moves this far before the pull decides it is one (past a tap's wobble, so a tap still lands). */
+export const PULL_LOCK_PX = 12;
 /** A short pull springs back in this long. */
 const SNAP_MS = 220;
 
@@ -42,7 +42,9 @@ export function usePullToClose(screen: RefObject<HTMLElement | null>, scroller: 
     let g: { id: number; x0: number; y0: number; top: number; claimed: boolean | null; dy: number; vy: number; lastY: number; lastT: number } | null = null;
     const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
     const down = (e: PointerEvent) => {
-      if (g || (e.pointerType === "mouse" && e.button !== 0)) return;
+      // A new first finger takes over from a press that never ended.
+      if ((g && !e.isPrimary) || (e.pointerType === "mouse" && e.button !== 0)) return;
+      g = null;
       if (e.target instanceof Element && e.target.closest(OWN_DRAG)) return;
       g = { id: e.pointerId, x0: e.clientX, y0: e.clientY, top: box.scrollTop, claimed: null, dy: 0, vy: 0, lastY: e.clientY, lastT: now() };
     };

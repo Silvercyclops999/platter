@@ -39,8 +39,8 @@ export function MiniPlayer() {
     box: () => box.current,
     song: () => song.current,
     songKey: queueKey,
-    next: () => (tap("selection"), void player.next()),
-    previous: () => (tap("selection"), void player.previous()),
+    next: () => (tap("selection"), player.next()),
+    previous: () => (tap("selection"), player.previous()),
     open: phone.openPlayer,
   });
   if (coming) return <MiniGetting tap={coming} meanwhile={track ? { title: track.title, playing } : null} />;

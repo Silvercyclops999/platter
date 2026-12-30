@@ -71,6 +71,8 @@
 /* Pull to refresh: the page's own pull stands in for the system's bounce at the top. */
 .ph-page.can-refresh { overscroll-behavior-y: none; }
 .ph-page.is-pulling > :not(.ph-pull) { translate: 0 var(--ph-pull, 0px); transition: translate 280ms var(--ph-ease); }
+/* The A to Z index is fixed to the screen; inside a moving page it would jump, so it steps away until the page is back. */
+.ph-page.is-pulling .ph-lib-index { visibility: hidden; }
 .ph-page.is-following > :not(.ph-pull) { transition: none; }
 .ph-pull { position: absolute; left: 0; right: 0; top: calc(var(--ph-safe-top) + 10px); display: flex; justify-content: center; color: var(--color-text-secondary); pointer-events: none; }
 .ph-pull.is-armed, .ph-pull.is-refreshing { color: var(--color-accent); }

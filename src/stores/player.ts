@@ -489,7 +489,8 @@ export const player = {
     if (guestLive()) {
       const q = usePlayer.getState().state?.queue;
       const from = q ? [...q.userQueue, ...q.nextUp].findIndex((i) => i.itemId === itemId) : -1;
-      // There the place counts in the whole list (queued songs first).
+      // There the place counts in the whole list (queued songs first). The host
+      // moves it as a queued song, so the album songs it passes join the queue too.
       const to = nextUp && q && from >= q.userQueue.length ? q.userQueue.length + toIndex : toIndex;
       return from < 0 ? Promise.resolve() : controlSession({ op: "move", from, to });
     }

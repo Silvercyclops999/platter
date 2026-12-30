@@ -300,8 +300,10 @@ function SongList({
   empty?: string;
 }) {
   const [genre, setGenre] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
+  const [editOn, setEditing] = useState(false);
   const canEdit = !!reorder && tracks.length > 1;
+  // Down to one song, there is nothing to move: Edit ends by itself.
+  const editing = editOn && canEdit;
   const genres = useMemo(() => topGenres(tracks), [tracks]);
   const rows = useMemo(() => tracks.map((t, i) => ({ t, i })).filter(({ t }) => !genre || (t.genres ?? []).includes(genre)), [tracks, genre]);
   const total = tracks.reduce((n, t) => n + t.durationMs, 0);
@@ -399,7 +401,15 @@ function SongList({
  */
 function EditRows({ tracks, reorder }: { tracks: Track[]; reorder: (from: number, to: number) => void }) {
   const list = useRef<HTMLUListElement>(null);
+  // A row keeps its key when it moves (a song in twice is told apart by which copy it is), so focus stays on it.
+  const seen = new Map<string, number>();
+  const keys = tracks.map((t) => {
+    const n = seen.get(t.id) ?? 0;
+    seen.set(t.id, n + 1);
+    return `${t.id}:${n}`;
+  });
   const { drag, handle } = useListDrag({
+    keys: () => keys,
     scroller: () => list.current?.closest<HTMLElement>(".ph-page") ?? null,
     target: (from, _mid, movedPx) => evenTarget(from, movedPx, tracks.length, SONG_ROW_PX),
     // Between the bar at the top and the player and tabs at the bottom.
@@ -422,7 +432,7 @@ function EditRows({ tracks, reorder }: { tracks: Track[]; reorder: (from: number
         const dragging = drag?.from === i;
         return (
           <li
-            key={`${t.id}:${i}`}
+            key={keys[i]}
             className={`ph-song ph-song--edit ${dragging ? "is-dragging" : ""} ${drag && !dragging ? "is-making-room" : ""}`}
             style={shift ? { transform: `translateY(${shift}px)` } : undefined}
           >
