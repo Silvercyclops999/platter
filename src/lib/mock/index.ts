@@ -4884,8 +4884,8 @@ export class MockBackend implements Backend {
   bringLeaving(target: string, remove: boolean) {
     return this.delay(() => this.bring.settle(target, remove, this.bringReady()));
   }
-  bringGet(keys: string[] | null) {
-    return this.delay(() => this.bring.get(keys, this.bringReady()));
+  bringGet(keys: string[] | null, singles = false) {
+    return this.delay(() => this.bring.get(keys, singles, this.bringReady()));
   }
   bringLidarrGuesses() {
     return this.delay(() => ["http://10.20.30.40:8686", "http://localhost:8686"]);

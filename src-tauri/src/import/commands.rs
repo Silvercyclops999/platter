@@ -306,10 +306,18 @@ pub async fn bring_adopt(bring: State<'_, super::bring::Bring>, source: String) 
     bring.adopt(&source).await
 }
 
-/// Step 3: get the albums (every one not asked for yet, or those named).
+/// Step 3: get the albums not asked for yet: the ones that go first, with
+/// `singles` the ones wanted for one song, or those named.
 #[tauri::command]
-pub async fn bring_get(bring: State<'_, super::bring::Bring>, keys: Option<Vec<String>>) -> AppResult<super::bring::BringStatus> {
-    bring.get(keys).await
+pub async fn bring_get(bring: State<'_, super::bring::Bring>, keys: Option<Vec<String>>, singles: Option<bool>) -> AppResult<super::bring::BringStatus> {
+    use super::bring::Ask;
+    bring
+        .get(match keys {
+            Some(k) => Ask::These(k),
+            None if singles.unwrap_or(false) => Ask::Singles,
+            None => Ask::Main,
+        })
+        .await
 }
 
 /// Songs that left one of the account's lists, waiting for a yes or a no.

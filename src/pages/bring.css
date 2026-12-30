@@ -79,6 +79,96 @@
   justify-self: stretch;
 }
 
+.bring-pace {
+  margin: 0 0 var(--space-6);
+}
+
+/* What's here and what isn't, a line for each kind of music */
+.bring-kinds {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 720px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bring-kind {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 6px var(--space-3);
+}
+.bring-kind__label {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-md);
+}
+.bring-kind__value {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+.bring-kind__bar {
+  grid-column: 1 / -1;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-ink) 12%, transparent);
+}
+.bring-kind__bar > span {
+  display: block;
+  height: 100%;
+  background: var(--color-accent);
+  transform-origin: left;
+}
+.bring-kind__note {
+  grid-column: 1 / -1;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+}
+.bring-kinds__more {
+  margin: var(--space-4) 0 0;
+}
+
+/* A list folded behind its heading */
+.bring-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.bring-fold:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 4px;
+  border-radius: var(--radius-row);
+}
+.bring-fold__count {
+  font-family: var(--font-family);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-regular);
+}
+.bring-fold__icon {
+  color: var(--color-text-secondary);
+  transition: transform var(--motion-quick) var(--motion-easing);
+}
+.bring-fold[aria-expanded="true"] .bring-fold__icon {
+  transform: rotate(180deg);
+}
+.bring-fold__action {
+  margin-bottom: var(--space-3);
+}
+.bring-more {
+  margin-top: var(--space-2);
+}
+@media (prefers-reduced-motion: reduce) {
+  .bring-fold__icon {
+    transition: none;
+  }
+}
+
 /* Rows: the track table's rhythm (56 px, 40 px art, title over a muted line). */
 .bring-rows {
   display: grid;
@@ -259,6 +349,9 @@
   .bring-album__state {
     grid-column: 2;
     grid-row: 2;
+  }
+  .bring-album__state:empty {
+    display: none;
   }
   .bring-album > .btn,
   .bring-album__end {

@@ -1315,7 +1315,8 @@ export interface Backend {
   /** Bring over a source imported another way (the connected account). */
   bringAdopt(source: ImportSourceId): Promise<BringStatus>;
   /** Get the albums through Lidarr: every one not asked for yet, or those named. */
-  bringGet(keys: string[] | null): Promise<BringStatus>;
+  /** The albums named, or every one that goes first; with `singles`, the ones wanted for one song. */
+  bringGet(keys: string[] | null, singles?: boolean): Promise<BringStatus>;
   /** Songs that left one of the account's lists: take them off here, or keep them for good. */
   bringLeaving(target: string, remove: boolean): Promise<BringStatus>;
   /** Where Lidarr probably is, best first. */
@@ -1899,7 +1900,7 @@ export function createTauriBackend(): Backend {
     bringRead: (path) => call("bring_read", { path }),
     bringReadDropped: (bytes, name) => invokeRaw("bring_read_dropped", bytes, { "x-file-name": encodeURIComponent(name) }),
     bringAdopt: (source) => call("bring_adopt", { source }),
-    bringGet: (keys) => call("bring_get", { keys }),
+    bringGet: (keys, singles) => call("bring_get", { keys, singles: singles ?? false }),
     bringLeaving: (target, remove) => call("bring_leaving", { target, remove }),
     bringLidarrGuesses: () => call("bring_lidarr_guesses"),
     bringWaitingRows: (playlistId) => call("bring_waiting_rows", { playlistId }),

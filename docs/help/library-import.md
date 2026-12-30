@@ -105,6 +105,14 @@ Turn it on in Settings, Integrations, Library import, under the Played a lot row
 
 Bring in my listening runs while Platter is open. With a [Platter Bridge](https://github.com/Silvercyclops999/platter/blob/main/docs/BRIDGE.md) paired, your computer hands the waves to the Bridge, so they carry on while your computers are off, and the card says "Running on your Bridge". The Bridge gets only the albums still to ask for and how many plays each has, never your listening history.
 
+## Bring music over
+
+Bring in music from another app, in the + menu of Your Library, does all of this on one page. Your likes and playlists come over at once, for the songs you have. In your library shows how far along you are: liked songs, playlist songs, saved albums, the artists you follow and your listening history.
+
+With [Lidarr](lidarr.md) set up, the big button gets the albums you're missing. It asks for the ones you saved and the ones with two or more songs you want, most loved first, a few a day. The line under the button says how long that takes. Nothing is asked for until you press it.
+
+Albums you'd only get for one song wait under For one song each, with a button of their own. Left out lists albums by artists you protected or blocked in Lidarr. You can still get a protected artist's album from there, one at a time. If you take an album off the queue, Platter doesn't ask for it again unless you do.
+
 ## Importing again or removing
 
 Importing from the same service again updates what's there instead of adding a second copy. Playlists with the same name are replaced and your decisions stay. **Remove imported data** forgets everything from that service, plays included.
