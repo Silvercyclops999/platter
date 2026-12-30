@@ -8,6 +8,7 @@
 
 use super::Lidarr;
 use super::api::{HistoryItem, QueueItem};
+use super::recover::CLOCK_SLACK_S;
 use super::request::{RETRY_EVERY, RequestRecord};
 use super::write::LidarrWriter;
 use crate::error::AppResult;
@@ -17,8 +18,6 @@ use crate::jellyfin::types::unix_s;
 pub const MAX_CLEARS: usize = 3;
 /// Clears that don't go out in a row before Platter leaves it to the user.
 pub const MAX_CLEAR_FAILS: u32 = 3;
-/// How far apart the device's and Lidarr's clocks may be.
-const CLOCK_SLACK_S: i64 = 60;
 
 /// What happened to a download Lidarr couldn't import.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,18 +32,12 @@ pub enum Cleared {
     No(String),
 }
 
-/// Lidarr's queue without the downloads Platter cleared: Lidarr can list
-/// one a little longer, or again with a failed state.
-pub fn without_cleared(queue: &[QueueItem], cleared: &[String]) -> Vec<QueueItem> {
-    queue.iter().filter(|q| !q.download_id.as_ref().is_some_and(|d| cleared.contains(d))).cloned().collect()
-}
-
 /// A download Lidarr couldn't import is this request's to clear only when
 /// Platter added the album and Lidarr got the download after the request
 /// went out (its time in the queue, or its grab in history). One the user
 /// started before, or one Lidarr can't tell apart, is never touched.
 pub fn ours(r: &RequestRecord, q: &QueueItem, history: &[HistoryItem]) -> bool {
-    if r.already_in_lidarr || q.id.is_none() {
+    if r.already_in_lidarr || r.had || q.id.is_none() {
         return false;
     }
     let Some(dl) = q.download_id.as_deref().filter(|d| !d.trim().is_empty()) else { return false };

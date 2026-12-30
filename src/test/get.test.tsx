@@ -71,7 +71,7 @@ describe("one-click Get", () => {
     await userEvent.click(await getOnAlbumPage());
     expect(screen.getByText("Checking")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Undo Get Low Tide Radio" })).toBeInTheDocument();
-    expect(await screen.findByText("Looking on your indexers", {}, AFTER_UNDO)).toBeInTheDocument();
+    expect(await screen.findByText("Looking for a copy", {}, AFTER_UNDO)).toBeInTheDocument();
     expect(get).toHaveBeenCalledWith(expect.objectContaining({ releaseGroupId: LOW_TIDE, artist: "Cold Coast", artistMbid: COLD }));
     expect(screen.queryByRole("dialog"), "no dialog when nothing needs you").toBeNull();
 
@@ -85,6 +85,21 @@ describe("one-click Get", () => {
       await act(() => refreshRequests());
       expect(await screen.findByText(label, {}, SLOW)).toBeInTheDocument();
     }
+  });
+
+  it("says why when it waits for something time fixes", async () => {
+    await userEvent.click(await getOnAlbumPage());
+    await screen.findByText("Looking for a copy", {}, AFTER_UNDO);
+    const listed = "Lidarr's catalog doesn't list this one yet.";
+    mock.lidarr.advance(LOW_TIDE, "queued", null, listed, { waitUntil: 1 });
+    await act(() => refreshRequests());
+    expect(await screen.findByText("Not listed yet", {}, SLOW)).toBeInTheDocument();
+    expect(screen.getByText(listed)).toBeInTheDocument();
+    const day = "Comes out January 22. Platter gets it then.";
+    mock.lidarr.advance(LOW_TIDE, "searching", null, day, { waitUntil: null, comesOut: 1 });
+    await act(() => refreshRequests());
+    expect(await screen.findByText("Not out yet", {}, SLOW)).toBeInTheDocument();
+    expect(screen.getByText(day)).toBeInTheDocument();
   });
 
   it("can be undone before anything is sent", async () => {
@@ -104,7 +119,7 @@ describe("one-click Get", () => {
     const field = await within(dialog).findByLabelText(/Type the album's name/, {}, SLOW);
     await userEvent.type(field, "Low Tide Radio");
     await userEvent.click(within(dialog).getByRole("button", { name: "Request" }));
-    expect(await screen.findByText("Looking on your indexers", {}, SLOW)).toBeInTheDocument();
+    expect(await screen.findByText("Looking for a copy", {}, SLOW)).toBeInTheDocument();
   });
 
   it("says Needs you with the reason when a check says no, and the dialog shows it", async () => {
@@ -117,12 +132,12 @@ describe("one-click Get", () => {
 
   it("Not found yet offers Search again and another edition", async () => {
     await userEvent.click(await getOnAlbumPage());
-    await screen.findByText("Looking on your indexers", {}, AFTER_UNDO);
+    await screen.findByText("Looking for a copy", {}, AFTER_UNDO);
     mock.lidarr.advance(LOW_TIDE, "notFound");
     await act(() => refreshRequests());
     expect(await screen.findByText("Not found yet", {}, SLOW)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Search again for Low Tide Radio" }));
-    expect(await screen.findByText("Looking on your indexers", {}, SLOW)).toBeInTheDocument();
+    expect(await screen.findByText("Looking for a copy", {}, SLOW)).toBeInTheDocument();
     expect(mock.lidarr.searchesAgain).toHaveLength(1);
     mock.lidarr.advance(LOW_TIDE, "notFound");
     await act(() => refreshRequests());
@@ -132,7 +147,7 @@ describe("one-click Get", () => {
 
   it("says on the row when Lidarr couldn't import a copy, and when it didn't come through", async () => {
     await userEvent.click(await getOnAlbumPage());
-    await screen.findByText("Looking on your indexers", {}, AFTER_UNDO);
+    await screen.findByText("Looking for a copy", {}, AFTER_UNDO);
     const retry = "The copy Lidarr got couldn't be imported (has missing tracks). Platter cleared it and is looking for another.";
     mock.lidarr.advance(LOW_TIDE, "searching", null, retry);
     await act(() => refreshRequests());

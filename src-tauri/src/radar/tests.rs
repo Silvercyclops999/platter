@@ -147,6 +147,10 @@ impl RadarLidarr for FakeLidarr {
             clear_fails: 0,
             clear_after: None,
             wait_until: None,
+            bad: Vec::new(),
+            stuck_since: None,
+            had: false,
+            comes_out: None,
         };
         self.list.lock().push(r.clone());
         Ok(r)
@@ -535,6 +539,21 @@ async fn only_one_device_asks_and_a_new_claim_waits_for_the_next_pass() {
 }
 
 #[tokio::test]
+async fn an_album_announced_before_the_follow_and_out_after_it_is_got_too() {
+    let r = auto_rig();
+    let found = answer(vec![album(20, "Paper Moon", -10), album(21, "Old Moon", 10)]);
+    r.mb.route("/release-group?query=", Some(found));
+    let o = r.radar.check().await.unwrap();
+    assert!(o.new.is_empty(), "a first look announces nothing");
+    let asked: Vec<String> = o.auto.iter().map(|x| x.title.clone()).collect();
+    assert_eq!(asked, vec!["Paper Moon"], "the one still to come, not the one already out");
+    // Its day comes and goes: never asked for twice, and the old one stays out.
+    r.later(20 * DAY);
+    assert!(r.radar.check().await.unwrap().auto.is_empty());
+    assert_eq!(r.lidarr.list.lock().len(), 1);
+}
+
+#[tokio::test]
 async fn singles_too_just_show_and_releases_found_before_the_follow() {
     let r = auto_rig();
     r.top.0.lock().push(RadarArtist { id: Some("ar3".into()), name: "Cold Coast".into() });
@@ -695,6 +714,10 @@ fn summary_texts() {
         clear_fails: 0,
         clear_after: None,
         wait_until: None,
+        bad: Vec::new(),
+        stuck_since: None,
+        had: false,
+        comes_out: None,
     };
     assert_eq!(summary(&[], 0, 3), None);
     assert_eq!(summary(&[], 2, 3).unwrap().1, "2 more wait for tomorrow (up to 3 a day).");

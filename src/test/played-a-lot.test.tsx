@@ -246,7 +246,7 @@ describe("requesting from Played a lot", () => {
     // The first request ever needs the album's name typed.
     await user.type(within(dialog).getByRole("textbox"), "Low Water");
     await user.click(within(dialog).getByRole("button", { name: /^Request/ }));
-    await waitFor(() => expect(within(rows()[0]).getByText("Looking on your indexers")).toBeInTheDocument());
+    await waitFor(() => expect(within(rows()[0]).getByText("Looking for a copy")).toBeInTheDocument());
     expect(mock.lidarr.list()[0].title).toBe("Low Water");
   });
 
@@ -269,7 +269,7 @@ describe("requesting from Played a lot", () => {
     await waitFor(() => expect(rows()).toHaveLength(6));
     // Field Notes shows its request already.
     const field = rows().find((r) => r.getAttribute("aria-label") === "Field Notes by Osa Lind")!;
-    expect(within(field).getByText("Looking on your indexers")).toBeInTheDocument();
+    expect(within(field).getByText("Looking for a copy")).toBeInTheDocument();
     fireEvent.click(within(rows()[1]).getByRole("checkbox", { name: "Pick Neon Driveway to request" }));
     fireEvent.click(within(rows()[2]).getByRole("checkbox", { name: "Pick Thin Ice Waltz to request" }));
     fireEvent.click(within(rows()[4]).getByRole("checkbox", { name: "Pick Glass Orchard to request" }));
@@ -285,7 +285,7 @@ describe("requesting from Played a lot", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(batch).toHaveBeenCalledTimes(1);
     expect(batch.mock.calls[0][0].map((i) => i.title)).toEqual(["Night Errands", "Winter Rooms"]);
-    await waitFor(() => expect(within(rows()[1]).getByText("Looking on your indexers")).toBeInTheDocument());
+    await waitFor(() => expect(within(rows()[1]).getByText("Looking for a copy")).toBeInTheDocument());
     expect(toasts().some((t) => t.message === "Requested 2 albums from Lidarr")).toBe(true);
   });
 

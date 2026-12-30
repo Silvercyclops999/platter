@@ -150,6 +150,8 @@ pub struct DeviceSync {
     pub wire: Arc<Wire>,
     timing: Timing,
     paths: Mutex<HashMap<String, PathState>>,
+    /// When each device last answered on the local network.
+    pub(super) lan_at: Mutex<HashMap<String, std::time::Instant>>,
     tasks: Mutex<HashMap<String, LinkTasks>>,
     lan: RwLock<Option<Arc<dyn LanSend>>>,
     /// One answer to a request from the local network at a time, per link.
@@ -202,6 +204,7 @@ impl DeviceSync {
             wire,
             timing,
             paths: Mutex::default(),
+            lan_at: Mutex::default(),
             tasks: Mutex::default(),
             lan: RwLock::default(),
             replies: Mutex::default(),
@@ -342,6 +345,7 @@ impl DeviceSync {
     /// The other device answered on the local network.
     pub(crate) fn lan_ok(&self, link_id: &str) {
         self.set_path(link_id, PathState::Ok);
+        self.lan_at.lock().insert(link_id.to_string(), std::time::Instant::now());
     }
 
     fn set_path(&self, id: &str, s: PathState) {

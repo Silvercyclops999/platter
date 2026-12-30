@@ -10,13 +10,15 @@ use serde::Serialize;
 
 use super::run::{DeviceSync, PathState, RELAY_MAX};
 use crate::error::{AppError, AppResult};
-use crate::homeside::computer::ComputerRoute;
+use crate::homeside::computer::{ComputerRoute, wait_for};
 use crate::homeside::link::{self, Link};
-use crate::homeside::route::ANSWER_WAIT;
 use crate::homeside::wire::Msg;
 use crate::lidarr::api::LidarrRoute;
 use crate::remote::peer::client::PeerError;
 use crate::remote::peer::sync::{LanBody, PATH_SYNC_ENTRIES};
+
+/// How long a device counts as on this network after it last answered there.
+const NEAR_FOR: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Answers taken from one reply on the local network at most.
 const REPLY_MAX: usize = 64;
@@ -115,11 +117,18 @@ impl DeviceSync {
         }
     }
 
+    /// Whether a device answered on the local network lately.
+    fn near(&self, link_id: &str) -> bool {
+        self.lan_at.lock().get(link_id).is_some_and(|t| t.elapsed() < NEAR_FOR)
+    }
+
     /// The route through the best computer that's on now.
     pub fn computer_route(self: &Arc<Self>) -> Option<Arc<dyn LidarrRoute>> {
         let best = self.home_computers().into_iter().find(|c| c.on)?;
         let link = self.wire.links.link(&best.id)?;
-        Some(Arc::new(ComputerRoute { sync: self.clone(), link, name: best.name }))
+        let asks = self.peer.seen(&best.id).unwrap_or_default().lidarr_asks;
+        let near = self.near(&best.id);
+        Some(Arc::new(ComputerRoute { sync: self.clone(), link, name: best.name, asks, near }))
     }
 
     /// Send one Lidarr request to the computer on `link`. Its answer comes
@@ -136,7 +145,7 @@ impl DeviceSync {
                 let _one = lock.lock().await;
                 let frames = self.wire.seal_lan(link, &msg, false)?;
                 let body = LanBody { link: link.id.clone(), msgs: vec![frames] };
-                let r = lan.post_wait(&device, PATH_SYNC_ENTRIES, &body, ANSWER_WAIT).await;
+                let r = lan.post_wait(&device, PATH_SYNC_ENTRIES, &body, wait_for(&msg)).await;
                 let mut follow = Vec::new();
                 if let Ok(reply) = &r {
                     for frames in reply.msgs.iter().take(REPLY_MAX) {
@@ -168,6 +177,7 @@ impl DeviceSync {
         if link::packed_len(&msg) > RELAY_MAX {
             return Err(AppError::Invalid("That's too much to send through the relay at once.".into()));
         }
+        self.lan_at.lock().remove(&link.id);
         match self.wire.send(link, &msg).await {
             Ok(()) => Ok(()),
             Err(e) => {

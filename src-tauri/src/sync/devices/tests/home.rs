@@ -346,8 +346,18 @@ async fn a_phone_reaches_lidarr_through_the_computer_on_the_local_network() {
     assert_eq!(client.route(), crate::lidarr::api::Route::Computer);
     assert!(web.log.lock().is_empty(), "the phone itself asked nobody");
 
+    // It said it does whole jobs, and one message says where an album stands.
+    c.web.route("/api/v1/album", None, 200, "[]");
+    assert!(route.whole_asks());
+    let look = crate::lidarr::homeask::HomeAsk::Look { album_id: 1, release_group_id: "rg".into() };
+    let r = route.ask(&look).await.unwrap().unwrap();
+    let standing: crate::lidarr::homeask::Standing = serde_json::from_slice(&r.body).unwrap();
+    assert!(standing.album.is_none());
+    assert!(web.log.lock().is_empty(), "the phone itself asked nobody");
+
     // Turned off on the computer: a plain refusal.
     c.on.store(false, Ordering::SeqCst);
+    assert!(route.ask(&look).await.unwrap().unwrap_err().to_string().contains("Let my other devices use Lidarr"));
     let e = crate::lidarr::api::LidarrGet::get(route.as_ref(), "/system/status", &[]).await.unwrap_err();
     assert!(e.to_string().contains("Let my other devices use Lidarr"), "{e}");
 }
@@ -366,7 +376,11 @@ async fn away_from_home_the_request_goes_through_the_relay_sealed() {
     let route = phone.sync.computer_route().unwrap();
     let r = crate::lidarr::api::LidarrGet::get(route.as_ref(), "/artist", &[]).await.unwrap();
     assert!(String::from_utf8_lossy(&r.body).contains("Northlight"));
+    c.web.route("/api/v1/album", None, 200, "[]");
+    let look = crate::lidarr::homeask::HomeAsk::Look { album_id: 1, release_group_id: "rg-in-the-clear".into() };
+    assert_eq!(route.ask(&look).await.unwrap().unwrap().status, 200);
     for m in ntfy.published() {
+        assert!(!m.body.contains("rg-in-the-clear"));
         assert!(m.body.starts_with("1."), "sealed");
         for plain in [KEY, "Northlight", "10.20.30.40", "/artist"] {
             assert!(!m.body.contains(plain) && !m.topic.contains(plain), "{plain} travelled in the clear");

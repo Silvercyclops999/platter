@@ -62,8 +62,8 @@ pub fn map_status(album: &Album, queue: &[QueueItem], history: &[HistoryItem]) -
     if let Some(q) = queue.iter().find(|q| mine(q.album_id)) {
         let state = q.tracked_download_state.as_deref().unwrap_or_default().to_ascii_lowercase();
         // Lidarr won't try an import that failed again: it's failed, not importing.
-        let failed = q.status.eq_ignore_ascii_case("failed") || state.starts_with("failed") || state == "importfailed";
-        let importing = matches!(state.as_str(), "importpending" | "importing" | "imported") || q.status.eq_ignore_ascii_case("completed");
+        let failed = q.download_failed() || q.import_failed();
+        let importing = matches!(state.as_str(), "importpending" | "importing" | "importblocked" | "imported") || q.status.eq_ignore_ascii_case("completed");
         return if failed {
             RequestState::Failed
         } else if importing {
@@ -75,7 +75,7 @@ pub fn map_status(album: &Album, queue: &[QueueItem], history: &[HistoryItem]) -
     for h in history.iter().filter(|h| h.album_id.is_none() || mine(h.album_id)) {
         match h.event_type.as_str() {
             "downloadImported" | "trackFileImported" => return RequestState::Imported,
-            "downloadFailed" | "albumImportIncomplete" | "importFailed" => return RequestState::Failed,
+            "downloadFailed" | "albumImportIncomplete" | "importFailed" | "downloadIgnored" => return RequestState::Failed,
             "grabbed" => return RequestState::Downloading,
             _ => {}
         }
@@ -114,7 +114,11 @@ mod tests {
         assert_eq!(map_status(&album(true, 0, 10), &[q("downloading", "importing")], &[]), RequestState::Importing);
         assert_eq!(map_status(&album(true, 0, 10), &[q("failed", "failedPending")], &[]), RequestState::Failed);
         assert_eq!(map_status(&album(true, 0, 10), &[q("completed", "importFailed")], &[]), RequestState::Failed, "not importing forever");
+        assert_eq!(map_status(&album(true, 0, 10), &[q("failed", "downloadFailed")], &[]), RequestState::Failed);
+        assert_eq!(map_status(&album(true, 0, 10), &[q("downloading", "downloadFailedPending")], &[]), RequestState::Failed);
+        assert_eq!(map_status(&album(true, 0, 10), &[q("completed", "importBlocked")], &[]), RequestState::Importing);
         assert_eq!(map_status(&album(true, 0, 10), &[], &[h("grabbed")]), RequestState::Downloading);
+        assert_eq!(map_status(&album(true, 0, 10), &[], &[h("downloadIgnored"), h("grabbed")]), RequestState::Failed, "taken out of the queue");
         assert_eq!(map_status(&album(true, 0, 10), &[], &[h("downloadFailed"), h("grabbed")]), RequestState::Failed);
         assert_eq!(map_status(&album(true, 0, 10), &[], &[h("downloadImported"), h("grabbed")]), RequestState::Imported);
         assert_eq!(map_status(&album(true, 10, 10), &[q("downloading", "downloading")], &[]), RequestState::Imported, "files win");

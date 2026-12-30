@@ -21,14 +21,15 @@ export function getting(t: Tap | null | undefined): t is Tap {
 }
 
 /** The line in place of the seek bar. */
-export function gettingLabel(phase: TapPhase, progress: number | null): string {
+export function gettingLabel(phase: TapPhase, progress: number | null, message: string | null = null): string {
   switch (phase) {
     case "searching":
       return "Searching";
     case "downloading":
       return progress != null ? `Downloading ${progress}%` : "Downloading";
     case "waiting":
-      return "Not found yet";
+      if (message?.startsWith("Comes out")) return "Not out yet";
+      return !message || /^(Nobody|Nothing|Every copy)/.test(message) ? "Not found yet" : "Waiting";
     case "importing":
       return "Ready in a moment";
     case "playing":
@@ -37,6 +38,11 @@ export function gettingLabel(phase: TapPhase, progress: number | null): string {
     case "failed":
       return "Didn't come through";
   }
+}
+
+/** Nothing moves until something changes, so the line can be put away. */
+export function stuck(t: Tap): boolean {
+  return t.phase === "waiting" || t.phase === "failed";
 }
 
 /** How far the line is filled, 0 to 1. */
@@ -62,7 +68,7 @@ const told = new Map<string, Set<string>>();
 /** A notice when a tap fails or Platter starts over with another copy, once each. */
 function tell(t: Tap) {
   if (!t.message) return;
-  const kind = t.phase === "failed" ? "failed" : /couldn't be imported/.test(t.message) && t.phase === "searching" ? "retry" : null;
+  const kind = t.phase === "failed" ? "failed" : /couldn't be imported|copy was broken/.test(t.message) && t.phase === "searching" ? "retry" : null;
   const seen = told.get(t.id) ?? new Set<string>();
   if (!kind || seen.has(kind)) return;
   if (kind === "failed") toast.error(`${t.title} didn't come through. ${t.message}`);
@@ -91,6 +97,30 @@ export function dismissTap() {
   useTaps.setState({ current: null });
 }
 
+let sent = 0;
+const SENDING = "sending-";
+
+/** A tap as it shows while the core is still answering. */
+function sending(input: TapInput): Tap {
+  sent += 1;
+  return {
+    id: `${SENDING}${sent}`,
+    title: input.title,
+    artist: input.artist,
+    album: input.album ?? "",
+    releaseGroupId: input.releaseGroupId ?? "",
+    thumb: input.thumb ?? null,
+    durationMs: input.durationMs ?? null,
+    phase: "searching",
+    progress: null,
+    message: null,
+    requestId: "",
+    timings: { foundMs: null, downloadedMs: null, playingMs: null, inLibraryMs: null },
+    wanted: true,
+    fromDownload: false,
+  };
+}
+
 const errText = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as AppError).message) : "");
 
 /**
@@ -101,9 +131,18 @@ const errText = (e: unknown) => (e && typeof e === "object" && "message" in e ? 
  */
 export async function tapToPlay(input: TapInput): Promise<TapOutcome | null> {
   followTaps();
+  // Shown at once: every check runs before the core answers, which takes a
+  // few seconds (longer away from home).
+  const before = useTaps.getState().current;
+  const early = sending(input);
+  useTaps.setState({ current: early });
+  const putBack = () => {
+    if (useTaps.getState().current === early) useTaps.setState({ current: before?.id.startsWith(SENDING) ? null : before });
+  };
   try {
     const out = await backend.lidarrTap(input);
     if (out.tap) show(out.tap);
+    putBack();
     if (out.needs?.kind === "requested") {
       // Someone the server is shared with: the tap asked its owner.
       toast.info(`Requested ${input.album ?? input.title}. You'll hear when it's here`);
@@ -111,6 +150,7 @@ export async function tapToPlay(input: TapInput): Promise<TapOutcome | null> {
     }
     return out;
   } catch (e) {
+    putBack();
     toast.error(errText(e) || `Couldn't get ${input.title}. Try again in a moment`);
     return null;
   }

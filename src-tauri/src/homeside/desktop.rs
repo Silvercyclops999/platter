@@ -113,6 +113,9 @@ pub struct Seen {
     /// It can run the daily look for followed artists.
     #[serde(default)]
     pub radar: bool,
+    /// It does a whole Lidarr job in one message.
+    #[serde(default)]
+    pub asks: bool,
     /// Since when (unix s) its lyrics work has waited on a busy server.
     #[serde(default)]
     pub lyrics_busy_since: Option<i64>,
@@ -591,7 +594,8 @@ impl Desktop {
         }
         let now = self.now_s();
         let link = self.wire.links.links().into_iter().find(|l| self.seen(&l.id).last_seen.is_some_and(|t| now - t < ONLINE_S))?;
-        Some(Arc::new(BridgeRoute { wire: self.wire.clone(), link, pending: self.pending.clone() }))
+        let asks = self.seen(&link.id).asks;
+        Some(Arc::new(BridgeRoute { wire: self.wire.clone(), link, pending: self.pending.clone(), asks }))
     }
 
     /// The staging folder the answering Bridge uses.
@@ -870,7 +874,7 @@ impl Desktop {
         let now = self.now_s();
         self.set_seen(&link.id, |s| s.last_seen = Some(now));
         match msg {
-            Msg::Hello { name, version, music, waves, radar, device } => {
+            Msg::Hello { name, version, music, waves, radar, asks, device } => {
                 let mut learned = false;
                 let _ = self.wire.links.update(&link.id, |p| {
                     p.name = name.chars().take(60).collect();
@@ -888,6 +892,7 @@ impl Desktop {
                     s.music = music;
                     s.waves = waves;
                     s.radar = radar;
+                    s.asks = asks;
                 });
                 self.send_config_to(link, true).await;
                 self.flush_entries().await;
@@ -959,7 +964,7 @@ impl Desktop {
                 self.wire.links.unpaired(&link.id);
                 let _ = self.forget(&link.id);
             }
-            Msg::Config(_) | Msg::Get { .. } | Msg::Write { .. } | Msg::WavesPlan(_) | Msg::RadarPlan(_) | Msg::LyricsHave { .. } | Msg::LyricsWant { .. } => {}
+            Msg::Config(_) | Msg::Get { .. } | Msg::Write { .. } | Msg::Ask { .. } | Msg::WavesPlan(_) | Msg::RadarPlan(_) | Msg::LyricsHave { .. } | Msg::LyricsWant { .. } => {}
             // Device link messages and kinds from a newer build.
             Msg::SyncHello(_) | Msg::SyncDiff { .. } | Msg::SyncWant { .. } | Msg::SyncEntries { .. } | Msg::SyncCopyWant { .. } | Msg::SyncCopy { .. } | Msg::SyncBye | Msg::Unknown => {}
         }
