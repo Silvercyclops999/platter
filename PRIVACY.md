@@ -178,8 +178,10 @@ and your own Plex server.
 
 - Hugging Face (huggingface.co), only if you turn on "Transcribe songs
   without lyrics on this computer" and download a speech model. The model
-  file is downloaded once from the whisper.cpp model repository there. The
-  request carries nothing about you or your music.
+  file is downloaded once from the whisper.cpp model repository there, and
+  where the singing can be taken apart from the music (a graphics card, or
+  Platter Bridge with Lyrics for every song on), a second one for that. The
+  requests carry nothing about you or your music.
 
 - GitHub (raw.githubusercontent.com), only when you pick headphones under
   "Headphone correction" in Settings. It downloads that model's profile from

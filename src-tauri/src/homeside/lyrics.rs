@@ -8,8 +8,10 @@
 //! the sync store's `transcripts` namespace, which the Bridge sends to each
 //! paired device (`run::Bridge::flush_entries`). The speech model runs in
 //! the helper process (`platter-bridge --speech-worker`) at the lowest
-//! priority with the Light thread budget, waits while the server is busy,
-//! and rests between songs, as on a computer.
+//! priority with a small thread budget, waits while the server is busy,
+//! and rests between songs, as on a computer. The voice is separated from
+//! the music first, on the processor; a song a device is playing is written
+//! down without that first, and again with it right after.
 //!
 //! What to do: songs the Bridge has no lyrics for, minus the ones a
 //! computer said it has (`Msg::LyricsHave`) and the ones marked here (they
@@ -35,8 +37,8 @@ use crate::lyrics::transcribe::audio::AudioError;
 use crate::lyrics::transcribe::engine::Recognizer;
 use crate::lyrics::transcribe::model::{ModelFetch, ModelKind, ModelStore};
 use crate::lyrics::transcribe::{
-    Conditions, Deps, FailureKind, Official, OtherLyrics, PauseReason, SongAudio, SongReader, TranscribeEvents, TranscribeStatus, Transcriber, gpu, pace,
-    speed,
+    Conditions, Deps, FailureKind, Official, OtherLyrics, PauseReason, SongAudio, SongReader, TranscribeEvents, TranscribeStatus, Transcriber, VoiceDeps,
+    gpu, pace, speed, voice,
 };
 use crate::sync::SyncStore;
 
@@ -72,6 +74,12 @@ pub struct Opts {
     pub utc_offset_s: i64,
     /// Ask LRCLIB too before transcribing.
     pub lrclib: bool,
+}
+
+/// Two threads at night (four for a song someone plays) on a small server,
+/// four on one with cores to spare. Always at the lowest priority.
+pub fn processor_use(cores: usize) -> pace::ProcessorUse {
+    if cores >= 12 { pace::ProcessorUse::Balanced } else { pace::ProcessorUse::Light }
 }
 
 /// Unix seconds now.
@@ -321,6 +329,8 @@ pub struct LyricsDeps {
     pub models: ModelStore,
     pub fetch: Arc<dyn ModelFetch>,
     pub recognizer: Arc<dyn Recognizer>,
+    /// The voice separated from the music (None: songs are heard as they are).
+    pub voice: Option<VoiceDeps>,
     pub songs: Arc<dyn SongReader>,
     pub other: Arc<dyn OtherLyrics>,
     pub pacer: Arc<pace::Pacer>,
@@ -368,8 +378,8 @@ impl BridgeLyrics {
             stale: Arc::new(AtomicBool::new(true)),
             marking: Arc::default(),
         });
-        // The Light budget at the lowest priority, the busy pause on, never "faster while away".
-        d.pacer.set_options(pace::ProcessorUse::Light, true, false);
+        // The busy pause on, never "faster while away".
+        d.pacer.set_options(processor_use(d.pacer.cores()), true, false);
         let t = Transcriber::new(Deps {
             db: d.db.clone(),
             models: d.models,
@@ -382,7 +392,7 @@ impl BridgeLyrics {
             pacer: d.pacer,
             gpu: gpu::Gpu::none(),
             speeds: Arc::new(speed::Speeds::load(None)),
-            voice: None,
+            voice: d.voice,
             setup: Some(crate::lyrics::transcribe::setup::BRIDGE),
         });
         t.set_shared(Arc::new(crate::sync::transcripts::AppShared { store: d.store, db: d.db.clone(), on: Arc::new(AtomicBool::new(true)) }));
@@ -540,7 +550,7 @@ impl BridgeLyrics {
             return 0;
         }
         let s = self.status();
-        if !s.available || s.current.is_some() || s.queued > 0 || s.models.iter().any(|m| m.downloading) || self.download_waiting(&s) {
+        if !s.available || !self.t.only_redoing() || s.models.iter().any(|m| m.downloading) || self.download_waiting(&s) {
             return 0;
         }
         let have = self.have_all();
@@ -705,11 +715,11 @@ pub fn real(
     use crate::lyrics::transcribe::{helper, model};
     let models = ModelStore::new(data.join("models"), model::catalogue(), model::os_free_space());
     let pacer = pace::Pacer::new(Arc::new(pace::SystemSignals::default()), pace::Timing::default());
-    let lowest = {
-        let p = pacer.clone();
-        Arc::new(move || p.light())
-    };
-    let recognizer: Arc<dyn Recognizer> = Arc::new(helper::Helper::new(Arc::new(helper::ProcessLaunch::current()), lowest, helper::IDLE_EXIT));
+    let speech = Arc::new(helper::Helper::new(Arc::new(helper::ProcessLaunch::current()), Arc::new(|| true), helper::IDLE_EXIT));
+    let voice = cfg!(feature = "transcribe").then(|| VoiceDeps {
+        separator: speech.clone(),
+        models: ModelStore::new(data.join("models"), voice::catalogue(), model::os_free_space()),
+    });
     let mounted = music_dir.is_dir();
     let root: MusicRoot = Arc::new(RwLock::new(music_root.unwrap_or_default()));
     let songs: Arc<dyn SongReader> = Arc::new(MountSongs { db: db.clone(), plex_root: root.clone(), mount: music_dir });
@@ -728,7 +738,8 @@ pub fn real(
         store,
         models,
         fetch: Arc::new(model::HttpFetch::new()),
-        recognizer,
+        recognizer: speech,
+        voice,
         songs,
         other,
         pacer,
