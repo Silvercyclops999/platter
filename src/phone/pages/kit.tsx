@@ -14,7 +14,6 @@ import { player, usePlayer } from "../../stores/player";
 import { nav, type Route } from "../../stores/router";
 import { updateSettings, useSettings } from "../../stores/settings";
 import { BackBar, PageLoading } from "./common";
-import "./parity.css";
 
 /** A page opened from another: Back, the title, an optional line under it, then the page. */
 export function PageFrame({

@@ -21,7 +21,6 @@ import { openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
 import { NUDGE_MS, nudgeLyricsOffset, offsetArrived, openWrongLyrics, setLyricsOffset, useWrongLyrics } from "../stores/wrongLyrics";
 import { useTheme } from "../stores/theme";
 import { toast } from "../stores/toasts";
-import "./pages/parity.css";
 import { player, usePlayer } from "../stores/player";
 import { SheetFrame, tap } from "./bits";
 import { useLyricFollow } from "./lyricsFollow";
