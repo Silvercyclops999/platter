@@ -43,7 +43,9 @@ import { PageStack } from "./PageStack";
 import { PhoneRoutePage } from "./routes";
 import { SheetHost } from "./Sheets";
 import { useCarPlaylistOrder } from "./carOrder";
+// The pages' own rules refine these, so they come after.
 import "./phone.css";
+import "./pages/parity.css";
 
 
 const TAB_ICON: Record<PhoneTab, typeof Home> = { home: Home, search: Search, library: Library, you: CircleUserRound };

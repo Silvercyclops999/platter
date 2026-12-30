@@ -5,7 +5,7 @@
 
 /* Action row: play and shuffle on the left, find and sort on the right. */
 .liked__tools { display: flex; align-items: center; gap: var(--space-2); margin-left: auto; }
-.liked__sort { margin-left: 0; }
+.pl-sort.liked__sort { margin-left: 0; }
 .liked__sort-arrows { opacity: 0.7; }
 .liked-find { display: flex; align-items: center; }
 .liked-find.is-open {

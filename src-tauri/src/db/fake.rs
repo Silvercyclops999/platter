@@ -51,6 +51,10 @@ pub struct FakeSource {
     pub panic_history: Mutex<bool>,
     /// Make `playlists` answer an empty list.
     pub no_playlists: Mutex<bool>,
+    /// Kinds whose ids were all listed (`all_ids`), in order.
+    pub id_calls: Mutex<Vec<ItemKind>>,
+    /// Its counts aren't exact (`exact_counts`).
+    pub loose_counts: Mutex<bool>,
 }
 
 impl FakeSource {
@@ -124,7 +128,12 @@ impl LibrarySource for FakeSource {
         }))
     }
 
+    fn exact_counts(&self) -> bool {
+        !*self.loose_counts.lock()
+    }
+
     async fn all_ids(&self, _s: &str, kind: ItemKind) -> AppResult<Vec<String>> {
+        self.id_calls.lock().push(kind);
         let l = self.lib.lock();
         Ok(match kind {
             ItemKind::Artist => l.artists.iter().map(|a| a.id.clone()).collect(),

@@ -13,6 +13,7 @@ import { UserRound } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Art } from "../../components/Art";
 import { backend } from "../../lib/backend";
+import { homeData } from "../../lib/firstHome";
 import { useLoad } from "../../lib/useLoad";
 import { useAppOpenSpeed } from "../../lib/useOpenSpeed";
 import { HOME_FILTERS, gridItems, showsLikedTile, visibleShelves, type HomeFilter } from "../../pages/home";
@@ -36,7 +37,7 @@ import { HomeExplore, HomeMixes } from "./HomeExtras";
 export const PHONE_HOME_SHELVES: readonly HomeShelfId[] = ["recentlyAdded", "topArtists"];
 
 export function PhoneHome() {
-  const { data, error, retry } = useLoad(() => backend.home(), []);
+  const { data, error, retry } = useLoad(homeData, []);
   // Pulled down at the top: ask the server for anything new, then show Home again.
   const pull = usePullRefresh(async () => {
     await backend.syncNow(false).catch(() => undefined);

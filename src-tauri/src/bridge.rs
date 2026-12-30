@@ -221,6 +221,10 @@ impl LibrarySource for PlexLibrary {
         self.client().await?.count(section_id, meta_type(kind)).await
     }
 
+    fn exact_counts(&self) -> bool {
+        true
+    }
+
     async fn artists(&self, section_id: &str, start: u64, size: u64) -> AppResult<Vec<Artist>> {
         Ok(self.client().await?.artists(section_id, start, size).await?.items)
     }

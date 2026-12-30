@@ -31,7 +31,6 @@ import { RowGlyphs, tap } from "../bits";
 import { letterStarts, phoneRows, phoneSubtitle } from "../libraryRows";
 import { VirtualRows } from "../../components/VirtualRows";
 import { VirtualTiles } from "../VirtualTiles";
-import "./parity.css";
 import { phone, usePhoneUi } from "../phoneUi";
 import { nav } from "../../stores/router";
 import { player } from "../../stores/player";

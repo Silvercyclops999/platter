@@ -210,6 +210,82 @@ async fn deletions_are_detected_incrementally_and_on_full_sync() {
     assert_eq!(count(&t.db, "artists"), 2);
 }
 
+/// Opening the app syncs every time, and most times nothing changed: the
+/// server is only asked how many there are, and what's worked out from the
+/// library stays as it is.
+#[tokio::test]
+async fn a_sync_that_finds_nothing_new_does_almost_nothing() {
+    let t = open();
+    let src = Arc::new(FakeSource::new(fake::generated(3, 2, 5)));
+    sync(&t.db, &src, false).await;
+    let derived = |t: &Db| t.db.read(store::derived_current).unwrap();
+    assert!(derived(&t));
+    // A row only a rebuild would remove shows whether one ran.
+    let mark = |t: &Db| {
+        t.db.write(|c| Ok(c.execute("INSERT INTO versions (track_id, group_key, artist_id, status) VALUES ('mark', 'g', 'a', 'released')", [])?)).unwrap()
+    };
+    let marked = |t: &Db| t.db.read(|c| Ok(c.query_row("SELECT count(*) FROM versions WHERE track_id = 'mark'", [], |r| r.get::<_, i64>(0))?)).unwrap() == 1;
+    mark(&t);
+    assert_eq!(sync(&t.db, &src, false).await, SyncOutcome::Incremental { changed: 0, deleted: 0 });
+    assert!(src.id_calls.lock().is_empty(), "the counts matched, so no ids were read");
+    assert!(marked(&t), "nothing was worked out again");
+
+    // A song removed on the server: only the songs are listed, and then
+    // everything follows.
+    let gone = src.lib.lock().tracks.remove(0).id;
+    assert_eq!(sync(&t.db, &src, false).await, SyncOutcome::Incremental { changed: 0, deleted: 1 });
+    assert_eq!(*src.id_calls.lock(), [ItemKind::Track]);
+    assert!(!marked(&t) && derived(&t));
+    let left: i64 = t.db.read(move |c| Ok(c.query_row("SELECT count(*) FROM song_index WHERE track_id = ?1", [gone], |r| r.get(0))?)).unwrap();
+    assert_eq!(left, 0);
+
+    // One replaced by another: the number is the same again, but the new
+    // one is counted here before the comparison.
+    src.id_calls.lock().clear();
+    {
+        let mut l = src.lib.lock();
+        let mut tr = l.tracks.remove(0);
+        tr.id = "9100".into();
+        tr.title = "Better Copy".into();
+        l.updated.insert("9100".into(), now_s());
+        l.tracks.push(tr);
+    }
+    assert_eq!(sync(&t.db, &src, false).await, SyncOutcome::Incremental { changed: 1, deleted: 1 });
+    assert_eq!(*src.id_calls.lock(), [ItemKind::Track]);
+
+    // A write between syncs (a live update) is picked up by the next one.
+    mark(&t);
+    let tr = src.lib.lock().tracks[0].clone();
+    t.db.write(move |c| {
+        let tx = c.transaction()?;
+        store::upsert_tracks(&tx, &[tr], 1)?;
+        tx.commit()?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!derived(&t));
+    sync(&t.db, &src, false).await;
+    assert!(!marked(&t) && derived(&t));
+
+    // A file's tags count too; one that can't be read says nothing new.
+    let tags = crate::tags::FileTags::default();
+    use crate::tags::store::{Status, save};
+    t.db.write(|c| save(c, "/p/none", Status::Failed, &tags, 1)).unwrap();
+    assert!(derived(&t));
+    t.db.write(|c| save(c, "/p/none", Status::Ok, &tags, 1)).unwrap();
+    assert!(!derived(&t));
+    sync(&t.db, &src, false).await;
+    assert!(derived(&t));
+    assert_eq!(t.db.write(|c| crate::tags::store::prune(c)).unwrap(), 1);
+    assert!(!derived(&t), "tags of a file that's gone");
+
+    // A server whose counts can't be relied on lists its ids every time.
+    *src.loose_counts.lock() = true;
+    src.id_calls.lock().clear();
+    sync(&t.db, &src, false).await;
+    assert_eq!(src.id_calls.lock().len(), 3);
+}
+
 /// A server mid-scan answering with almost nothing must not empty the
 /// library (downloads follow the library, so they'd go too). The same big
 /// drop on two syncs in a row is real and goes ahead.
