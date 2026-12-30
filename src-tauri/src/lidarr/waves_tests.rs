@@ -9,7 +9,7 @@ use serde_json::json;
 use super::mbpick::tests::{RG_EP, RG_SECOND};
 use super::request_tests::{Rig, assert_only_allowed_writes, rig};
 use super::status::RequestState;
-use super::waves::{self, Gauges, Waves, WavesDeps};
+use super::waves::{self, Gauges, NeedsYou, QueuedGet, WaveState, Waves, WavesDeps};
 use crate::db::listens::{ImportSource, ImportedPlay, insert_imported};
 use crate::social::Notifier;
 use crate::web::Method;
@@ -289,4 +289,38 @@ async fn stuck_downloads_dont_count_toward_the_queue_pause() {
     let out = t.w.pass().await.unwrap();
     assert_eq!(out.paused, None, "{out:?}");
     assert!(!out.requested.is_empty(), "{out:?}");
+}
+
+fn get(n: u8) -> QueuedGet {
+    QueuedGet { release_group_id: format!("{n:08x}-0000-4000-8000-000000000000"), title: format!("Album {n}"), artist: "Someone".into(), artist_mbid: None, artist_id: None }
+}
+
+#[test]
+fn what_changes_during_a_pass_is_never_written_over() {
+    let ny = |k: &str| NeedsYou { key: k.into(), artist: String::new(), album: String::new(), plays: 0, reason: String::new(), at: 0, get: None };
+    let base = WaveState { queued: vec![get(1), get(2), get(3)], needs_you: vec![ny("a"), ny("b")], done: vec!["x".into(), "y".into()], ..Default::default() };
+    // The pass asked for 1 and set c aside. Meanwhile 4 was queued, 3 taken
+    // off, a tried again and the user paused it.
+    let mut st = WaveState { queued: vec![get(2), get(3)], needs_you: vec![ny("c"), ny("a"), ny("b")], done: vec!["x".into(), "y".into(), "z".into()], today: 1, ..Default::default() };
+    let now = WaveState { queued: vec![get(1), get(2), get(4)], needs_you: vec![ny("b")], done: vec!["y".into()], user_paused: true, taken_off: vec!["t".into()], ..base.clone() };
+    super::waves::take_in(&mut st, &base, now);
+    assert_eq!(st.queued, [get(2), get(4)]);
+    assert_eq!(st.needs_you.iter().map(|n| n.key.as_str()).collect::<Vec<_>>(), ["c", "b"]);
+    assert_eq!(st.done, ["y", "z"]);
+    assert_eq!((st.today, st.user_paused, st.taken_off.len()), (1, true, 1));
+}
+
+#[tokio::test]
+async fn an_album_only_listed_in_practice_or_taken_off_is_known_as_never_asked_for() {
+    let t = setup(true, serde_json::json!({ "bringIn": false })).await;
+    let ids: Vec<String> = [get(1), get(2)].iter().map(|g| g.release_group_id.clone()).collect();
+    t.w.enqueue(vec![get(1), get(2)], "Someone").unwrap();
+    assert!(t.w.strays(&ids).is_empty(), "both wait on the queue");
+    t.w.unqueue(&ids[..1]).unwrap();
+    assert_eq!(t.w.strays(&ids), [(ids[0].clone(), true)]);
+    t.w.enqueue(vec![get(1)], "Someone").unwrap();
+    assert!(t.w.strays(&ids).is_empty(), "queued again");
+    assert!(t.w.take_back_get(&ids[1]).unwrap());
+    assert!(!t.w.take_back_get(&ids[1]).unwrap());
+    assert_eq!(t.w.strays(&ids), [(ids[1].clone(), false)]);
 }
