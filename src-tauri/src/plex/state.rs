@@ -2689,10 +2689,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(MemoryStore::new());
         store.set(ACCOUNT_TOKEN, &Token::new(ACCT).unwrap()).unwrap();
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead = format!("http://{}", l.local_addr().unwrap());
-        drop(l);
-        let (st, _rec) = state(dir.path(), &dead, store.clone());
+        // Port 9 is below the range a test gets when it binds port 0, so no
+        // other test running at the same time can start answering there. A
+        // freed port 0 address could be handed straight to another test.
+        let dead = "http://127.0.0.1:9";
+        let (st, _rec) = state(dir.path(), dead, store.clone());
         assert!(st.restore().await.is_err());
         assert_eq!(st.saved_sign_in(), SavedSignIn::Saved, "still signed in");
         assert!(st.restore_again().await, "nothing would ever connect");
