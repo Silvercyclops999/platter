@@ -403,7 +403,10 @@ export function SearchBox({ collapsed = false }: { collapsed?: boolean }) {
           if (linksOn && isMusicLink(v)) {
             setText(v);
             setOpen(false);
-            openResults(v);
+            // Whole (a cut link opens something else), and one history entry while it's edited.
+            const link = v.trim();
+            if (useRouter.getState().entries[useRouter.getState().index].route.name === "search") useRouter.getState().replace({ name: "search", query: link });
+            else nav.go({ name: "search", query: link });
             return;
           }
           setText(v);

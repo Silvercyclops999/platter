@@ -351,13 +351,13 @@ function SongList({
 /** "Songs that fit" under your own playlist: tap one to hear it, + to add it. */
 function PhoneSongsThatFit({ playlist, songCount }: { playlist: Playlist; songCount: number }) {
   const fits = usePlaylistFits(playlist, songCount);
-  if (!fits || !fits.songs || (fits.songs.length === 0 && !fits.refreshing)) return null;
+  if (!fits || !fits.songs || (fits.songs.length === 0 && !fits.offered)) return null;
   return (
     <section className="ph-fits" aria-labelledby="ph-fits-title" aria-busy={fits.refreshing}>
       <h2 id="ph-fits-title" className="ph-shelf__title ph-fits__title">
         Songs that fit
       </h2>
-      <p className="ph-fits__sub">From your library, in the style of this playlist</p>
+      <p className="ph-fits__sub">{fits.songs.length ? "From your library, in the style of this playlist" : "That's all for now. Refresh for others."}</p>
       <ul className="ph-songs" aria-label="Songs that fit">
         {fits.songs.map((t) => (
           <li key={t.id} className="ph-song">

@@ -901,6 +901,9 @@ analysed.
 | `share_info` | `{ kind: "track"|"album"|"artist"|"playlist", id, atSeconds? }` | `{ appLink, public: "available"|"unreleased"|"off"|"none" }` |
 | `share_public_link` | `{ kind, id }` | the public link (string) |
 | `deep_link_take` | – | `DeepLinkOpen` or null |
+| `music_link_find` | `{ url }` | `LinkFind`: what a music link from another app points at; notFound when nobody knows it, invalid for text that isn't one |
+
+`LinkFind = { kind: "song"|"album"|"artist", title, artist, query }` (`query`: the lead artist and the title without featured artists or edition notes, for Search)
 
 `DeepLinkOpen = { status: "open"|"notInLibrary"|"invalid", kind?, id?, albumId?, atSeconds?, join? }` (`join`: a listening session invite to pass to `listen_join`)
 
@@ -3787,6 +3790,7 @@ on the server except playlists saved from a mix (`playlist_create`).
 | `radio_page` | `{ seed: "track:<id>"|"artist:<id>", steer?, salt? }` → `MixPage` (about 50 songs, a song radio starting with its song; the same `salt` gives the same songs) |
 | `turn_choices` | `{ trackId }` → `{ mood, songs }[]` (Change the mood: up to 4 of the library's moods the song doesn't have, nearest first; empty when there are none) |
 | `turn_songs` | `{ trackId, mood, avoid }` → `string[]` (8 songs with that mood near the playing song, none of `avoid`; the UI adds them as play next) |
+| `playlist_fits` | `{ id, shown?, n?, salt? }` → `Track[]` (Songs that fit: up to `n` (10) library songs in the playlist's style it doesn't have in any version, none of `shown`; empty for an empty playlist) |
 
 `tzOffsetMin` is the UI's time zone in minutes east of UTC; the core keeps the
 last one for its own checks.

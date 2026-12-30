@@ -16,6 +16,9 @@ use crate::error::{AppError, AppResult};
 pub const ODESLI_API: &str = "https://api.song.link/v1-alpha.1/links";
 pub const ITUNES_LOOKUP: &str = "https://itunes.apple.com/lookup";
 pub const DEEZER_API: &str = "https://api.deezer.com";
+/// The page details (oEmbed) of the service whose artist links song.link
+/// can't read: the title is the artist's name.
+pub const ARTIST_PAGE_DETAILS: &str = "https://open.spotify.com/oembed";
 /// Longest link read.
 pub const MAX_LINK: usize = 600;
 
@@ -89,11 +92,12 @@ impl LinkFind {
 /// The first name in a credit ("A, B & C feat. D" is A): the library may
 /// credit the others differently, and Search wants every word to match.
 fn lead_artist(credit: &str) -> &str {
-    let lower = credit.to_lowercase();
+    // ASCII lowering keeps every byte where it was, so the cut lands in the credit too.
+    let lower = credit.to_ascii_lowercase();
     let cut = [", ", " & ", " feat", " ft.", " x ", " with ", " and "]
         .iter()
         .filter_map(|sep| lower.find(sep))
-        .filter(|i| *i > 0 && credit.is_char_boundary(*i))
+        .filter(|i| *i > 0)
         .min()
         .unwrap_or(credit.len());
     credit[..cut].trim()
@@ -132,9 +136,12 @@ fn plain_title(title: &str) -> String {
 /// A link, read for what lookup it needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recognised {
-    /// An iTunes store id (song, album or artist).
-    Itunes { id: String, kind: LinkKind },
+    /// An iTunes store id (song, album or artist), with the store's
+    /// country when the link names one.
+    Itunes { id: String, kind: LinkKind, country: Option<String> },
     Deezer { id: String, kind: LinkKind },
+    /// An artist link read from the service's page details.
+    ArtistPage { url: String },
     /// Anything song.link reads.
     Odesli { url: String },
 }
@@ -178,6 +185,9 @@ pub fn recognise(text: &str) -> Option<Recognised> {
     {
         return Some(r);
     }
+    if host == "open.spotify.com" && parts.contains(&"artist") {
+        return Some(Recognised::ArtistPage { url: clean.into() });
+    }
     Some(Recognised::Odesli { url: clean.into() })
 }
 
@@ -188,8 +198,10 @@ fn apple(url: &url::Url, parts: &[&str]) -> Option<Recognised> {
         let s = s.strip_prefix("id").unwrap_or(s);
         (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.to_string())
     };
+    // music.apple.com/us/...: the first part is the store's country.
+    let country = parts.first().filter(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_alphabetic())).map(|p| p.to_ascii_lowercase());
     if let Some(i) = url.query_pairs().find(|(k, _)| k == "i").and_then(|(_, v)| numeric(&v)) {
-        return Some(Recognised::Itunes { id: i, kind: LinkKind::Song });
+        return Some(Recognised::Itunes { id: i, kind: LinkKind::Song, country });
     }
     let at = parts.iter().position(|p| matches!(*p, "album" | "song" | "artist"))?;
     let kind = match parts[at] {
@@ -198,7 +210,7 @@ fn apple(url: &url::Url, parts: &[&str]) -> Option<Recognised> {
         _ => LinkKind::Artist,
     };
     let id = parts[at + 1..].iter().rev().find_map(|p| numeric(p))?;
-    Some(Recognised::Itunes { id, kind })
+    Some(Recognised::Itunes { id, kind, country })
 }
 
 /// deezer.com/en/track/123, /album/123, /artist/123.
@@ -232,9 +244,12 @@ fn str_at<'a>(v: &'a Value, key: &str) -> &'a str {
 pub async fn find(http: &dyn InfoHttp, text: &str) -> AppResult<LinkFind> {
     let none = || AppError::NotFound("that link".into());
     match recognise(text).ok_or_else(|| AppError::Invalid("That isn't a music link.".into()))? {
-        Recognised::Itunes { id, kind } => {
+        Recognised::Itunes { id, kind, country } => {
             let mut u = url::Url::parse(ITUNES_LOOKUP).expect("valid base url");
             u.query_pairs_mut().append_pair("id", &id);
+            if let Some(c) = country {
+                u.query_pairs_mut().append_pair("country", &c);
+            }
             let v = get_json(http, u.as_str()).await?;
             let item = v.get("results").and_then(Value::as_array).and_then(|a| a.first()).ok_or_else(none)?;
             let artist = str_at(item, "artistName");
@@ -261,6 +276,12 @@ pub async fn find(http: &dyn InfoHttp, text: &str) -> AppResult<LinkFind> {
                 _ => LinkFind::new(kind, str_at(&v, "title"), artist),
             }
             .ok_or_else(none)
+        }
+        Recognised::ArtistPage { url } => {
+            let mut u = url::Url::parse(ARTIST_PAGE_DETAILS).expect("valid base url");
+            u.query_pairs_mut().append_pair("url", &url);
+            let v = get_json(http, u.as_str()).await?;
+            LinkFind::new(LinkKind::Artist, str_at(&v, "title"), "").ok_or_else(none)
         }
         Recognised::Odesli { url } => {
             let mut u = url::Url::parse(ODESLI_API).expect("valid base url");
@@ -337,15 +358,23 @@ mod tests {
     fn store_links_with_numbers_use_the_stores_own_lookup() {
         assert_eq!(
             recognise("https://music.apple.com/us/album/blinding-lights/1499378108?i=1499378615"),
-            Some(Recognised::Itunes { id: "1499378615".into(), kind: LinkKind::Song })
+            Some(Recognised::Itunes { id: "1499378615".into(), kind: LinkKind::Song, country: Some("us".into()) })
         );
         assert_eq!(
             recognise("https://music.apple.com/us/album/after-hours/1499378108"),
-            Some(Recognised::Itunes { id: "1499378108".into(), kind: LinkKind::Album })
+            Some(Recognised::Itunes { id: "1499378108".into(), kind: LinkKind::Album, country: Some("us".into()) })
         );
         assert_eq!(
             recognise("https://music.apple.com/us/artist/the-weeknd/479756766"),
-            Some(Recognised::Itunes { id: "479756766".into(), kind: LinkKind::Artist })
+            Some(Recognised::Itunes { id: "479756766".into(), kind: LinkKind::Artist, country: Some("us".into()) })
+        );
+        assert_eq!(
+            recognise("https://music.apple.com/album/x/5"),
+            Some(Recognised::Itunes { id: "5".into(), kind: LinkKind::Album, country: None })
+        );
+        assert_eq!(
+            recognise("https://open.spotify.com/intl-fr/artist/1Xyo4u8uXC1ZmMpatF05PJ?si=q"),
+            Some(Recognised::ArtistPage { url: "https://open.spotify.com/intl-fr/artist/1Xyo4u8uXC1ZmMpatF05PJ?si=q".into() })
         );
         assert_eq!(recognise("https://www.deezer.com/fr/album/302127"), Some(Recognised::Deezer { id: "302127".into(), kind: LinkKind::Album }));
         // Fragments are dropped before the link goes anywhere.
@@ -377,6 +406,8 @@ mod tests {
         assert_eq!(q("Ghost Town (Live)", "Kanye West"), "Kanye West Ghost Town (Live)");
         assert_eq!(q("Simon & Garfunkel Song", "Simon & Garfunkel"), "Simon Simon & Garfunkel Song");
         assert_eq!(q("(feat. X)", "A"), "A (feat. X)");
+        // Letters whose lower case is longer don't move the cut.
+        assert_eq!(q("Song", "İlhan & Friends"), "İlhan Song");
         // The title shown keeps every word.
         assert_eq!(LinkFind::new(LinkKind::Song, "Wolves (feat. Vic Mensa)", "Kanye West").unwrap().title, "Wolves (feat. Vic Mensa)");
     }
@@ -387,6 +418,11 @@ mod tests {
         let f = find(&http, "https://music.apple.com/us/album/x/1?i=2").await.unwrap();
         assert_eq!((f.kind, f.query.as_str()), (LinkKind::Song, "The Weeknd Blinding Lights"));
         assert!(http.asked.lock()[0].starts_with(ITUNES_LOOKUP));
+
+        let http = fake(200, r#"{"title":"The Weeknd","type":"rich"}"#);
+        let f = find(&http, "https://open.spotify.com/artist/1Xyo4u8uXC1ZmMpatF05PJ").await.unwrap();
+        assert_eq!((f.kind, f.query.as_str()), (LinkKind::Artist, "The Weeknd"));
+        assert!(http.asked.lock()[0].starts_with(ARTIST_PAGE_DETAILS));
 
         let http = fake(200, r#"{"id":27,"name":"Daft Punk"}"#);
         let f = find(&http, "https://www.deezer.com/artist/27").await.unwrap();
