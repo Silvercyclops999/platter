@@ -6,6 +6,7 @@
  * lyrics time each word, the current line lights word by word, as on the
  * computer; otherwise the whole line lights.
  */
+import { usePullToClose } from "./pullToClose";
 import { AlertTriangle, ChevronDown, Clock, Languages, LocateFixed, Maximize2, Minus, MoreHorizontal, Pause, PenLine, Play, Plus, RotateCw } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { backend } from "../lib/backend";
@@ -133,15 +134,20 @@ function LyricsFull({ track }: { track: Track }) {
   const extras = useLyricExtras(texts);
   const [options, setOptions] = useState(false);
   const [timing, setTiming] = useState(false);
+  // Pulled down by its top bar, the lyrics close (the lines scroll on their own).
+  const screen = useRef<HTMLElement>(null);
+  const top = useRef<HTMLElement>(null);
+  usePullToClose(screen, top, phone.closeLyrics);
   return (
     <section
+      ref={screen}
       className="ph-lyrics"
       role="dialog"
       aria-modal="true"
       aria-label="Lyrics"
       style={{ "--ph-tint": colours?.vivid ?? "var(--color-bg-overlay)" } as CSSProperties}
     >
-      <header className="ph-lyrics__top">
+      <header ref={top} className="ph-lyrics__top">
         <button type="button" className="ph-icon-btn" aria-label="Close lyrics" onClick={phone.closeLyrics}>
           <ChevronDown size={26} aria-hidden="true" />
         </button>

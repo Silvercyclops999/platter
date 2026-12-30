@@ -368,15 +368,26 @@ describe("edge swipe back", () => {
     expect(document.querySelectorAll(".ph-layer:not(.is-parked)")).toHaveLength(1);
   });
 
-  it("a press that starts away from the edge never drags the page", async () => {
+  it("away from the edge, a clearly sideways drag goes back too, but never one on a song row (that swipe is the row's)", async () => {
     const anims = fakeAnimations();
     render(<PhoneShell />);
     act(() => useRouter.getState().navigate({ name: "album", id: mock.fx.albums[0].id }));
     await anims.finishAll();
     const stack = screen.getByTestId("page-stack");
-    fireEvent.pointerDown(stack, { clientX: 120, clientY: 300, pointerId: 8, pointerType: "touch" });
-    fireEvent.pointerMove(stack, { clientX: 300, clientY: 300, pointerId: 8, pointerType: "touch" });
+    const row = (await screen.findAllByRole("button", { name: /^More for / })).map((b) => b.closest(".ph-swipe")).find(Boolean)!;
+    fireEvent.pointerDown(row, { clientX: 120, clientY: 300, pointerId: 8, pointerType: "touch" });
+    fireEvent.pointerMove(row, { clientX: 300, clientY: 300, pointerId: 8, pointerType: "touch" });
     expect(stack).not.toHaveAttribute("data-moving");
+    fireEvent.pointerUp(row, { clientX: 300, clientY: 300, pointerId: 8, pointerType: "touch" });
+    // A slanted drag mid-page is a scroll.
+    fireEvent.pointerDown(stack, { clientX: 120, clientY: 300, pointerId: 7, pointerType: "touch" });
+    fireEvent.pointerMove(stack, { clientX: 150, clientY: 324, pointerId: 7, pointerType: "touch" });
+    expect(stack).not.toHaveAttribute("data-moving");
+    fireEvent.pointerUp(stack, { clientX: 150, clientY: 324, pointerId: 7, pointerType: "touch" });
+    // Clearly sideways on the page itself: the page follows.
+    fireEvent.pointerDown(stack, { clientX: 120, clientY: 300, pointerId: 6, pointerType: "touch" });
+    fireEvent.pointerMove(stack, { clientX: 300, clientY: 304, pointerId: 6, pointerType: "touch" });
+    expect(stack).toHaveAttribute("data-moving", "drag");
   });
 });
 

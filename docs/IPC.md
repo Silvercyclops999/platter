@@ -3688,7 +3688,7 @@ dropdown parts off; the UI checks them.
 | `set_ab_loop` | `{ abLoop: { aMs, bMs } | null }` (null clears it) |
 | `queue_add` | `{ trackIds, at: "next"|"end"|{ index } }` (`index` puts them at that spot in the user queue; past the end appends) |
 | `queue_remove` | `{ itemId }` |
-| `queue_move` | `{ itemId, toIndex }` (index within the user queue) |
+| `queue_move` | `{ itemId, toIndex, nextUp? }` (index within the user queue; with `nextUp`, a song next from the album or playlist moves to that place among those and stays there) |
 | `queue_clear` | – (clears the user queue only) |
 | `queue_jump` | `{ itemId }` (play that item now) |
 | `player_state` | – → `PlayerState` |

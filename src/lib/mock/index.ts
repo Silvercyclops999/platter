@@ -3112,11 +3112,24 @@ export class MockBackend implements Backend {
       this.emitState();
     });
   }
-  queueMove(itemId: string, toIndex: number) {
+  queueMove(itemId: string, toIndex: number, nextUp?: boolean) {
     return this.act(() => {
+      const k = nextUp ? this.ctxOrder.findIndex((i) => i.itemId === itemId) : -1;
+      if (nextUp && k > this.ctxPos) {
+        const [it] = this.ctxOrder.splice(k, 1);
+        this.ctxOrder.splice(Math.min(this.ctxPos + 1 + toIndex, this.ctxOrder.length), 0, it);
+        this.emitState();
+        return;
+      }
       const from = this.userQueue.findIndex((i) => i.itemId === itemId);
-      if (from < 0) return;
-      const [it] = this.userQueue.splice(from, 1);
+      let it: QueueItem | undefined;
+      if (from >= 0) [it] = this.userQueue.splice(from, 1);
+      else {
+        // A song next from the album or playlist dragged among the added ones joins them, as the player does.
+        const c = this.ctxOrder.findIndex((i) => i.itemId === itemId);
+        if (c > this.ctxPos) it = { ...this.ctxOrder.splice(c, 1)[0], source: "user" };
+      }
+      if (!it) return;
       this.userQueue.splice(Math.max(0, Math.min(toIndex, this.userQueue.length)), 0, it);
       this.emitState();
     });

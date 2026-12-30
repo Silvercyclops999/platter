@@ -6,6 +6,7 @@
  * The hook only reports; NowPlaying's cover deck moves things.
  */
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { tap } from "./bits";
 
 /** A swipe past this share of the width skips. */
 export const SKIP_FRACTION = 0.3;
@@ -280,4 +281,118 @@ export function useKeyboardAwayOnDrag(on: boolean, field: { current: HTMLInputEl
       document.removeEventListener("touchmove", move, { capture: true });
     };
   }, [on, field]);
+}
+
+/** A still press this long opens the menu of what it is on (a song, a record, a playlist). */
+export const HOLD_MS = 450;
+
+/** What a long press on an element does, for elements without a More button to stand for. */
+const holds = new WeakMap<Element, () => void>();
+
+/**
+ * A ref that makes an element answer a long press with `run` (opening its
+ * sheet, usually). Rows with a More button can instead wear `data-hold`,
+ * with `data-hold-menu` on the button: a long press then presses it.
+ */
+export function holdRef(run: (() => void) | undefined): (el: HTMLElement | null) => void {
+  return (el) => {
+    if (!el) return;
+    if (run) holds.set(el, run);
+    else holds.delete(el);
+  };
+}
+
+/** What a long press at `target` would do inside `root`, if anything. */
+export function holdAction(target: EventTarget | null, root: HTMLElement): (() => void) | null {
+  for (let el = target instanceof Element ? target : null; el && el !== root; el = el.parentElement) {
+    if (el.matches('.ph-handle, input, textarea, [role="slider"], [data-no-hold]')) return null;
+    const run = holds.get(el);
+    if (run) return run;
+    if (el.hasAttribute("data-hold")) {
+      const menu = el.querySelector<HTMLElement>("[data-hold-menu]");
+      return menu && !menu.matches(":disabled") ? () => menu.click() : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Long press anywhere under `root`: a press that stays within TAP_SLOP_PX,
+ * with nothing scrolling, for HOLD_MS opens the menu of the row or tile
+ * under it (with a firm tick), and the tap that would follow on lifting
+ * is swallowed, so a held song never also plays. The system's own long
+ * press (text callouts, the browser's menu) is kept out of the way.
+ * Returns a function that removes it.
+ */
+export function installLongPress(root: HTMLElement): () => void {
+  let press: { id: number; x: number; y: number; target: Node | null; timer: ReturnType<typeof setTimeout> } | null = null;
+  let held = false;
+  const cancel = () => {
+    if (press) clearTimeout(press.timer);
+    press = null;
+  };
+  // A new press anywhere means the held one's click isn't coming (WebKit often sends none after a hold).
+  const anyDown = () => {
+    held = false;
+  };
+  const down = (e: PointerEvent) => {
+    cancel();
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const run = holdAction(e.target, root);
+    if (!run) return;
+    const at = { id: e.pointerId, x: e.clientX, y: e.clientY, target: e.target instanceof Node ? e.target : null };
+    press = {
+      ...at,
+      timer: setTimeout(() => {
+        press = null;
+        // The press light goes out: the row isn't being tapped.
+        root.querySelectorAll(`.${PRESSED}`).forEach((el) => el.classList.remove(PRESSED));
+        tap("medium", true);
+        run();
+        // Only now: the More button's own click (run) has to get through.
+        held = true;
+      }, HOLD_MS),
+    };
+  };
+  const move = (e: PointerEvent) => {
+    if (press && e.pointerId === press.id && Math.hypot(e.clientX - press.x, e.clientY - press.y) > TAP_SLOP_PX) cancel();
+  };
+  const up = (e: PointerEvent) => {
+    if (press && e.pointerId === press.id) cancel();
+  };
+  // A held press's click lands after the sheet opened: it mustn't play the row.
+  // (Watched on the document: the click can land on the sheet that just opened over the row.)
+  const click = (e: MouseEvent) => {
+    if (!held) return;
+    held = false;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  const menu = (e: Event) => {
+    if (press || held || holdAction(e.target, root)) e.preventDefault();
+  };
+  // Only a scroll of something the press is in counts (a lyric line or a marquee moving elsewhere doesn't).
+  const scrolled = (e: Event) => {
+    const box = e.target === document ? document.scrollingElement : e.target;
+    if (press && box instanceof Element && press.target && box.contains(press.target)) cancel();
+  };
+  document.addEventListener("pointerdown", anyDown, true);
+  root.addEventListener("pointerdown", down, true);
+  root.addEventListener("pointermove", move, true);
+  root.addEventListener("pointerup", up, true);
+  root.addEventListener("pointercancel", cancel, true);
+  root.addEventListener("scroll", scrolled, true);
+  document.addEventListener("click", click, true);
+  root.addEventListener("contextmenu", menu, true);
+  return () => {
+    cancel();
+    document.removeEventListener("pointerdown", anyDown, true);
+    root.removeEventListener("pointerdown", down, true);
+    root.removeEventListener("pointermove", move, true);
+    root.removeEventListener("pointerup", up, true);
+    root.removeEventListener("pointercancel", cancel, true);
+    root.removeEventListener("scroll", scrolled, true);
+    document.removeEventListener("click", click, true);
+    root.removeEventListener("contextmenu", menu, true);
+  };
 }

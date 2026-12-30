@@ -41,14 +41,35 @@ export function edgeRelease(g: { dx: number; vx: number; width: number }): EdgeO
   return "stay";
 }
 
+/** Away from the edge, a back swipe has to be this much more sideways than up or down. */
+export const MID_BACK_SLANT = 1.6;
+
+/** Where a press away from the edge belongs to something else: a row's own swipe, a slider, a field, a drag handle. */
+const OWN_SIDEWAYS = '.ph-swipe, .ph-handle, .ph-lib-index, input, textarea, select, [role="slider"], .ph-seek, [data-no-back]';
+
+/**
+ * Whether a back swipe may start at `target` away from the left edge (as
+ * the phone's own pages allow): not on something with its own sideways
+ * drag, and not inside a sideways list that is scrolled along (a right
+ * drag there scrolls it back). A list still at its start lets the swipe
+ * through, as there is nothing to its left.
+ */
+export function midBackAllowed(target: EventTarget | null, host: Element): boolean {
+  for (let el = target instanceof Element ? target : null; el && el !== host; el = el.parentElement) {
+    if (el.matches(OWN_SIDEWAYS)) return false;
+    if (el.scrollLeft > 0 && el.scrollWidth > el.clientWidth) return false;
+  }
+  return true;
+}
+
 /**
  * Whether a press near the edge is a back swipe: once it has moved, it has
  * to be heading right and more sideways than up or down. `null` while it
  * hasn't moved far enough to tell.
  */
-export function edgeClaims(dx: number, dy: number): boolean | null {
+export function edgeClaims(dx: number, dy: number, slant = 1.2): boolean | null {
   if (Math.hypot(dx, dy) < EDGE_LOCK_PX) return null;
-  return dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.2;
+  return dx > 0 && Math.abs(dx) > Math.abs(dy) * slant;
 }
 
 /**

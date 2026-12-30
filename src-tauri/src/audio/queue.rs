@@ -1039,6 +1039,26 @@ impl Queue {
         Ok(())
     }
 
+    /// Moves a "Next up" entry to `to_index` among the "Next up" entries
+    /// still to come (0 plays first after the user queue), so an album or
+    /// playlist can be reordered from the queue without its songs turning
+    /// into queued ones. A user queue entry moves within the user queue.
+    pub fn move_in_next_up(&mut self, item_id: &str, to_index: usize) -> AppResult<()> {
+        let start = (self.pos + 1).max(0) as usize;
+        let Some(k) = self
+            .order
+            .iter()
+            .position(|&i| self.items[i].item_id == item_id)
+            .filter(|k| *k >= start)
+        else {
+            return self.move_item(item_id, to_index);
+        };
+        let idx = self.order.remove(k);
+        let at = start.saturating_add(to_index).min(self.order.len());
+        self.order.insert(at, idx);
+        Ok(())
+    }
+
     /// Several [`Self::move_item`]s, all or none: when one fails the
     /// queue is left as it was.
     pub fn move_items(&mut self, steps: &[(String, usize)]) -> AppResult<()> {
@@ -1795,6 +1815,35 @@ mod tests {
         let current = q.current().unwrap().item_id.clone();
         assert!(q.remove(&current).is_err());
         assert!(q.move_item(&current, 0).is_err());
+    }
+
+    #[test]
+    fn next_up_reorders_in_place() {
+        let mut q = Queue::with_seed(1);
+        q.set_context(ctx(), tracks(5), Some(0), Some(false));
+        let a = q.add(vec![track("a", "B", "/p")], AddAt::End);
+        let v = q.view();
+        assert_eq!(ids(&v.next_up), vec!["t1", "t2", "t3", "t4"]);
+        // Down two places: it stays an album song, and the queued song stays first.
+        q.move_in_next_up(&v.next_up[0].item_id, 2).unwrap();
+        let v = q.view();
+        assert_eq!(ids(&v.next_up), vec!["t2", "t3", "t1", "t4"]);
+        assert_eq!(v.next_up[2].source, ItemSource::Context);
+        assert_eq!(ids(&v.user_queue), vec!["a"]);
+        // Up to the top, and past the end goes last.
+        q.move_in_next_up(&v.next_up[3].item_id, 0).unwrap();
+        assert_eq!(ids(&q.view().next_up), vec!["t4", "t2", "t3", "t1"]);
+        let first = q.view().next_up[0].item_id.clone();
+        q.move_in_next_up(&first, usize::MAX).unwrap();
+        assert_eq!(ids(&q.view().next_up), vec!["t2", "t3", "t1", "t4"]);
+        // Playing on follows the new order.
+        q.advance();
+        q.advance();
+        assert_eq!(q.current().unwrap().track.id, "t2");
+        // The playing song can't move.
+        let _ = a;
+        let current = q.current().unwrap().item_id.clone();
+        assert!(q.move_in_next_up(&current, 0).is_err());
     }
 
     #[test]

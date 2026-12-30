@@ -607,7 +607,8 @@ export interface Backend {
   setAbLoop(abLoop: AbLoop | null): Promise<void>;
   queueAdd(trackIds: string[], at: QueueAt): Promise<void>;
   queueRemove(itemId: string): Promise<void>;
-  queueMove(itemId: string, toIndex: number): Promise<void>;
+  /** `nextUp`: `toIndex` counts among the songs next from the album or playlist, and one of those stays there. */
+  queueMove(itemId: string, toIndex: number, nextUp?: boolean): Promise<void>;
   queueClear(): Promise<void>;
   queueJump(itemId: string): Promise<void>;
   playerState(): Promise<PlayerState>;
@@ -1631,7 +1632,7 @@ export function createTauriBackend(): Backend {
     setAbLoop: (abLoop) => call("set_ab_loop", { abLoop }),
     queueAdd: (trackIds, at) => call("queue_add", { trackIds, at }),
     queueRemove: (itemId) => call("queue_remove", { itemId }),
-    queueMove: (itemId, toIndex) => call("queue_move", { itemId, toIndex }),
+    queueMove: (itemId, toIndex, nextUp) => call("queue_move", nextUp ? { itemId, toIndex, nextUp } : { itemId, toIndex }),
     queueClear: () => call("queue_clear"),
     queueJump: (itemId) => call("queue_jump", { itemId }),
     playerState: () => call("player_state"),
