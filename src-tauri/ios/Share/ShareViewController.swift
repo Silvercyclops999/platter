@@ -23,7 +23,7 @@ final class ShareViewController: UIViewController {
                 tell("Share a song, album or artist link to open it in Platter.")
                 return
             }
-            if openInApp(url) {
+            if await openInApp(url) {
                 extensionContext?.completeRequest(returningItems: nil)
             } else {
                 tell("Couldn't open Platter. Copy the link and paste it into Search instead.")
@@ -50,17 +50,22 @@ final class ShareViewController: UIViewController {
         return nil
     }
 
-    /// Extensions can't open apps through the usual call, so ask the first
-    /// responder up the chain that can (the app or its scene) by name.
-    private func openInApp(_ url: URL) -> Bool {
-        typealias Open = @convention(c) (NSObject, Selector, NSURL, NSDictionary, (@convention(block) (Bool) -> Void)?) -> Void
+    /// Extensions can't open apps through the usual call, so ask the app
+    /// itself, found up the responder chain, by name. Only the app: a window
+    /// scene answers the same name but takes other options. True once the
+    /// app says the link opened.
+    private func openInApp(_ url: URL) async -> Bool {
+        typealias Done = @convention(block) (Bool) -> Void
+        typealias Open = @convention(c) (NSObject, Selector, NSURL, NSDictionary, Done?) -> Void
         let selector = NSSelectorFromString("openURL:options:completionHandler:")
         var responder: UIResponder? = self
         while let r = responder {
-            if r !== self, r.responds(to: selector), let imp = r.method(for: selector) {
+            if r is UIApplication, r.responds(to: selector), let imp = r.method(for: selector) {
                 let open = unsafeBitCast(imp, to: Open.self)
-                open(r, selector, url as NSURL, NSDictionary(), nil)
-                return true
+                return await withCheckedContinuation { (finished: CheckedContinuation<Bool, Never>) in
+                    let done: Done = { ok in finished.resume(returning: ok) }
+                    open(r, selector, url as NSURL, NSDictionary(), done)
+                }
             }
             responder = r.next
         }
@@ -84,10 +89,12 @@ enum ShareLink {
     static func openURL(for shared: String) -> URL? {
         let text = shared.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        let cut = String(text.prefix(maxText))
+        // The app counts characters as Unicode scalars.
+        var cut = String.UnicodeScalarView()
+        cut.append(contentsOf: text.unicodeScalars.prefix(maxText))
         // Only letters, digits and -._~ stay as they are, so the link survives whole.
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        guard let encoded = cut.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        guard let encoded = String(cut).addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
         return URL(string: "platter://open?url=\(encoded)")
     }
 }

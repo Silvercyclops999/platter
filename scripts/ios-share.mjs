@@ -1,8 +1,8 @@
 // Adds Platter to the iPhone's Share menu: a share extension in the Xcode
 // project that `tauri ios init` makes in src-tauri/gen/apple (that folder
 // isn't kept in git). Run it after every init, and whenever this file
-// changes. It is safe to run again, before or after the other extension
-// scripts.
+// changes. It is safe to run again. Run it after scripts/ios-widgets.mjs,
+// which stops if another script made the include list first.
 //
 //   node scripts/ios-share.mjs                 write the extra spec and regenerate
 //   node scripts/ios-share.mjs --no-generate   write it, skip xcodegen
