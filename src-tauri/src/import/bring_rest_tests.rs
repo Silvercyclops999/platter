@@ -10,7 +10,7 @@ const RG: [&str; 3] = ["11111111-1111-1111-1111-111111111111", "22222222-2222-22
 fn picks(w: &World) {
     let mut p = w.getter.picks.lock();
     for (title, rg) in ["Shoreline", "Static", "Ember"].iter().zip(RG) {
-        p.insert(title.to_string(), Picked::Group(rg.into(), title.to_string()));
+        p.insert(title.to_string(), Picked::Group(rg.into(), title.to_string(), Vec::new()));
     }
 }
 
@@ -236,6 +236,42 @@ async fn protecting_an_artist_takes_their_albums_off_the_queue() {
 }
 
 #[tokio::test]
+async fn an_artist_protected_a_second_time_comes_off_the_queue_again() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
+    let w = brought().await;
+    w.getter.credits.lock().insert("Shoreline".into(), MBID.into());
+    // Known by another name, so only the id tells.
+    let protected = without("The Tide", Some(MBID), Why::Protected);
+    w.bring.get(Ask::Main).await.unwrap();
+    w.bring.pass().await;
+    for _ in 0..2 {
+        assert_eq!(queued(&w), ["Shoreline"]);
+        *w.getter.left.lock() = Some(protected.clone());
+        w.bring.pass().await;
+        assert!(queued(&w).is_empty());
+        assert_eq!(album(&w, "Shoreline").await.group, Group::Protected);
+        *w.getter.left.lock() = Some(LeftOut::default());
+        w.bring.get(Ask::Main).await.unwrap();
+        w.bring.pass().await;
+    }
+}
+
+#[tokio::test]
+async fn an_album_asked_for_by_name_stays_for_a_protected_artist_not_a_blocked_one() {
+    for (why, want) in [(Why::Protected, 1), (Why::Blocked, 0)] {
+        let w = brought().await;
+        w.bring.get(Ask::These(vec![album(&w, "Shoreline").await.key])).await.unwrap();
+        w.bring.pass().await;
+        assert_eq!(queued(&w), ["Shoreline"]);
+        *w.getter.left.lock() = Some(without("Low Tide", None, why));
+        for _ in 0..3 {
+            w.bring.pass().await;
+        }
+        assert_eq!(queued(&w).len(), want, "{why:?}");
+    }
+}
+
+#[tokio::test]
 async fn the_queue_stays_when_its_not_known_who_to_leave_out() {
     let w = brought().await;
     w.bring.get(Ask::Main).await.unwrap();
@@ -290,6 +326,11 @@ async fn likes_sent_from_the_download_stay_sent_until_the_account_has_its_own() 
     w.bring.pass().await;
     assert_eq!(w.db.read(bring::liking).unwrap(), ["streaming-account"]);
     assert_eq!(w.server.liked.lock().len(), sent);
+    // Later they're all gone from the account. The download's don't come back.
+    w.db.write(|c| Ok(c.execute("DELETE FROM import_likes WHERE source = 'streaming-account'", [])?)).unwrap();
+    w.bring.pass().await;
+    assert_eq!(w.db.read(bring::liking).unwrap(), ["streaming-account"]);
+    assert_eq!((w.server.liked.lock().len(), w.summary().liked.total), (sent, 0));
 }
 
 #[tokio::test]

@@ -346,6 +346,9 @@ impl Getter for FakeGetter {
     fn unqueue(&self, _: &str) -> AppResult<bool> {
         Ok(false)
     }
+    fn unqueue_left_out(&self, _: &LeftOut) -> AppResult<Vec<String>> {
+        Ok(Vec::new())
+    }
     fn strays(&self, _: &[String]) -> HashMap<String, Stray> {
         HashMap::new()
     }
@@ -355,7 +358,7 @@ impl Getter for FakeGetter {
         if self.unknown.lock().iter().any(|a| a == artist) {
             return Ok(Picked::None("MusicBrainz has no official release of it.".into()));
         }
-        Ok(Picked::Group(format!("{:08x}-0000-4000-8000-{:012x}", *n, *n), "Gone".into()))
+        Ok(Picked::Group(format!("{:08x}-0000-4000-8000-{:012x}", *n, *n), "Gone".into(), Vec::new()))
     }
     fn enqueue(&self, albums: Vec<QueuedGet>) -> AppResult<()> {
         self.queued.lock().extend(albums);

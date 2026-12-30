@@ -100,7 +100,7 @@ pub fn queue_plan(waves: &Waves, plan: &GetAlbumsPlan) -> AppResult<usize> {
             title: a.title.clone(),
             artist: plan.artist.clone(),
             artist_mbid: Some(plan.artist_mbid.clone()),
-            artist_id: None,
+            ..Default::default()
         })
         .collect();
     waves.enqueue(items, &plan.artist)
