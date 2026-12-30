@@ -500,7 +500,7 @@ export interface Backend {
   tagEditHistory(): Promise<TagUndoInfo[]>;
   /** How fast songs start and albums open on this device (Settings). */
   speedReport(): Promise<SpeedReport>;
-  /** An album page took `ms` to show its songs. */
+  /** An album page took `ms` to show its songs, or Home showed for the first time (the core counts from when the app started). */
   speedMark(kind: SpeedKind, ms: number): Promise<void>;
   tagEditCheck(scope: TagCheckScope): Promise<TagCheckReport>;
   /** "This is fine" on a finding (false brings it back). */

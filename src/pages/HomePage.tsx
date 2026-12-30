@@ -8,6 +8,7 @@ import { headerColorsFromImageUrl, headerColorsFromServer, lightHeader } from ".
 import { useThemeBase } from "../stores/theme";
 import type { HomeItem, MixSummary } from "../lib/types";
 import { useLoad } from "../lib/useLoad";
+import { useAppOpenSpeed } from "../lib/useOpenSpeed";
 import { useApp } from "../stores/app";
 import { useSettings } from "../stores/settings";
 import { useLayout } from "../stores/theme";
@@ -125,6 +126,7 @@ function MixShelf({ title, mixes }: { title: string; mixes: MixSummary[] }) {
 
 export function HomePage() {
   const { data: full, error, retry } = useLoad(() => backend.home(), []);
+  useAppOpenSpeed(!!full);
   const cachedOnly = useApp((s) => !!s.health?.cachedOnly);
   const { lib, failed: libFailed, retry: retryLib } = useCachedLibrary();
   // Offline: Home keeps to what can still play, and comes back whole on reconnect.

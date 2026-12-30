@@ -318,7 +318,9 @@ pub async fn window_ready(app: AppHandle, window: Window, background: Option<Str
         let _ = c;
         r.save();
     }
-    show_first(&app);
+    if show_first(&app) {
+        crate::speed::step("first page drawn");
+    }
     Ok(())
 }
 

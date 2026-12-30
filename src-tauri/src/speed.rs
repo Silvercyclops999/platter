@@ -1,15 +1,19 @@
-//! How fast Platter feels on this device: from tapping a song to hearing
-//! it, and from opening an album to seeing its songs.
+//! How fast Platter feels on this device: from starting the app to seeing
+//! Home, from tapping a song to hearing it, and from opening an album to
+//! seeing its songs.
 //!
 //! The player records first sound itself (a tap that starts a song, until
 //! its first sample plays); album pages report how long they took to show
-//! their songs. Each keeps its last [`KEEP`] times on this device, in the
+//! their songs. The page says when Home first shows, and the time since the
+//! app started is counted here. Each keeps its last [`KEEP`] times on this device, in the
 //! database's `kv` table so they outlive a restart. Settings shows the
 //! typical time and the slow one (one in ten is slower), and the log gets
 //! a line per time so a device's log shows them too.
 
 use std::collections::VecDeque;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -22,6 +26,9 @@ use crate::error::{AppError, AppResult};
 pub const KEEP: usize = 50;
 /// Longer than this is a phone put to sleep mid-load, not a measure of speed.
 pub const MAX_MS: u32 = 60_000;
+/// An app that took longer than this to show Home was started without
+/// anyone looking (by the car, or at login).
+pub const MAX_APP_OPEN_MS: u32 = 20_000;
 /// Fewer times than this and Settings doesn't say anything yet.
 pub const MIN_SAMPLES: usize = 3;
 const KV_KEY: &str = "speed.samples";
@@ -33,6 +40,8 @@ pub enum SpeedKind {
     FirstSound,
     /// Opening an album page, until its songs show.
     AlbumOpen,
+    /// Starting the app, until Home shows.
+    AppOpen,
 }
 
 impl SpeedKind {
@@ -40,6 +49,7 @@ impl SpeedKind {
         match self {
             SpeedKind::FirstSound => "first sound",
             SpeedKind::AlbumOpen => "album open",
+            SpeedKind::AppOpen => "app open",
         }
     }
 }
@@ -51,6 +61,8 @@ pub struct Samples {
     pub first_sound: VecDeque<u32>,
     #[serde(default)]
     pub album_open: VecDeque<u32>,
+    #[serde(default)]
+    pub app_open: VecDeque<u32>,
 }
 
 impl Samples {
@@ -58,13 +70,15 @@ impl Samples {
         match kind {
             SpeedKind::FirstSound => &mut self.first_sound,
             SpeedKind::AlbumOpen => &mut self.album_open,
+            SpeedKind::AppOpen => &mut self.app_open,
         }
     }
 
     /// Adds a time, dropping the oldest past [`KEEP`]. False (and nothing
     /// kept) for a time that can't be a real one.
     pub fn push(&mut self, kind: SpeedKind, ms: u32) -> bool {
-        if ms > MAX_MS {
+        let max = if kind == SpeedKind::AppOpen { MAX_APP_OPEN_MS } else { MAX_MS };
+        if ms > max {
             return false;
         }
         let l = self.list(kind);
@@ -76,7 +90,11 @@ impl Samples {
     }
 
     pub fn report(&self) -> SpeedReport {
-        SpeedReport { first_sound: summary(&self.first_sound), album_open: summary(&self.album_open) }
+        SpeedReport {
+            first_sound: summary(&self.first_sound),
+            album_open: summary(&self.album_open),
+            app_open: summary(&self.app_open),
+        }
     }
 }
 
@@ -97,6 +115,7 @@ pub struct SpeedLine {
 pub struct SpeedReport {
     pub first_sound: Option<SpeedLine>,
     pub album_open: Option<SpeedLine>,
+    pub app_open: Option<SpeedLine>,
 }
 
 fn summary(times: &VecDeque<u32>) -> Option<SpeedLine> {
@@ -119,6 +138,17 @@ fn speed() -> &'static Speed {
     SPEED.get_or_init(|| Speed { samples: Mutex::new(Samples::default()), db: OnceLock::new() })
 }
 
+/// When the app started. The first call sets it, so `run` calls it first.
+pub fn started() -> Instant {
+    static STARTED: OnceLock<Instant> = OnceLock::new();
+    *STARTED.get_or_init(Instant::now)
+}
+
+/// Logs how far into starting the app is, so a device's log shows which part is slow.
+pub fn step(what: &str) {
+    tracing::info!("speed: {what} after {} ms", started().elapsed().as_millis());
+}
+
 fn load(db: &DbHandle) -> Samples {
     db.read(|c| kv_get(c, KV_KEY))
         .ok()
@@ -139,7 +169,7 @@ pub fn attach(db: DbHandle) {
     let mut saved = load(&db);
     {
         let mut s = sp.samples.lock();
-        for kind in [SpeedKind::FirstSound, SpeedKind::AlbumOpen] {
+        for kind in [SpeedKind::FirstSound, SpeedKind::AlbumOpen, SpeedKind::AppOpen] {
             for ms in s.list(kind).drain(..) {
                 saved.push(kind, ms);
             }
@@ -182,12 +212,21 @@ pub fn speed_report() -> SpeedReport {
     report()
 }
 
-/// The UI reports how long an album page took to show its songs.
+/// The UI reports how long an album page took to show its songs, and when
+/// Home first shows after starting (its `ms` is only the page's own share, so
+/// the time since the app started is used instead, once per start).
 #[tauri::command]
 pub fn speed_mark(kind: SpeedKind, ms: u32) -> AppResult<()> {
     match kind {
         SpeedKind::AlbumOpen => {
             record(kind, ms);
+            Ok(())
+        }
+        SpeedKind::AppOpen => {
+            static DONE: AtomicBool = AtomicBool::new(false);
+            if !DONE.swap(true, Ordering::AcqRel) {
+                record(kind, u32::try_from(started().elapsed().as_millis()).unwrap_or(u32::MAX));
+            }
             Ok(())
         }
         // First sound is the player's to measure.
@@ -215,6 +254,20 @@ mod tests {
         let mut s = Samples::default();
         assert!(!s.push(SpeedKind::AlbumOpen, MAX_MS + 1));
         assert!(s.album_open.is_empty());
+    }
+
+    #[test]
+    fn a_start_nobody_was_looking_at_is_not_kept() {
+        let mut s = Samples::default();
+        assert!(!s.push(SpeedKind::AppOpen, MAX_APP_OPEN_MS + 1));
+        assert!(s.push(SpeedKind::AppOpen, 900));
+        assert_eq!(s.app_open.len(), 1);
+    }
+
+    #[test]
+    fn times_saved_before_app_open_was_measured_still_load() {
+        let s: Samples = serde_json::from_str(r#"{"firstSound":[400],"albumOpen":[90]}"#).unwrap();
+        assert_eq!((s.first_sound.len(), s.album_open.len(), s.app_open.len()), (1, 1, 0));
     }
 
     #[test]

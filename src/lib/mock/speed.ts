@@ -18,18 +18,19 @@ function summary(times: number[]): SpeedLine | null {
 const START: Record<SpeedKind, number[]> = {
   firstSound: [420, 380, 510, 640, 450, 1180, 470],
   albumOpen: [140, 160, 120, 210, 150],
+  appOpen: [820, 760, 910, 1240, 800],
 };
 
 export class MockSpeed {
-  times: Record<SpeedKind, number[]> = { firstSound: [...START.firstSound], albumOpen: [...START.albumOpen] };
+  times: Record<SpeedKind, number[]> = structuredClone(START);
 
   /** Back to the starting times (tests). */
   reset(): void {
-    this.times = { firstSound: [...START.firstSound], albumOpen: [...START.albumOpen] };
+    this.times = structuredClone(START);
   }
 
   mark(kind: SpeedKind, ms: number): void {
-    if (kind !== "albumOpen") throw { kind: "internal", message: "first sound is measured by the player" };
+    if (kind === "firstSound") throw { kind: "internal", message: "first sound is measured by the player" };
     if (!(ms >= 0 && ms <= MAX_MS)) return;
     const l = this.times[kind];
     l.push(Math.round(ms));
@@ -37,6 +38,6 @@ export class MockSpeed {
   }
 
   report(): SpeedReport {
-    return { firstSound: summary(this.times.firstSound), albumOpen: summary(this.times.albumOpen) };
+    return { firstSound: summary(this.times.firstSound), albumOpen: summary(this.times.albumOpen), appOpen: summary(this.times.appOpen) };
   }
 }

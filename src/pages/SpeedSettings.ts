@@ -1,6 +1,6 @@
 /**
- * Settings, App: Speed on this device. How long tapped songs take to start
- * and albums take to open here, in words.
+ * Settings, App: Speed on this device. How long Platter takes to open,
+ * tapped songs to start and albums to open here, in words.
  */
 import type { SpeedLine, SpeedReport } from "../lib/types";
 
@@ -11,11 +11,29 @@ export function seconds(ms: number): string {
   return `${(Math.round(s * 10) / 10).toFixed(1)} s`;
 }
 
-/** The row's line, or null until there's something to say. */
-export function speedText(r: SpeedReport | null): string | null {
-  if (!r) return null;
-  const part = (what: string, l: SpeedLine | null) =>
-    l ? `${what} in about ${seconds(l.typicalMs)} (slow ones ${seconds(l.slowMs)}).` : null;
-  const parts = [part("Songs start", r.firstSound), part("Albums open", r.albumOpen)].filter(Boolean);
-  return parts.length ? parts.join(" ") : null;
+type Kind = [line: SpeedLine | null, does: string];
+const kinds = (r: SpeedReport): Kind[] => [
+  [r.appOpen, "Platter opens"],
+  [r.firstSound, "songs start"],
+  [r.albumOpen, "albums open"],
+];
+
+/** "a", "a and b", "a, b and c". */
+const joined = (v: string[]) => (v.length < 2 ? v.join("") : `${v.slice(0, -1).join(", ")} and ${v[v.length - 1]}`);
+
+/** What's known, as one sentence of the typical or the slow times; null until there's something to say. */
+function sentence(r: SpeedReport | null, say: (does: string, l: SpeedLine, first: boolean) => string): string | null {
+  const known = r ? kinds(r).filter((k): k is [SpeedLine, string] => k[0] !== null) : [];
+  if (!known.length) return null;
+  const s = joined(known.map(([l, does], i) => say(does, l, i === 0)));
+  return `${s[0].toUpperCase()}${s.slice(1)}.`;
 }
+
+/** The row's line, or null until there's something to say. */
+export const speedText = (r: SpeedReport | null) => sentence(r, (does, l, first) => `${does} in ${first ? "about " : ""}${seconds(l.typicalMs)}`);
+
+/** The slow times (one in ten is slower), for the row's More. */
+export const slowText = (r: SpeedReport | null) => {
+  const s = sentence(r, (does, l, first) => `${does} in ${first ? "over " : ""}${seconds(l.slowMs)}`);
+  return s ? `One time in ten, ${s[0] === "P" ? s : s[0].toLowerCase() + s.slice(1)}` : "";
+};
