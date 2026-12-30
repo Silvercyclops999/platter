@@ -153,7 +153,7 @@ export function accountLine(s: AccountStatus): string {
 
 /** Something about the server that keeps it in step, or could. */
 export function serverLine(s: AccountStatus): string | null {
-  if (s.server?.silentSince) return `Your server hasn't been heard from since ${day(s.server.silentSince)}. New music in your account waits until it's back on. If it's gone for good, unpair it in Settings.`;
+  if (s.server?.silentSince) return `Your server hasn't been heard from since ${day(s.server.silentSince)}. New music in your account waits until it's back on. If it's gone for good, unpair it in Settings > Bridge.`;
   if (s.serverSaid) return `Kept in step only while Platter is open here. ${s.serverSaid}`;
   return null;
 }

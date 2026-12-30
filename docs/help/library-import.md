@@ -114,7 +114,7 @@ Bring in my listening runs while Platter is open. With a [Platter Bridge](https:
 
 Bring in music from another app, in the + menu of Your Library, does all of this on one page. Your likes and playlists come over at once, for the songs you have. In your library shows how far along you are: liked songs, playlist songs, saved albums, the artists you follow and your listening history.
 
-With [Lidarr](lidarr.md) set up, the big button gets the albums you're missing. It asks for the ones you saved and the ones with two or more songs you want, most loved first, a few a day. The line under the button says how long that takes. Nothing is asked for until you press it. After that, albums for songs you add later come by themselves, a few a day. To stop that, turn off Get new albums by themselves in Settings, Integrations, Library import.
+With [Lidarr](lidarr.md) set up, the big button gets the albums you're missing. It asks for the ones you saved and the ones with two or more songs you want, most loved first, a few a day. The line under the button says how long that takes. Nothing is asked for until you press it. After that, albums for songs you add later come by themselves, a few a day. To stop that, turn off Get new albums by themselves in Settings, Accounts and services, Library import.
 
 Albums you'd only get for one song wait under For one song each, with a button of their own. Left out lists albums by [protected artists](lidarr.md) and artists blocked in Lidarr. You can still get a protected artist's album from there, one at a time. If you protect an artist later, their albums leave the queue. If you take an album off the queue, Platter doesn't ask for it again unless you do.
 
