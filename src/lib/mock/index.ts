@@ -1540,7 +1540,9 @@ export class MockBackend implements Backend {
     const artist: Artist = { id, title, sortTitle: title, thumb: null, art: null, viewCount: plays };
     return { artist, popular, sections: [], plays, about: null, similar: [], appearsOn: this.albumsOf(tracks) };
   }
-  albumPage(id: string) {
+  albumPage(asked: string) {
+    // A repeated album of the large-library demo opens the one it repeats.
+    const id = this.opts.albumCount ? asked.replace(/-\d+$/, "") : asked;
     return this.delay(() => {
       const album = this.fx.albums.find((a) => a.id === id) ?? this.notFound("Album");
       const tracks = this.archive.annotate(this.tags.albumTracks(this.fx.tracksByAlbum.get(id) ?? []));
