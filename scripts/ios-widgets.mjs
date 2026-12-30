@@ -55,14 +55,21 @@ function readEntitlements(path) {
 function withGroup(ent) {
   const groups = new Set(ent["com.apple.security.application-groups"] ?? []);
   groups.add(APP_GROUP);
-  return { ...ent, "com.apple.security.application-groups": [...groups] };
+  return { ...ent, "com.apple.security.application-groups": [...groups].sort() };
 }
 
-const appEntitlements = withGroup({
-  ...readEntitlements(join(GEN, appTarget, `${appTarget}.entitlements`)),
-  // Apple granted CarPlay Audio for this app id.
-  "com.apple.developer.carplay-audio": true,
-});
+// Keys in a fixed order, so running the script again writes the same file.
+function sorted(obj) {
+  return Object.fromEntries(Object.keys(obj).sort().map((k) => [k, obj[k]]));
+}
+
+const appEntitlements = sorted(
+  withGroup({
+    ...readEntitlements(join(GEN, appTarget, `${appTarget}.entitlements`)),
+    // Apple granted CarPlay Audio for this app id.
+    "com.apple.developer.carplay-audio": true,
+  }),
+);
 
 const team = process.env.APPLE_DEVELOPMENT_TEAM?.trim();
 
