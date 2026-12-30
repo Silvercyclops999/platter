@@ -68,6 +68,14 @@ const ECHO_BEFORE_MS: u32 = 60_000;
 /// When more than this share of the words is unsure, the song gets no
 /// lyrics rather than the few lines left.
 const MOSTLY_UNSURE: f32 = 0.6;
+/// Words made up over music with no singing in it come out surer one by one
+/// than they do as a whole. Measured: eight sung songs average 0.70 to 0.88,
+/// the same kind of songs with the voice taken out mostly 0.50 to 0.67.
+const SONG_UNSURE: f32 = 0.65;
+/// A long song that gives next to no words has to be this sure of them.
+const FEW_UNSURE: f32 = 0.8;
+const FEW_WORDS: usize = 15;
+const LONG_MS: u32 = 60_000;
 
 /// Words in parentheses that describe a sound rather than a lyric.
 const SOUND_WORDS: [&str; 12] = [
@@ -178,7 +186,8 @@ fn tidy_line(mut words: Vec<Word>) -> Vec<Word> {
 
 /// The segments worth showing: unsure ones and the prompt read back (the
 /// title and artist the model was given, written out over music near the
-/// start) are left out, and a song that's mostly unsure gets none at all.
+/// start) are left out, and a song that's mostly unsure, or not very sure
+/// on the whole, gets none at all: that's music with nobody singing.
 /// A prompt that's only the title is never taken for an echo: the title
 /// is often sung.
 pub fn keep_sure(segments: Vec<Segment>, prompt: &str) -> Vec<Segment> {
@@ -193,6 +202,15 @@ pub fn keep_sure(segments: Vec<Segment>, prompt: &str) -> Vec<Segment> {
     let unsure: usize = dropped.iter().map(|s| s.words.len()).sum();
     if total > 0 && unsure as f32 / total as f32 > MOSTLY_UNSURE {
         tracing::warn!(words = total, unsure, "transcription mostly unsure: no lyrics");
+        return Vec::new();
+    }
+    let words = total - unsure;
+    let sure = kept.iter().map(|s| s.sure.unwrap_or(1.0) * s.words.len() as f32).sum::<f32>() / words.max(1) as f32;
+    let few = words < FEW_WORDS && kept.last().and_then(|s| s.words.last()).is_some_and(|w| w.end_ms > LONG_MS);
+    if sure < if few { FEW_UNSURE } else { SONG_UNSURE } {
+        if words > 0 {
+            tracing::warn!(words, sure, "transcription sounds made up: no lyrics");
+        }
         return Vec::new();
     }
     if unsure > 0 {
@@ -222,38 +240,82 @@ pub fn to_lines(segments: &[Segment]) -> Vec<Line> {
         }
         push_line(&mut lines, cur);
     }
-    drop_loops(lines)
+    spread_piled(drop_loops(lines))
+}
+
+/// Runs of words stamped at one moment, as (from, to) in `starts`.
+fn piles(starts: &[u32]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut a = 0;
+    while a < starts.len() {
+        let mut b = a + 1;
+        while b < starts.len() && starts[b] >= starts[a] && starts[b] - starts[a] <= STUCK_MS {
+            b += 1;
+        }
+        if b - a >= STUCK_WORDS {
+            out.push((a, b));
+        }
+        a = b;
+    }
+    out
+}
+
+/// Real words all stamped at one moment, spread over the time up to the next
+/// word so they light up one after another.
+fn spread_piled(mut lines: Vec<Line>) -> Vec<Line> {
+    let mut words: Vec<&mut Word> = lines.iter_mut().flat_map(|l| l.words.iter_mut()).collect();
+    let starts: Vec<u32> = words.iter().map(|w| w.start_ms).collect();
+    for (a, b) in piles(&starts) {
+        let n = (b - a) as u32;
+        let room = starts.get(b).filter(|s| **s > starts[a]).map_or(n * SPREAD_MS, |s| s - starts[a]);
+        let each = (room / n).min(SPREAD_MS);
+        for (i, w) in words[a..b].iter_mut().enumerate() {
+            w.start_ms = starts[a] + i as u32 * each;
+            w.end_ms = w.start_ms + each;
+        }
+    }
+    for l in &mut lines {
+        if let (Some(first), Some(last)) = (l.words.first(), l.words.last()) {
+            (l.start_ms, l.end_ms) = (first.start_ms, last.end_ms.max(first.start_ms));
+        }
+    }
+    lines
 }
 
 /// Words the recognizer stamped this close to the first of them were all
 /// put at one moment.
 const STUCK_MS: u32 = 50;
 /// This many words in a row at one moment can't have been sung there: the
-/// recognizer got stuck repeating itself and its timing gave up.
+/// timing gave up.
 const STUCK_WORDS: usize = 4;
 /// The recognizer listens this much at a time and piles a loop's words at
 /// the end: a line this long before stuck words, made only of the loop's
 /// words, is part of the loop.
 const LOOP_WINDOW_MS: u32 = 30_000;
+/// With this many words in the window before stuck ones, somebody was
+/// singing: only the timing slipped. A loop comes over music, with next to
+/// nothing else around it.
+const SINGING_WORDS: usize = 15;
+/// Real words stamped at one moment are spread out by at most this much each.
+const SPREAD_MS: u32 = 350;
 
 /// Lines without the loops the recognizer gets stuck in over music: a run
-/// of words all stamped at one moment marks one, and its lines go, along
-/// with the lines just before it, in the same listening, that only use the
+/// of words all stamped at one moment, with little sung before it, marks
+/// one, and its lines go, along with the lines just before it, in the same listening, that only use the
 /// loop's words (the same loop, timed better or broken into pieces). The
 /// same words sung after a loop stay.
 pub fn drop_loops(lines: Vec<Line>) -> Vec<Line> {
     let starts: Vec<(usize, u32)> = lines.iter().enumerate().flat_map(|(i, l)| l.words.iter().map(move |w| (i, w.start_ms))).collect();
+    let at: Vec<u32> = starts.iter().map(|(_, s)| *s).collect();
     let mut stuck = vec![false; lines.len()];
-    let mut a = 0;
-    while a < starts.len() {
-        let mut b = a + 1;
-        while b < starts.len() && starts[b].1 >= starts[a].1 && starts[b].1 - starts[a].1 <= STUCK_MS {
-            b += 1;
-        }
-        if b - a >= STUCK_WORDS {
+    let runs = piles(&at);
+    for &(a, b) in &runs {
+        // An earlier run of stuck words isn't singing.
+        let timed = |i: usize| !runs.iter().any(|(a, b)| (*a..*b).contains(&i));
+        let sung = (0..a).filter(|&i| at[i] <= at[a] && at[a] - at[i] <= LOOP_WINDOW_MS && timed(i)).count();
+        if sung < SINGING_WORDS {
             starts[a..b].iter().for_each(|(i, _)| stuck[*i] = true);
         }
-        a = b;
     }
     if !stuck.contains(&true) {
         return lines;
@@ -507,7 +569,7 @@ mod tests {
 
     #[test]
     fn the_line_between_sure_and_unsure() {
-        let kept = keep_sure(vec![sure(UNSURE, &[" a", " b", " c"]), sure(UNSURE - 0.01, &[" d"]), sure(0.9, &[" e"])], "");
+        let kept = keep_sure(vec![sure(UNSURE, &[" a", " b", " c"]), sure(UNSURE - 0.01, &[" d"]), sure(0.95, &[" e"; 9])], "");
         assert_eq!(kept.len(), 2, "exactly the threshold stays");
         assert_eq!(kept[0].words[0].text, " a");
     }
@@ -569,6 +631,46 @@ mod tests {
             texts,
             vec!["Be counting the stars over the harbor", "Lanterns in the window light the way", "Be counting the stars over the harbor"]
         );
+    }
+
+    #[test]
+    fn words_made_up_over_plain_music_give_no_lyrics() {
+        let sure = |at, text: &str, p| Segment { sure: Some(p), ..seg(paced(at, 300, text)) };
+        // Each line passes alone; the song doesn't.
+        let made_up: Vec<Segment> = (0..5).map(|i| sure(i * 10_000, "something nobody ever sang here", [0.5, 0.62, 0.7, 0.45, 0.66][i as usize])).collect();
+        assert!(keep_sure(made_up.clone(), "").is_empty());
+        // Hard to hear, but sung.
+        let sung: Vec<Segment> = made_up.into_iter().map(|s| Segment { sure: s.sure.map(|p| p + 0.12), ..s }).collect();
+        assert_eq!(keep_sure(sung.clone(), ""), sung);
+        // Three words in a long song have to be clearer than that; in a
+        // short one, or when they are, they stay.
+        let few = |at, p| vec![sure(1_000, "hold on", p), sure(at, "goodbye", p)];
+        assert!(keep_sure(few(90_000, 0.74), "").is_empty());
+        assert_eq!(keep_sure(few(90_000, 0.9), "").len(), 2);
+        assert_eq!(keep_sure(few(20_000, 0.74), "").len(), 2);
+    }
+
+    #[test]
+    fn a_chorus_whose_timing_slipped_stays_and_is_spread_out() {
+        let chorus = "be counting the stars over the harbor";
+        let s = vec![
+            seg(paced(10_000, 400, chorus)),
+            seg(paced(14_000, 400, chorus)),
+            seg(paced(18_000, 400, "we will be counting the stars")),
+            // The end of the piece: sung, all stamped at one moment.
+            seg(stuck(22_000, chorus)),
+            seg(paced(24_800, 400, "lanterns in the window")),
+        ];
+        let lines = to_lines(&s);
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        let starts: Vec<u32> = lines[3].words.iter().map(|w| w.start_ms).collect();
+        assert_eq!(starts, [22_000, 22_350, 22_700, 23_050, 23_400, 23_750, 24_100]);
+        assert_eq!((lines[3].start_ms, lines[3].end_ms), (22_000, 24_450));
+        // Less room before the next line: closer together, never past it.
+        let mut tight = s;
+        tight[4] = seg(paced(22_700, 400, "lanterns in the window"));
+        let lines = to_lines(&tight);
+        assert_eq!(lines[3].words.last().unwrap().end_ms, 22_700);
     }
 
     #[test]

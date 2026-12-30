@@ -38,6 +38,15 @@ pub const HEARD_OLD: i64 = 1;
 pub const HEARD_MIX: i64 = 2;
 pub const HEARD_VOICE_EARLY: i64 = 3;
 pub const HEARD_VOICE: i64 = 4;
+/// Heard in pieces cut where the song is quiet, so no verse goes missing:
+/// from the whole mix, or from both the voice and the mix.
+pub const HEARD_MIX_PIECES: i64 = 5;
+pub const HEARD_BOTH_PIECES: i64 = 6;
+
+/// How well a computer hears songs now, with the voice apart or not.
+pub fn heard_now(voice: bool) -> i64 {
+    if voice { HEARD_BOTH_PIECES } else { HEARD_MIX_PIECES }
+}
 
 /// Note how the song's transcription (or its "no words found") was heard.
 pub fn set_heard(c: &Connection, track_id: &str, heard: i64) -> AppResult<()> {
