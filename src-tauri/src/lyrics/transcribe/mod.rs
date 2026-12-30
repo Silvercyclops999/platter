@@ -636,7 +636,7 @@ impl Transcriber {
         if self.inner.deps.models.installed(kind).is_none() {
             return 0;
         }
-        let (best, model) = (store::heard_now(voice), model_name(kind));
+        let (best, model) = (store::heard_now(kind, voice), model_name(kind));
         let ids = self.inner.deps.db.read_async(move |c| store::redo_due(c, best, model, REDO_BATCH)).await.unwrap_or_else(|e| {
             tracing::warn!("old transcriptions couldn't be listed: {e}");
             Vec::new()
@@ -662,7 +662,7 @@ impl Transcriber {
     async fn upkeep_due(&self, official: bool) -> (bool, bool, bool) {
         let before = now_s() - OFFICIAL_RECHECK_S;
         let kind = self.model(&self.inner.st.lock());
-        let (best, model) = (store::heard_now(self.voice_model().is_some()), model_name(kind));
+        let (best, model) = (store::heard_now(kind, self.voice_model().is_some()), model_name(kind));
         let can = self.inner.deps.models.installed(kind).is_some();
         self.inner
             .deps
@@ -1580,10 +1580,11 @@ impl Transcriber {
         // Done again or not, a song isn't queued again and again: the try
         // is noted (one that failed with the voice off is tried again in a
         // later session). How its words were heard hasn't changed. With the
-        // model gone meanwhile it wasn't a try.
-        if job.redo && ended && self.inner.deps.models.installed(kind).is_some() {
+        // model gone meanwhile it wasn't a try, nor when someone asked for it
+        // and it couldn't be read.
+        if job.redo && ended && (heard.is_some() || !job.now) && self.inner.deps.models.installed(kind).is_some() {
             let id = job.track_id.clone();
-            let best = heard.unwrap_or_else(|| store::heard_now(self.voice_model().is_some()));
+            let best = heard.unwrap_or_else(|| store::heard_now(kind, self.voice_model().is_some()));
             if let Err(e) = self.inner.deps.db.write_async(move |c| store::set_tried(c, &id, model_name(kind), best)).await {
                 tracing::warn!("a song done again wasn't noted: {e}");
             }
@@ -1802,7 +1803,7 @@ impl Transcriber {
             Err(o) => return o,
         };
         let pcm = heard_as.pcm.clone();
-        let heard = store::heard_now(heard_as.best);
+        let heard = store::heard_now(kind, heard_as.best);
         if let Some(r) = self.inner.st.lock().current.as_mut() {
             r.heard = Some(heard);
         }
@@ -1836,9 +1837,10 @@ impl Transcriber {
         self.finish_song(job, kind, segments, seconds, started, threads, heard, cancel).await
     }
 
-    /// The song's words. It's heard in pieces cut where it's quietest; with
-    /// the voice apart, both the voice and the whole mix are heard, and each
-    /// piece keeps the better hearing. Lines found where the voice was quiet
+    /// The song's words. With the voice apart, both the voice and the whole
+    /// mix are heard in pieces cut where the voice is quietest, and each
+    /// piece keeps the better hearing. The mix alone is heard the way that
+    /// suits the model ([`ModelKind::mix_in_pieces`]). Lines found where the voice was quiet
     /// and unsure ones are left out.
     #[allow(clippy::too_many_arguments)]
     async fn listen(
@@ -1851,8 +1853,11 @@ impl Transcriber {
         mut hints: engine::Hints,
         cancel: &Stop,
     ) -> Result<Vec<lines::Segment>, Outcome> {
-        hints.pieces = pieces::cut(&heard.pcm);
-        hints.words_only = true;
+        if heard.voiced || kind.mix_in_pieces() {
+            hints.pieces = pieces::cut(&heard.pcm);
+            hints.words_only = true;
+            hints.prompt.clear();
+        }
         let Some(mix) = heard.mix.as_ref().filter(|_| heard.voiced) else {
             let all = self.recognize(id, model_path, kind, &heard.pcm, threads, &hints, cancel, (0, 100)).await?;
             return Ok(lines::keep_sure(all, &hints.prompt));
