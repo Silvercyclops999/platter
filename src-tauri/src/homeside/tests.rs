@@ -905,7 +905,7 @@ async fn a_device_that_cant_write_lyrics_asks_the_bridge_ahead_and_not_too_often
     let d = side(tmp.path(), "phone");
     three_songs(&d.db);
     // The user wrote their own lyrics for t3 on this phone.
-    d.db.write(|c| crate::lyrics::user::put(c, "t3", "my own words", true, 5)).unwrap();
+    d.db.write(|c| crate::lyrics::user::put(c, "t3", "[00:01.00]my own words", true, 5)).unwrap();
     let clock = Arc::new(AtomicU64::new(NOW));
     let phone = desktop_at(&d, clock.clone());
     let ask = || async { phone.want_lyrics("t1".into(), vec!["t2".into(), "t3".into(), "../bad".into()], None).await.ids };
@@ -993,7 +993,7 @@ async fn a_computer_that_hears_the_voice_is_asked_before_the_bridge_and_the_brid
     assert!(ntfy.published().len() > before, "the ask went to the Bridge");
     assert_eq!(phone.computer_fell_through(vec!["t1".into(), "t2".into()], true).await, ["t1", "t2"]);
     // The playing song's words came: the computer is on it, nothing more goes.
-    d.db.write(|c| crate::lyrics::user::put(c, "t1", "words from the computer", true, 5)).unwrap();
+    d.db.write(|c| crate::lyrics::user::put(c, "t1", "[00:01.00]words from the computer", true, 5)).unwrap();
     let before = ntfy.published().len();
     assert!(phone.computer_fell_through(vec!["t1".into(), "t2".into()], true).await.is_empty());
     assert_eq!(ntfy.published().len(), before);
@@ -1052,7 +1052,7 @@ async fn lyrics_the_bridge_made_reach_a_computer_and_the_users_own_still_win() {
     assert_eq!(t1.auto.as_deref(), Some("small"));
     assert!(t1.text.contains("Night"));
     assert_eq!(own("t2").unwrap().text, "my own words", "the user's own lyrics win");
-    assert_eq!(*got.lock(), vec![("t1".to_string(), true)], "the lyrics view hears about it");
+    assert_eq!(*got.lock(), vec![("t1".to_string(), true), ("t2".to_string(), true)], "the lyrics view hears about both: t2's words get their timing");
     assert!(d.store.has_entry(&TRANSCRIPTS, "t1|small").unwrap(), "kept for the user's other devices");
     // What it tells the Bridge it has: its own lyrics, not what the Bridge made.
     let have = super::desktop::have_list(&d.db, &d.store).unwrap();

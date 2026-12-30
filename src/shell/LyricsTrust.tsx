@@ -202,7 +202,7 @@ export function lyricsFrom(l: Lyrics): string | null {
     case "auto":
       return "Written down by Platter";
     case "file":
-      return "From the lyrics file next to this song";
+      return l.pick === "file" ? "Saved in this song's file" : "From the lyrics file next to this song";
     case "lrclib":
       return l.credit ? null : "From LRCLIB";
     default:
@@ -431,6 +431,7 @@ export const VERDICT_TEXT: Record<LyricsVerdict, string> = {
 };
 
 function sourceText(c: LyricsCandidate): string {
+  if (c.key === "file") return "Saved in the song's file";
   if (c.origin === "server" && c.source === "file") return "Lyrics file next to the song";
   return SOURCE_TEXT[c.origin];
 }

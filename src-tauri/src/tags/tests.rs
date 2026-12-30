@@ -412,6 +412,59 @@ fn flac_with_an_id3_tag_in_front_reads_both() {
     assert_eq!(t.explicit, Some(true));
 }
 
+const WORDS: &str = "One line of words\nTwo lines of words\n\nThree lines\nFour lines";
+const TIMED: &str = "[00:01.00]One line\n[00:02.00]Two lines\n[00:03.00]Three\n[00:04.00]Four";
+
+/// A lyrics frame: language "eng", then a description and the text.
+fn uslt(enc: u8, desc: &str, text: &str) -> Vec<u8> {
+    let mut d = txxx(enc, desc, text);
+    d.splice(1..1, *b"eng");
+    d
+}
+
+#[test]
+fn lyrics_saved_in_the_file_are_kept_from_every_format() {
+    // Timed ones win over plain ones, in either order.
+    for entries in [["UNSYNCEDLYRICS", "LYRICS"], ["LYRICS", "SYNCEDLYRICS"]] {
+        let (a, b) = (format!("{}={WORDS}", entries[0]), format!("{}={TIMED}", entries[1]));
+        let f = flac(&[streaminfo(), (4, vorbis(&[&a, &b]))]);
+        assert_eq!(run(&f, Some("flac")).0.lyrics.as_deref(), Some(TIMED));
+        let f = flac(&[streaminfo(), (4, vorbis(&[&b, &a]))]);
+        assert_eq!(run(&f, Some("flac")).0.lyrics.as_deref(), Some(TIMED));
+    }
+    for (enc, desc) in [(0, ""), (3, "from the label")] {
+        let f = [id3(4, &[(b"USLT", uslt(enc, desc, WORDS))]), vec![0xff; 400]].concat();
+        assert_eq!(run(&f, Some("mp3")).0.lyrics.as_deref(), Some(WORDS), "encoding {enc}");
+    }
+    let f = [id3(3, &[(b"USLT", uslt(1, "d", WORDS))]), vec![0xff; 400]].concat();
+    assert_eq!(run(&f, Some("mp3")).0.lyrics.as_deref(), Some(WORDS), "two-byte text");
+    let f = mp4(&[atom(b"\xa9lyr", &data_atom(1, WORDS.as_bytes()))], false, 1000, true);
+    assert_eq!(run(&f, Some("mp4")).0.lyrics.as_deref(), Some(WORDS));
+}
+
+#[test]
+fn a_note_in_the_lyrics_tag_isnt_lyrics() {
+    for v in ["Instrumental", "www.example.com", "One\nTwo", ""] {
+        let f = flac(&[streaminfo(), (4, vorbis(&[&format!("LYRICS={v}")]))]);
+        assert_eq!(run(&f, Some("flac")).0.lyrics, None, "{v}");
+    }
+}
+
+#[test]
+fn a_files_lyrics_go_when_they_leave_the_file_but_not_when_a_read_fails() {
+    let (db, _dir) = grouped_library();
+    let part: String = db.read(|c| Ok(c.query_row("SELECT part_key FROM tracks LIMIT 1", [], |r| r.get(0))?)).unwrap();
+    let id: String = db.read(|c| Ok(c.query_row("SELECT id FROM tracks WHERE part_key = ?1", [&part], |r| r.get(0))?)).unwrap();
+    let saved = |status, lyrics: Option<&str>| {
+        let t = tags(|t| t.lyrics = lyrics.map(Into::into));
+        db.write(|c| store::save(c, &part, status, &t, 1)).unwrap();
+        db.read(|c| store::lyrics(c, &id)).unwrap()
+    };
+    assert_eq!(saved(Status::Ok, Some(WORDS)).as_deref(), Some(WORDS));
+    assert_eq!(saved(Status::Failed, None).as_deref(), Some(WORDS));
+    assert_eq!(saved(Status::Ok, None), None);
+}
+
 #[test]
 fn mp4_items_with_moov_up_front() {
     let f = mp4(&[atom(b"rtng", &data_atom(21, &[1])), freeform("ARCHIVE_VERSION", "Session")], false, 1000, true);

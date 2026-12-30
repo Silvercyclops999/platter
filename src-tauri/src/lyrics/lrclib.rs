@@ -2,14 +2,15 @@
 //! used: `/api/get` with the artist, title, album and duration (an exact
 //! lookup), and `/api/search` with the artist and title only, for songs the
 //! exact lookup misses (unreleased songs, other editions) or when the exact
-//! answer doesn't settle it. Every search hit with the same artist and title
-//! is a candidate (see lyrics::candidates). Only those words and the
+//! answer doesn't settle it. Every search hit for the same song is a
+//! candidate (see [`fit`] and lyrics::candidates). Only those words and the
 //! duration are sent.
 
 use serde::Deserialize;
 
 use crate::error::{AppError, AppResult};
-use crate::share::matching::exact_key;
+use super::candidates::{core_title, has_version_note, title_says_instrumental};
+use crate::share::matching::{artist_names, artists_match, exact_key};
 
 pub const BASE: &str = "https://lrclib.net/api";
 
@@ -112,17 +113,59 @@ pub fn parse_get(body: &[u8]) -> AppResult<Option<Record>> {
     Ok((r.usable() || r.instrumental).then_some(r))
 }
 
-/// Every search hit for the query with the same artist and title once
-/// folded and some words, closest length first (synced first on a tie).
+/// How well a record's artist and title fit the song asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fit {
+    /// The same title.
+    Same,
+    /// The same title but for an edition note ("Remastered 2011").
+    Edition,
+    /// The same song in another version ("Song (Demo)" and "Song"): shown
+    /// only once the words are known to be the ones sung.
+    Version,
+}
+
+/// Most records of other versions kept from one search.
+const VERSIONS_MAX: usize = 5;
+
+/// Whether a record is the song asked about, by its names. The artist may be
+/// credited differently ("A & B", "A, B", "A feat. B"), or lead with
+/// someone else who is credited on the song.
+pub fn fit(q: &Query, r: &Record) -> Option<Fit> {
+    let ours = artist_names(&q.artist);
+    let artist_ok = exact_key(&r.artist_name) == exact_key(&q.artist)
+        || artists_match(&q.artist, &r.artist_name)
+        || artist_names(&r.artist_name).first().is_some_and(|lead| ours.contains(lead));
+    let core = core_title(&q.title);
+    if !artist_ok || core.is_empty() {
+        return None;
+    }
+    if exact_key(&r.track_name) == exact_key(&q.title) {
+        return Some(Fit::Same);
+    }
+    if core != core_title(&r.track_name) {
+        return None;
+    }
+    if !has_version_note(&q.title) && !has_version_note(&r.track_name) {
+        return Some(Fit::Edition);
+    }
+    // The song's words don't belong on its instrumental.
+    (!title_says_instrumental(&q.title)).then_some(Fit::Version)
+}
+
+/// Every search hit for the song with some words: the same title first,
+/// then the closest length (synced first on a tie). Other versions of the
+/// song only when nothing has its own title.
 pub fn search_hits(q: &Query, body: &[u8]) -> AppResult<Vec<Record>> {
     let hits: Vec<Record> = decode(body)?;
-    let (artist, title) = (exact_key(&q.artist), exact_key(&q.title));
     let secs = q.duration_ms as f64 / 1000.0;
     let diff = |r: &Record| r.duration.map(|d| (d - secs).abs()).unwrap_or(f64::INFINITY);
-    let mut out: Vec<Record> = hits
-        .into_iter()
-        .filter(|r| r.usable() && exact_key(&r.artist_name) == artist && exact_key(&r.track_name) == title)
-        .collect();
-    out.sort_by(|a, b| diff(a).total_cmp(&diff(b)).then(b.synced().cmp(&a.synced())));
-    Ok(out)
+    let mut out: Vec<(Fit, Record)> = hits.into_iter().filter(Record::usable).filter_map(|r| fit(q, &r).map(|f| (f, r))).collect();
+    out.sort_by(|(fa, a), (fb, b)| fa.cmp(fb).then(diff(a).total_cmp(&diff(b))).then(b.synced().cmp(&a.synced())));
+    if out.first().is_some_and(|(f, _)| *f != Fit::Version) {
+        out.retain(|(f, _)| *f != Fit::Version);
+    } else {
+        out.truncate(VERSIONS_MAX);
+    }
+    Ok(out.into_iter().map(|(_, r)| r).collect())
 }

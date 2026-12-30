@@ -23,7 +23,7 @@ reading it: the forum thread that first documented the field is gone.
 | Release type | RELEASETYPE | MusicBrainz Album Type (Mp3tag RELEASETYPE) | `album`, `ep`, `single`, `album;live`, `album;compilation`, `album;soundtrack`, `album;remix`, `album;demo`. Secondary types need both parts |
 | MusicBrainz IDs | MUSICBRAINZ_ALBUMID, MUSICBRAINZ_TRACKID, … | MusicBrainz TXXX fields | Used for matching, Lidarr, library import |
 | Cover art | Embedded or `cover.jpg` in album folder | Same | Artist photo: `artist-poster.jpg` in artist folder |
-| Lyrics | Sidecar `.lrc` (synced) or `.txt`, same filename as track | Same | |
+| Lyrics | Sidecar `.lrc` (synced) or `.txt`, same filename as track | Same | Lyrics saved in the file (LYRICS, SYNCEDLYRICS or UNSYNCEDLYRICS; USLT in ID3; `©lyr` in M4A) also work. Plex ignores those, Platter reads them itself |
 | Explicit | ITUNESADVISORY (1 explicit, 2 clean); EXPLICIT=1 also accepted | TXXX:ITUNESADVISORY (Mp3tag ITUNESADVISORY); M4A uses the `rtng` atom | Plex ignores it. Platter reads it from the file itself and shows an E badge. When the file doesn't say, Platter asks Deezer and keeps the answer in its own data |
 
 ## Archive tags (ignored by Plex)

@@ -88,7 +88,25 @@ pub fn save(c: &Connection, part_key: &str, status: Status, t: &FileTags, now: i
         ],
     )?;
     save_credits(c, part_key, &t.sleeve)?;
+    // A read that failed says nothing about the lyrics read before.
+    match &t.lyrics {
+        Some(l) => {
+            c.execute("INSERT OR REPLACE INTO file_lyrics (part_key, body) VALUES (?1, ?2)", params![part_key, l])?;
+        }
+        None if status == Status::Ok => {
+            c.execute("DELETE FROM file_lyrics WHERE part_key = ?1", [part_key])?;
+        }
+        None => {}
+    }
     Ok(())
+}
+
+/// The lyrics saved in a song's file, as text (None when it has none or
+/// hasn't been read).
+pub fn lyrics(c: &Connection, track_id: &str) -> AppResult<Option<String>> {
+    Ok(c.prepare_cached("SELECT l.body FROM tracks t JOIN file_lyrics l ON l.part_key = t.part_key WHERE t.id = ?1")?
+        .query_row([track_id], |r| r.get(0))
+        .optional()?)
 }
 
 /// The people a file credits, for credit pages (replaces what was there).
@@ -242,6 +260,7 @@ pub fn pending(c: &Connection, limit: usize) -> AppResult<Vec<Pending>> {
 pub fn prune(c: &Connection) -> AppResult<usize> {
     let n = c.execute("DELETE FROM file_tags WHERE part_key NOT IN (SELECT part_key FROM tracks)", [])?;
     c.execute("DELETE FROM tag_credits WHERE part_key NOT IN (SELECT part_key FROM file_tags)", [])?;
+    c.execute("DELETE FROM file_lyrics WHERE part_key NOT IN (SELECT part_key FROM file_tags)", [])?;
     Ok(n)
 }
 

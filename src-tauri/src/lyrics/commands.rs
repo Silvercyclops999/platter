@@ -72,6 +72,14 @@ pub async fn lyrics_look_again(lyrics: State<'_, LyricsService>, track_id: Strin
     lyrics.look_again(&track_id).await
 }
 
+/// "Find the words online": open a web search for the song's lyrics.
+#[tauri::command]
+pub async fn lyrics_search_web(app: tauri::AppHandle, lyrics: State<'_, LyricsService>, track_id: String) -> AppResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = lyrics.web_search(&track_id).await?;
+    app.opener().open_url(url, None::<&str>).map_err(|e| crate::error::AppError::Internal(format!("open browser: {e}")))
+}
+
 /// Pick a song's lyrics: a candidate key, "none", or null for automatic.
 #[tauri::command]
 pub async fn lyrics_choose(

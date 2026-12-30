@@ -39,6 +39,9 @@ pub enum Request {
         /// See [`Hints::plain_times`](crate::lyrics::transcribe::engine::Hints::plain_times).
         #[serde(default)]
         plain_times: bool,
+        /// See [`Hints::beam`](crate::lyrics::transcribe::engine::Hints::beam).
+        #[serde(default)]
+        beam: u8,
         samples: usize,
         lowest: bool,
     },
@@ -136,6 +139,7 @@ mod tests {
             language: "en".into(),
             prompt: "Song by Band.".into(),
             plain_times: true,
+            beam: 5,
             samples: 3,
             lowest: true,
         };

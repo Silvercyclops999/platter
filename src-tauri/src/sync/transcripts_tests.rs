@@ -195,6 +195,26 @@ fn how_a_song_was_heard_travels_with_it() {
 }
 
 #[test]
+fn a_transcription_goes_behind_the_users_own_words_on_every_device() {
+    let folder = tempfile::tempdir().unwrap();
+    let (a, b) = (Dev::new("dev-a"), Dev::new("dev-b"));
+    a.transcribe("501", LRC, "small", 100);
+    // Their own words reached b first.
+    b.db.write(|c| user::put(c, "501", "Mine", true, 200)).unwrap();
+    assert!(!b.db.read(|c| tstore::done(c, "501")).unwrap(), "no timing for them yet");
+    exchange(&a, &b, folder.path());
+    assert_eq!(b.apply(), vec![("501".to_string(), true)]);
+    assert_eq!(b.db.read(|c| user::get(c, "501")).unwrap().unwrap().text, "Mine");
+    assert!(b.db.read(|c| user::heard(c, "501")).unwrap().is_some_and(|l| l.synced));
+    assert!(b.db.read(|c| tstore::done(c, "501")).unwrap());
+    assert!(b.apply().is_empty(), "nothing new the second time");
+    // Another file for the song: its times aren't these.
+    b.db.write(|c| Ok(c.execute("UPDATE tracks SET part_key = '/p/1-new' WHERE id = '501'", [])?)).unwrap();
+    assert!(b.db.read(|c| user::heard(c, "501")).unwrap().is_none());
+    assert!(!b.db.read(|c| tstore::done(c, "501")).unwrap());
+}
+
+#[test]
 fn found_nothing_travels_so_the_song_is_not_redone() {
     let folder = tempfile::tempdir().unwrap();
     let (a, b) = (Dev::new("dev-a"), Dev::new("dev-b"));

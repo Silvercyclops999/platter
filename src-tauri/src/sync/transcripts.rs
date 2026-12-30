@@ -145,7 +145,7 @@ pub fn take(store: &SyncStore, db: &DbHandle, track_id: &str) -> AppResult<Optio
 }
 
 /// Save a result in the local tables unless something there wins: the
-/// user's own lyrics, or a result from a bigger model (or as big and heard
+/// user's own lyrics (it's kept behind them), or a result from a bigger model (or as big and heard
 /// better, or as big, heard as well and newer), noting how it was heard.
 /// True when it changed anything.
 fn put_here(db: &DbHandle, track_id: &str, t: &Transcript) -> AppResult<bool> {
@@ -174,8 +174,11 @@ fn put_here(db: &DbHandle, track_id: &str, t: &Transcript) -> AppResult<bool> {
     };
     db.write(|c| {
         let cur = user::get(c, track_id)?;
-        if cur.as_ref().is_some_and(|o| o.auto.is_none()) {
-            return Ok(false);
+        if let Some(own) = cur.as_ref().filter(|o| o.auto.is_none()) {
+            // Behind the user's own, for their timing. News only to words
+            // that have none.
+            let new = !t.text.is_empty() && user::keep_heard(c, track_id, &t.text)?;
+            return Ok(new && own.lyrics().is_some_and(|l| !l.synced));
         }
         let here = match &cur {
             Some(o) => Some((o.auto.clone().unwrap_or_default(), o.updated_at, o.text.trim() == t.text)),

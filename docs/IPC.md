@@ -1544,6 +1544,7 @@ the call: when the artist or lyrics request fails, that part is just left out.
 | `lyrics_check_status` | `{ trackId }` | `CheckStatus` or null (see Checking lyrics against the song) |
 | `lyrics_choose` | `{ trackId, pick }` | – |
 | `lyrics_look_again` | `{ trackId }` | – |
+| `lyrics_search_web` | `{ trackId }` | – |
 | `lyrics_asked` | `{ trackId }` | `bool` |
 | `lyrics_offset` | `{ trackId, offsetMs }` | – |
 | `lyrics_choices_count` | – | `number` |
@@ -1551,8 +1552,8 @@ the call: when the artist or lyrics request fails, that part is just left out.
 
 The expanded now-playing view's lyrics mode and the lyrics button use `lyrics_get`. Sources in order:
 the track's Plex lyrics stream (a sidecar `.lrc` or `.txt` file, or Plex's
-own lyrics), then lyrics the user wrote in the app, then LRCLIB when
-`lyricsLrclib` is on. The user's own lyrics go first instead when they were
+own lyrics), then lyrics saved in the song file's own tags, then lyrics the
+user wrote in the app, then LRCLIB when `lyricsLrclib` is on. The user's own lyrics go first instead when they were
 saved with `prefer` or `lyricsPreferOwn` is on (Plex isn't asked then).
 LRCLIB is asked with
 `/api/get` (artist, title, album, length in seconds); when that finds
@@ -1560,7 +1561,13 @@ nothing, `/api/search` with the artist and title only, taking a result only
 when both match once case, accents and featured artists are folded away
 (synced lyrics within 3 s of the track's length first, then synced within
 10 s, then the closest length; synced lyrics further off keep their words
-without the times). LRCLIB
+without the times). When that finds nothing either, up to three wider
+searches follow: the title without its version, edition and producer notes,
+and the artist's other names (the album artist, and groups the library knows
+them by). A result for another version of the song only counts when
+nothing has the song's own title, and waits until the song was heard singing
+those words, as does one listed under an album artist who isn't credited on
+the song. LRCLIB
 answers are cached in SQLite (`lyrics_cache`): found 30 days, none 7 days.
 A credit naming several artists ("A feat. B", "A & B") is asked again with
 the lead artist alone when it finds nothing, and a compilation's "Various
@@ -1609,6 +1616,14 @@ back with `borrowedTiming: true` and, while `lyricsLiveTiming` is off,
 `synced: false` and no `timed`. A transcription of the song (shown at all)
 goes ahead of them then. `file`, `user` and `auto` lyrics keep their timing.
 
+When a song has a transcription, it is compared with the published lyrics
+that were found. Published words for another version of the song, or ones the
+listening check turned down or wasn't sure of, are shown when what was heard
+says they are this song's words, so real words replace the ones written down
+by ear. If
+the words match but their timing doesn't, they are lined up again as below.
+This works from the saved transcription alone, so a phone does it too.
+
 Lyrics found without timing (or shown unsynced for another version's
 timing) are lined up to the song when it has a transcription: each word the
 transcription heard in order takes its time, the rest are spread between.
@@ -1618,7 +1633,8 @@ unsynced are transcribed like songs without lyrics, so this can happen.
 
 `Lyrics = { synced, lines: string[], timed?: LyricLine[], credit?, source: "plex"|"file"|"user"|"lrclib", borrowedTiming?, timedHere? }`.
 `source` is `file` when the Plex stream is a file next to the song (the
-stream names Plex's local media agent, or no agent), `plex` when an agent
+stream names Plex's local media agent, or no agent) or the words come from
+the song file's own tags (see `docs/TAGGING.md`), `plex` when an agent
 such as LyricFind supplied it, `user` for lyrics written in the app.
 `lines` is the text in file order, `""` marking a break between verses.
 `timed` is there when `synced`: lines in play order, `{ startMs, text, words?: { startMs, text }[] }`,
@@ -1631,12 +1647,21 @@ matched by title" for a search match).
 
 Own lyrics are what the lyrics editor saves, one row per track in SQLite
 (`user_lyrics`), never written next to the music file.
-`OwnLyrics = { trackId, text, prefer, updatedAt }`: `text` is LRC with one
+`OwnLyrics = { trackId, text, prefer, updatedAt, auto?, fromHeard }`: `text` is LRC with one
 `[mm:ss.xx]` tag per line when synced, plain lines otherwise, blank lines
 between verses either way. `prefer` shows them ahead of Plex's for that song.
+`fromHeard` says the times are a transcription's, so new words saved over them
+can take their times from it again.
 `lyrics_own_save` trims the text and refuses text with no words or over
 64 KB, and a track id that isn't a library id (`invalid`). `lyrics_own_ids`
 lets menus say "Add lyrics" or "Edit lyrics".
+
+A transcription the user's own lyrics replace is kept behind them. Lyrics of
+theirs without timing are lined up to it when shown (`timedHere`), so words
+pasted from a website and small corrections stay in time, with section labels
+such as `[Chorus]` left out. The text itself is stored as it was typed.
+`lyrics_search_web` opens a web search for the title, artist
+and "lyrics" in the browser. Nothing is read back from it.
 
 `lyrics_export` opens a save dialog (suggested name `fileName` made safe for
 file systems, ending in `.lrc`) and writes `text` where the user picks.

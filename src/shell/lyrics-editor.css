@@ -51,6 +51,8 @@
 .lyr-ed__text:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
 .lyr-ed__hint, .lyr-ed__keys { margin: 0; font-size: var(--font-size-xs); color: var(--color-text-muted); }
 
+.lyr-ed__under { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+
 /* Sync step */
 .lyr-ed__transport { display: flex; align-items: center; gap: var(--space-2); }
 .lyr-ed__clock {

@@ -711,7 +711,7 @@ export class MockBackend implements Backend {
       save: (trackId, text, model) => {
         const own = this.own.get(trackId);
         if (own && !own.auto) return;
-        this.own.set(trackId, { trackId, text, prefer: false, updatedAt: Math.floor(Date.now() / 1000), auto: model });
+        this.own.set(trackId, { trackId, text, prefer: false, updatedAt: Math.floor(Date.now() / 1000), auto: model, fromHeard: true });
       },
       albumTracks: (albumId) => (this.fx.tracksByAlbum.get(albumId) ?? []).map((t) => t.id).filter((id) => !this.own.has(id)),
       unreleasedTracks: () =>
@@ -1819,6 +1819,14 @@ export class MockBackend implements Backend {
   lyricsLookAgain(trackId: string) {
     return this.delay(() => {
       this.lookedAgain.push(trackId);
+    });
+  }
+
+  /** Songs whose words were looked for on the web. */
+  searchedWeb: string[] = [];
+  lyricsSearchWeb(trackId: string) {
+    return this.delay(() => {
+      this.searchedWeb.push(trackId);
     });
   }
 
