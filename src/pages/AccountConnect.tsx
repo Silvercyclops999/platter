@@ -130,8 +130,9 @@ export function accountLine(s: AccountStatus): string {
       const when = s.lastRead
         ? ` Last read ${day(s.lastRead)}, ${clock(s.lastRead)}.`
         : " Your music hasn't been read yet.";
+      const kept = s.server?.keeps && !s.server.silentSince ? " Your server keeps it in step, so this can be closed." : "";
       const more = s.moreAccess ? " Sign in again to bring your liked songs, saved albums and followed artists too." : "";
-      return `${who}${when}${more}${s.message ? ` ${s.message}` : ""}`;
+      return `${who}${when}${kept}${more}${s.message ? ` ${s.message}` : ""}`;
     }
     case "refused":
       return s.message ?? "The service refused the sign-in. Try again.";
@@ -144,6 +145,13 @@ export function accountLine(s: AccountStatus): string {
     case "offline":
       return s.message ?? "You're offline.";
   }
+}
+
+/** Something about the server that keeps it in step, or could. */
+export function serverLine(s: AccountStatus): string | null {
+  if (s.server?.silentSince) return `Your server hasn't been heard from since ${day(s.server.silentSince)}. New music in your account waits until it's back on.`;
+  if (s.serverSaid) return `Kept in step only while Platter is open here. ${s.serverSaid}`;
+  return null;
 }
 
 /** The followed artists Platter couldn't be sure of. */
@@ -268,6 +276,11 @@ export function AccountCard() {
         ) : (
           <Skeleton width="60%" height={16} />
         )}
+        {s && serverLine(s) && (
+          <p className="import-account__state import-account__state--alert" role="status">
+            {serverLine(s)}
+          </p>
+        )}
         {s && unmatchedLine(s) && <p className="import-account__cant">{unmatchedLine(s)}</p>}
       </div>
       <div className="import-account__actions">
@@ -375,8 +388,8 @@ export function AccountSetup() {
             Keep in step
           </div>
           <p id={`${id}-re-d`} className="setting-row__desc">
-            While Platter runs, look for new likes, albums and playlist songs
-            every hour. Synced.
+            Look for new likes, albums and playlist songs every hour.{" "}
+            {a.status?.server ? "Your server does it, also with Platter closed." : "Platter has to be open for it."} Synced.
           </p>
         </div>
         <div className="setting-row__control">
@@ -400,7 +413,7 @@ export function AccountSetup() {
             role="status"
             data-state={a.status.state}
           >
-            {accountLine(a.status)}
+            {accountLine(a.status)} {serverLine(a.status)}
           </span>
         )}
       </div>

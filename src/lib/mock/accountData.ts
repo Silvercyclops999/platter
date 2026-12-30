@@ -26,6 +26,9 @@ export class MockAccount {
   nextRead: AccountOutcome = "ok";
   /** The sign-in can't read liked songs yet (one from an older Platter). */
   moreAccess = false;
+  /** The server keeps it in step, or said why it doesn't. */
+  server: AccountStatus["server"];
+  serverSaid: string | undefined;
   /** Sign-ins and reads stay pending until `finish()` when set. */
   hold = false;
   private phase: {
@@ -49,6 +52,8 @@ export class MockAccount {
     this.nextRead = "ok";
     this.hold = false;
     this.moreAccess = false;
+    this.server = undefined;
+    this.serverSaid = undefined;
     this.phase = null;
     this.name = null;
     this.pending = null;
@@ -67,6 +72,8 @@ export class MockAccount {
       moreAccess: this.signedIn && this.moreAccess,
       followed: this.signedIn && !this.moreAccess && this.lastRead() ? 4 : 0,
       unmatched: this.signedIn && !this.moreAccess && this.lastRead() ? ["Paper Lanterns", "The Quiet Hours"] : [],
+      ...(this.signedIn && this.server ? { server: this.server } : {}),
+      ...(this.signedIn && this.serverSaid ? { serverSaid: this.serverSaid } : {}),
     };
     if (!this.clientId) return { ...base, state: "notSetUp", name: null };
     if (this.phase) {

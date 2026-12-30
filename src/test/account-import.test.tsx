@@ -244,6 +244,47 @@ describe("the import page card", () => {
   });
 });
 
+describe("kept in step by the server", () => {
+  beforeEach(async () => {
+    await setUp({ importSources: ["streaming-account"] });
+    mock.account.clientId = CLIENT;
+    mock.account.signedIn = true;
+  });
+
+  it("says so, on the card and in Settings", async () => {
+    mock.account.server = { name: "TheServer", keeps: true, silentSince: null };
+    render(<ImportPage />);
+    await waitFor(async () => expect((await stateLine()).textContent).toMatch(/Your server keeps it in step, so this can be closed\./));
+    expect(within(await card()).queryByText(/hasn't been heard from/)).toBeNull();
+    cleanup();
+    render(<LibraryImportSettings />);
+    expect(await screen.findByText(/Your server does it, also with Platter closed\./)).toBeTruthy();
+  });
+
+  it("doesn't say so with Keep in step off", async () => {
+    mock.account.server = { name: "TheServer", keeps: false, silentSince: null };
+    render(<ImportPage />);
+    await waitFor(async () => expect((await stateLine()).dataset.state).toBe("connected"));
+    expect((await stateLine()).textContent).not.toMatch(/keeps it in step/);
+  });
+
+  it("a server quiet for a day is named with the day", async () => {
+    mock.account.server = { name: "TheServer", keeps: true, silentSince: new Date(2026, 11, 28, 12).getTime() };
+    render(<ImportPage />);
+    expect(await within(await card()).findByText(/Your server hasn't been heard from since Dec 28, 2026\. New music in your account waits until it's back on\./)).toBeTruthy();
+    expect((await stateLine()).textContent).not.toMatch(/keeps it in step/);
+  });
+
+  it("a server that turned it down says why, and what happens instead", async () => {
+    mock.account.serverSaid = "Platter Bridge uses a different Plex server than this device.";
+    render(<ImportPage />);
+    expect(await within(await card()).findByText("Kept in step only while Platter is open here. Platter Bridge uses a different Plex server than this device.")).toBeTruthy();
+    cleanup();
+    render(<LibraryImportSettings />);
+    expect(await screen.findByText(/Platter has to be open for it\./)).toBeTruthy();
+  });
+});
+
 describe("the state line", () => {
   const base = { redirectUri: "http://127.0.0.1:8000/callback", name: null, message: null, retryAt: null, done: 0, total: 0, lastRead: null, moreAccess: false, followed: 0, unmatched: [] as string[] };
   it("names the followed artists it couldn't be sure of", () => {

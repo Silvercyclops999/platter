@@ -5,10 +5,12 @@
 use std::path::PathBuf;
 
 use serde::Serialize;
+use serde_json::Value;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
+use super::server::device::AtServer;
 use super::store::{self, Decision, ImportedList, ImportedListPage, MissingSong, ReviewItem, SourceReport};
 use super::{Skipped, files, played, sources};
 use crate::db::DbHandle;
@@ -290,40 +292,44 @@ pub async fn import_played_hidden(app: AppHandle) -> AppResult<Vec<played::Hidde
 
 /// The bring-over page: what came over, the albums to get and how it's going.
 #[tauri::command]
-pub async fn bring_status(bring: State<'_, super::bring::Bring>) -> AppResult<super::bring::BringStatus> {
-    bring.status().await
+pub async fn bring_status(at: State<'_, AtServer>) -> AppResult<Value> {
+    at.bring_status().await
 }
 
 /// Step 1: read a dropped or picked file, whatever it is, and send what's found.
 #[tauri::command]
-pub async fn bring_read(bring: State<'_, super::bring::Bring>, path: String) -> AppResult<super::bring::BringStatus> {
-    bring.read(PathBuf::from(path)).await
+pub async fn bring_read(bring: State<'_, super::bring::Bring>, at: State<'_, AtServer>, path: String) -> AppResult<Value> {
+    bring.read(PathBuf::from(path)).await?;
+    at.bring_status().await
 }
 
 /// Bring over a source imported another way (the connected account).
 #[tauri::command]
-pub async fn bring_adopt(bring: State<'_, super::bring::Bring>, source: String) -> AppResult<super::bring::BringStatus> {
-    bring.adopt(&source).await
+pub async fn bring_adopt(bring: State<'_, super::bring::Bring>, at: State<'_, AtServer>, source: String) -> AppResult<Value> {
+    // The server brings a connected account over by itself.
+    if source != super::account::SOURCE || at.holder().is_none() {
+        bring.adopt(&source).await?;
+    }
+    at.bring_status().await
 }
 
 /// Step 3: get the albums not asked for yet: the ones that go first, with
 /// `singles` the ones wanted for one song, or those named.
 #[tauri::command]
-pub async fn bring_get(bring: State<'_, super::bring::Bring>, keys: Option<Vec<String>>, singles: Option<bool>) -> AppResult<super::bring::BringStatus> {
+pub async fn bring_get(at: State<'_, AtServer>, keys: Option<Vec<String>>, singles: Option<bool>) -> AppResult<Value> {
     use super::bring::Ask;
-    bring
-        .get(match keys {
-            Some(k) => Ask::These(k),
-            None if singles.unwrap_or(false) => Ask::Singles,
-            None => Ask::Main,
-        })
-        .await
+    at.get(match keys {
+        Some(k) => Ask::These(k),
+        None if singles.unwrap_or(false) => Ask::Singles,
+        None => Ask::Main,
+    })
+    .await
 }
 
 /// Songs that left one of the account's lists, waiting for a yes or a no.
 #[tauri::command]
-pub async fn bring_leaving(bring: State<'_, super::bring::Bring>, target: String, remove: bool) -> AppResult<super::bring::BringStatus> {
-    bring.settle(target, remove).await
+pub async fn bring_leaving(at: State<'_, AtServer>, target: String, remove: bool) -> AppResult<Value> {
+    at.settle(target, remove).await
 }
 
 /// Where Lidarr probably is, for the inline setup.
@@ -338,15 +344,15 @@ pub async fn bring_lidarr_guesses(plex: State<'_, crate::plex::PlexState>) -> Ap
 
 /// A brought-over playlist's songs that aren't in the library yet.
 #[tauri::command]
-pub async fn bring_waiting_rows(db: State<'_, DbHandle>, playlist_id: String) -> AppResult<Vec<store::ImportedRow>> {
-    db.read_async(move |c| super::bring::waiting_rows(c, &playlist_id)).await
+pub async fn bring_waiting_rows(at: State<'_, AtServer>, playlist_id: String) -> AppResult<Value> {
+    at.waiting(playlist_id).await
 }
 
 /// Step 1 with a file dropped on the page: the body is the file, the
 /// `x-file-name` header (percent-encoded) its name. It's read from a
 /// private temporary copy, removed afterwards.
 #[tauri::command]
-pub async fn bring_read_dropped(bring: State<'_, super::bring::Bring>, request: tauri::ipc::Request<'_>) -> AppResult<super::bring::BringStatus> {
+pub async fn bring_read_dropped(bring: State<'_, super::bring::Bring>, at: State<'_, AtServer>, request: tauri::ipc::Request<'_>) -> AppResult<Value> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err(AppError::Invalid("The file didn't arrive. Try Choose file instead.".into()));
     };
@@ -367,5 +373,6 @@ pub async fn bring_read_dropped(bring: State<'_, super::bring::Bring>, request: 
         Err(e) => Err(AppError::Io(format!("write dropped file: {e}"))),
     };
     let _ = std::fs::remove_dir_all(&dir);
-    out
+    out?;
+    at.bring_status().await
 }

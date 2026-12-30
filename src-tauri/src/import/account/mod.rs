@@ -68,6 +68,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 const LOOK_MS: i64 = 60 * 60 * 1000;
 /// Everything is read again, changed or not, this often.
 const FULL_MS: i64 = 24 * 60 * 60 * 1000;
+/// When the kept sign-in was made (unix ms).
+pub(super) const SIGNED_KEY: &str = "import.account.signedAt";
 /// Where [`Seen`] is kept.
 const SEEN_KEY: &str = "import.account.seen";
 
@@ -255,6 +257,8 @@ struct Inner {
     busy: AtomicBool,
     /// The last read wasn't allowed to read liked songs or saved albums.
     more_access: AtomicBool,
+    /// The sign-in is being handed to the server: nothing uses it here.
+    held: AtomicBool,
     /// Following in Platter, once the app has it.
     follower: Mutex<Option<Arc<dyn Follower>>>,
 }
@@ -300,7 +304,7 @@ impl Drop for Busy<'_> {
 impl AccountImport {
     pub fn new(deps: Deps) -> Self {
         let api = Api::new(deps.web.clone(), deps.keys.clone(), deps.ends.clone(), deps.clock.clone());
-        AccountImport(Arc::new(Inner { deps, api, phase: Mutex::new(Phase::Idle), name: Mutex::new(None), busy: AtomicBool::new(false), more_access: AtomicBool::new(false), follower: Mutex::new(None) }))
+        AccountImport(Arc::new(Inner { deps, api, phase: Mutex::new(Phase::Idle), name: Mutex::new(None), busy: AtomicBool::new(false), more_access: AtomicBool::new(false), held: AtomicBool::new(false), follower: Mutex::new(None) }))
     }
 
     /// Where followed artists go.
@@ -506,7 +510,55 @@ impl AccountImport {
         let code = callback::wait(listener, &state, self.0.deps.sign_in_wait, self.0.api.cancel.clone()).await?;
         self.0.api.exchange(client_id, &code, &redirect, &verifier).await?;
         self.0.more_access.store(false, Ordering::SeqCst);
+        let now = self.now().to_string();
+        self.0.deps.db.write(|c| crate::db::store::kv_set(c, SIGNED_KEY, &now)).map_err(|e| Fail::Other(e.to_string()))
+    }
+
+    // ------------------------------------------------------------ handing over
+
+    /// The sign-in kept here: the Client ID, the refresh token and when it
+    /// was made (0 when that wasn't kept). None when signed out, or while
+    /// signing in.
+    pub fn sign_in_kept(&self) -> Option<(String, String, i64)> {
+        if matches!(*self.0.phase.lock(), Phase::SigningIn) || !self.cfg().enabled {
+            return None;
+        }
+        let refresh = self.0.deps.keys.get(api::REFRESH_ACCOUNT).ok().flatten()?.expose().to_string();
+        let at = self.0.deps.db.read(|c| crate::db::store::kv_get(c, SIGNED_KEY)).ok().flatten().and_then(|s| s.parse().ok()).unwrap_or(0);
+        Some((self.client_id()?, refresh, at))
+    }
+
+    /// Leaves the sign-in alone while it's being handed over (`on`), or
+    /// goes on. False when a read or sign-in is under way, which would be
+    /// using it.
+    pub fn hold(&self, on: bool) -> bool {
+        let was = self.0.held.swap(on, Ordering::SeqCst);
+        if on && !was && self.0.busy.load(Ordering::SeqCst) {
+            self.0.held.store(false, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    /// Takes a sign-in another device made.
+    pub fn take_sign_in(&self, client_id: &str, refresh: &str) -> Result<(), AppError> {
+        self.set_client_id(Some(client_id))?;
+        self.cancel();
+        self.0.api.forget()?;
+        self.0.deps.keys.set(api::REFRESH_ACCOUNT, &crate::plex::token::Token::new(refresh)?)?;
+        *self.0.name.lock() = None;
+        self.0.more_access.store(false, Ordering::SeqCst);
+        self.set_phase(Phase::Idle);
         Ok(())
+    }
+
+    /// Keeps the Client ID the server uses, for signing in again here.
+    pub fn know_client_id(&self, id: &str) {
+        if self.client_id().is_none()
+            && let Err(e) = self.set_client_id(Some(id))
+        {
+            tracing::debug!("connected account: {}", e.message());
+        }
     }
 
     /// Reads everything and imports it. Returns where it stands after.
@@ -533,6 +585,9 @@ impl AccountImport {
             return self.status();
         }
         let Some(_busy) = self.take_busy() else { return self.status() };
+        if self.0.held.load(Ordering::SeqCst) {
+            return self.status();
+        }
         self.set_phase(Phase::Reading { done: 0, total: 0 });
         let was = self.seen();
         let full = all || self.now() - was.full_at >= FULL_MS;

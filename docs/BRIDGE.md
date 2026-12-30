@@ -3,13 +3,17 @@
 Platter Bridge is a small, optional program for the server your music lives
 on. It's the part of Platter that works without the window, so the heavy
 and the always-on jobs happen on the server while every computer with
-Platter is closed or asleep. Today that's two things, each with its own
-switch in Settings > Bridge:
+Platter is closed or asleep. Today that's three things:
 
 1. Lyrics for every song. At night it transcribes the songs that have no
    lyrics anywhere, on the server, and every device gets them. Your
    computer never does that heavy work.
 2. Lidarr from anywhere, even with every computer off.
+3. A streaming account you connected stays in step: new likes, playlists,
+   saved albums and follows come over every hour.
+
+The first two have a switch in Settings > Bridge, the third is Keep in step
+in Settings > Library import.
 
 You don't need it. Platter works fully without it: when you open Platter, it
 catches up with everything Lidarr did while it was closed, and it can
@@ -55,6 +59,15 @@ add `--memory 2g` (or the same under Unraid's Extra Parameters).
 The Bridge needs to know which of Plex's folders `/music` is. Once it has
 read your Plex library it works that out by itself; setting
 `MUSIC_PLEX_PATH` is only needed for adding albums.
+
+## Your streaming account
+
+Connect the account in Platter on any device. If the Bridge is signed in to
+Plex as you, Platter hands it the sign-in, sealed like everything else, and
+removes its own copy. The Bridge then reads the account every hour, likes
+the songs and fills the playlists in Plex, and asks Lidarr for the albums
+you said to get. The sign-in is kept in the appdata folder with the Bridge's
+other keys. Signing out on any device removes it there.
 
 ## Lidarr
 
