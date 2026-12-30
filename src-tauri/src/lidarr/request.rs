@@ -163,6 +163,17 @@ pub struct RequestRecord {
     /// It comes out at this time (unix s): searched for from then on.
     #[serde(default)]
     pub comes_out: Option<i64>,
+    /// The finished download (its id) Lidarr wants someone to add by hand,
+    /// when it's this request's: "Get another copy" is offered for it.
+    #[serde(default)]
+    pub blocked: Option<String>,
+    /// The download the user asked to be deleted, until it's known to be gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropping: Option<String>,
+    /// Downloads deleted because the user asked ("Get another copy"). Apart
+    /// from `cleared`, which counts towards a limit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<String>,
 }
 
 /// A request that left the list, remembered so it's never asked for again.
@@ -838,6 +849,9 @@ impl Lidarr {
             stuck_since: None,
             had: false,
             comes_out: None,
+            blocked: None,
+            dropping: None,
+            dropped: Vec::new(),
         }
     }
 
@@ -1430,6 +1444,7 @@ impl Lidarr {
             let Some(album) = album else {
                 list[i].state = RequestState::Failed;
                 list[i].message = Some("The album isn't in Lidarr any more.".into());
+                list[i].blocked = None;
                 list[i].updated_at = now;
                 tracing::info!(title = %list[i].title, "lidarr request: failed, the album isn't in Lidarr any more");
                 continue;
@@ -1438,11 +1453,18 @@ impl Lidarr {
                 Some(h) => h,
                 None => client.history(album.id).await.unwrap_or_default(),
             };
+            let gone = queue_read && super::another::went_as_asked(&mut list[i], &all_queue, &events, now);
             let history = recover::history_that_counts(&list[i], events);
             let queue = recover::queue_that_counts(&list[i], &all_queue);
             let mine = queue.iter().find(|q| q.album_id == Some(album.id));
             let mut state = map_status(&album, &queue, &history);
             let mut note: Option<String> = None;
+            if gone {
+                tracing::info!(album = album.id, title = %list[i].title, "lidarr request: the download the user wanted gone is gone");
+                note = (state == RequestState::Searching).then(|| super::another::GONE.to_string());
+                list[i].updated_at = now;
+                self.save_records(&list)?;
+            }
             // A copy that came down broken: another is looked for.
             if state == RequestState::Failed
                 && let Some((id, why)) = recover::broken(album.id, &queue, &history)
@@ -1469,6 +1491,11 @@ impl Lidarr {
                     note = Some(m);
                 }
             }
+            let waits = mine.filter(|q| waited.is_some() && q.import_blocked() && super::failed::ours(&list[i], q, &history));
+            if let Some(q) = waits {
+                waited = Some(super::another::note(q));
+            }
+            list[i].blocked = waits.and_then(|q| q.download_id.clone());
             // A download of this request's that Lidarr couldn't import.
             if let Some(q) = mine.filter(|q| q.import_failed() && super::failed::ours(&list[i], q, &history)) {
                 match self.clear_failed(&writer, &mut list[i], q, album.id, now).await {

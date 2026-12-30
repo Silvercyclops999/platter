@@ -145,6 +145,21 @@ describe("one-click Get", () => {
     expect(useRouter.getState().entries[useRouter.getState().index].route).toEqual({ name: "search", query: "Cold Coast Low Tide Radio" });
   });
 
+  it("offers another copy when Lidarr wants a download added by hand, and deletes nothing until it's tapped", async () => {
+    await userEvent.click(await getOnAlbumPage());
+    await screen.findByText("Looking for a copy", {}, AFTER_UNDO);
+    const why = "It's downloaded, but Lidarr isn't sure about this copy (Has missing tracks). Add it on Lidarr's Activity page, or get another, which deletes this one.";
+    mock.lidarr.advance(LOW_TIDE, "importing", null, why, { blocked: "dl77" });
+    await act(() => refreshRequests());
+    expect(await screen.findByText("Needs a look", {}, SLOW)).toBeInTheDocument();
+    expect(screen.getByText(why)).toBeInTheDocument();
+    expect(mock.lidarr.deleted).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Get another copy of Low Tide Radio. Deletes this download" }));
+    expect(await screen.findByText("Looking for a copy", {}, SLOW)).toBeInTheDocument();
+    expect(mock.lidarr.deleted).toEqual(["dl77"]);
+    expect(screen.queryByRole("button", { name: /get another$/ })).toBeNull();
+  });
+
   it("says on the row when Lidarr couldn't import a copy, and when it didn't come through", async () => {
     await userEvent.click(await getOnAlbumPage());
     await screen.findByText("Looking for a copy", {}, AFTER_UNDO);

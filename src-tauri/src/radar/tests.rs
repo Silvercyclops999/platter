@@ -143,6 +143,8 @@ impl RadarLidarr for FakeLidarr {
             attempts: 0,
             quick: false,
             cleared: Vec::new(),
+            dropping: None,
+            dropped: Vec::new(),
             practiced_clears: Vec::new(),
             clear_fails: 0,
             clear_after: None,
@@ -151,6 +153,7 @@ impl RadarLidarr for FakeLidarr {
             stuck_since: None,
             had: false,
             comes_out: None,
+            blocked: None,
         };
         self.list.lock().push(r.clone());
         Ok(r)
@@ -710,6 +713,8 @@ fn summary_texts() {
         attempts: 0,
         quick: false,
         cleared: Vec::new(),
+        dropping: None,
+        dropped: Vec::new(),
         practiced_clears: Vec::new(),
         clear_fails: 0,
         clear_after: None,
@@ -718,6 +723,7 @@ fn summary_texts() {
         stuck_since: None,
         had: false,
         comes_out: None,
+        blocked: None,
     };
     assert_eq!(summary(&[], 0, 3), None);
     assert_eq!(summary(&[], 2, 3).unwrap().1, "2 more wait for tomorrow (up to 3 a day).");

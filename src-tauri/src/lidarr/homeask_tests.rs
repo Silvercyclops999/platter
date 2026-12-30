@@ -33,18 +33,34 @@ struct Far {
     sent: Mutex<Vec<String>>,
     /// The next answers get lost on the way back.
     lost: Mutex<usize>,
+    /// Lose the answers to this ask only.
+    lose: Mutex<Option<&'static str>>,
+    /// A home side from before it knew "another".
+    before_another: Mutex<bool>,
 }
 
 impl Far {
+    fn lose_asks_of(&self, what: &'static str) {
+        *self.lose.lock() = Some(what);
+    }
+
+    fn practice(&self, on: bool) {
+        let mut s = crate::settings::load(&self.bridge.inner.db);
+        s.lidarr_practice_until = if on { i64::MAX } else { 0 };
+        crate::settings::save(&self.bridge.inner.db, &s).unwrap();
+    }
+
     async fn talk(&self, m: Msg) -> AppResult<HttpResponse> {
         // There and back as text, as on the relay.
         let m: Msg = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         self.sent.lock().push(m.kind().to_string());
+        let another = matches!(&m, Msg::Ask { ask, .. } if matches!(**ask, HomeAsk::Another(_)));
         let answer = match &m {
+            Msg::Ask { id, .. } if another && *self.before_another.lock() => route::serve_ask(&self.bridge, *id, &HomeAsk::Unknown).await,
             Msg::Ask { id, ask } => route::serve_ask(&self.bridge, *id, ask).await,
             m => route::serve(Some(&self.home), "", m).await.unwrap(),
         };
-        if std::mem::take(&mut *self.lost.lock()) > 0 {
+        if std::mem::take(&mut *self.lost.lock()) > 0 || (another && *self.lose.lock() == Some("another")) {
             return Err(AppError::Network("Your Bridge didn't answer in time.".into()));
         }
         match answer {
@@ -110,7 +126,7 @@ async fn away(asks: bool, modes: bool) -> Away {
     s.lidarr_url = String::new();
     crate::settings::save(&r.db, &s).unwrap();
     let home = DirectRoute::new(r.web.clone(), "http://10.20.30.40:8686", Token::new("abc123").unwrap(), vec![], Route::Home).unwrap();
-    let far = Arc::new(Far { bridge, home, asks, sent: Mutex::default(), lost: Mutex::default() });
+    let far = Arc::new(Far { bridge, home, asks, sent: Mutex::default(), lost: Mutex::default(), lose: Mutex::default(), before_another: Mutex::default() });
     let f = far.clone();
     r.lidarr.set_bridge_route(Some(Arc::new(move || Some(f.clone() as Arc<dyn LidarrRoute>))));
     r.web.st.lock().releases = vec![json!({"guid": "nzb-1", "indexerId": 3, "title": "Northlight - Second Wind nzb-1", "protocol": "usenet",
@@ -230,15 +246,120 @@ async fn following_a_download_through_home_is_one_message_a_look_with_no_links_i
 async fn an_import_that_failed_is_cleared_through_home() {
     let a = away(true, true).await;
     let rec = a.tap().await.unwrap();
-    let id = rec.lidarr_album_id.unwrap();
-    a.r.web.st.lock().queue = vec![json!({"id": 77, "albumId": id, "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": "importFailed",
-        "downloadId": "D1", "added": "2027-01-15T08:00:05Z", "statusMessages": [{"title": "x", "messages": ["Has missing tracks"]}]})];
+    waits(&a, rec.lidarr_album_id.unwrap(), "importFailed");
     let list = a.r.lidarr.refresh_statuses().await.unwrap();
-    // The fake's whole queue lists no such item, so the Bridge refuses to
-    // pass the clear on: it only clears what it sees itself.
-    assert!(!a.r.web.writes().iter().any(|(m, _, _)| *m == Method::Delete));
-    assert_eq!(list[0].state, RequestState::Importing);
-    assert!(list[0].message.as_deref().unwrap().contains("tries again soon"), "{:?}", list[0].message);
+    assert_eq!(a.r.web.writes().iter().filter(|(m, _, _)| *m == Method::Delete).count(), 1);
+    assert_eq!(list[0].state, RequestState::Searching);
+}
+
+/// A finished download of the request's that Lidarr hasn't added.
+fn waits(a: &Away, album: i64, state: &str) {
+    a.r.web.st.lock().queue = vec![json!({"id": 77, "albumId": album, "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": state,
+        "downloadId": "D1", "added": "2027-01-15T08:00:05Z", "statusMessages": [{"title": "x", "messages": ["Has missing tracks"]}]})];
+}
+
+/// Away from home, with "Get another copy" on the request. Gives its id.
+async fn button(asks: bool) -> (Away, String) {
+    let a = away(asks, true).await;
+    a.far.practice(false);
+    let passed = super::LastCheck { passed: true, managed_ok: Some(true), checked_at: *a.r.now.lock(), url: "homeside".into(), roots: vec![], library_root: None };
+    a.r.db.write(|c| crate::db::store::kv_set(c, "lidarr.lastCheck", &serde_json::to_string(&passed).unwrap())).unwrap();
+    let rec = a.tap().await.unwrap();
+    waits(&a, rec.lidarr_album_id.unwrap(), "importBlocked");
+    a.r.lidarr.refresh_statuses().await.unwrap();
+    *a.r.now.lock() += super::recover::BLOCKED_AFTER_S;
+    let l = a.r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!(l[0].blocked.as_deref(), Some("D1"));
+    a.sent();
+    (a, l[0].id.clone())
+}
+
+fn deletes(a: &Away) -> usize {
+    a.r.web.writes().iter().filter(|(m, _, _)| *m == Method::Delete).count()
+}
+
+#[tokio::test]
+async fn another_copy_from_away_takes_three_messages() {
+    let (a, id) = button(true).await;
+    let rec = a.r.lidarr.another_copy(&id, "D1").await.unwrap();
+    assert_eq!(rec.state, RequestState::Downloading, "{:?}", rec.message);
+    assert_eq!(a.sent(), ["ask", "ask", "ask"], "a look, the delete, and the request again");
+    assert_eq!((deletes(&a), a.grabbed().len()), (1, 2));
+    assert!(a.far.bridge.changes().iter().any(|c| c.asked && c.what.starts_with("Deleted a download of Second Wind")), "logged where it was done");
+}
+
+#[tokio::test]
+async fn another_copy_whose_answer_got_lost_deletes_nothing_twice() {
+    let (a, id) = button(true).await;
+    // Not the look: the delete's own answer.
+    let ask = HomeAsk::Another(super::another::AnotherAsk { album_id: a.r.lidarr.requests()[0].lidarr_album_id.unwrap(), download_id: "D1".into(), since: 0, title: "Second Wind".into(), artist: "Northlight".into() });
+    a.far.bridge.answer_home(&ask).await.unwrap();
+    assert_eq!(deletes(&a), 1);
+    let again = a.far.bridge.answer_home(&ask).await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&again.body), r#"{"there":false}"#);
+    let rec = a.r.lidarr.another_copy(&id, "D1").await.unwrap();
+    assert_eq!(rec.state, RequestState::Downloading, "{:?}", rec.message);
+    assert_eq!(deletes(&a), 1);
+}
+
+#[tokio::test]
+async fn a_delete_whose_answer_got_lost_still_ends_in_another_copy() {
+    let (a, id) = button(true).await;
+    a.far.lose_asks_of("another");
+    assert!(a.r.lidarr.another_copy(&id, "D1").await.is_err());
+    assert_eq!(deletes(&a), 1);
+    // Lidarr's history says the copy failed. It's what the user asked for,
+    // so it's no broken copy.
+    let l = a.r.lidarr.refresh_statuses().await.unwrap();
+    assert_eq!((l[0].blocked.as_deref(), l[0].bad.len(), l[0].dropped.len()), (None, 0, 1));
+    assert_eq!((l[0].state, l[0].message.as_deref()), (RequestState::Searching, Some(super::another::GONE)));
+    assert_eq!(deletes(&a), 1);
+}
+
+#[tokio::test]
+async fn the_home_side_makes_up_its_own_mind_about_a_delete() {
+    let (a, id) = button(true).await;
+    // One Lidarr had before the request went out.
+    a.r.web.st.lock().queue[0]["added"] = json!("2027-01-10T08:00:00Z");
+    let mut ask = super::another::AnotherAsk { album_id: a.r.lidarr.requests()[0].lidarr_album_id.unwrap(), download_id: "D1".into(), since: *a.r.now.lock(), ..Default::default() };
+    let no = a.far.bridge.answer_home(&HomeAsk::Another(ask.clone())).await.unwrap_err();
+    assert_eq!(no.message(), super::another::NOT_OURS);
+    a.r.web.st.lock().queue[0]["added"] = json!("2027-01-15T08:00:05Z");
+    // Practice mode at home, and not on the device.
+    ask.since = 0;
+    a.far.practice(true);
+    let no = a.r.lidarr.another_copy(&id, "D1").await.unwrap_err();
+    assert!(no.message().contains(super::another::PRACTICE), "{no}");
+    assert_eq!((deletes(&a), a.r.lidarr.requests()[0].dropping.as_deref()), (0, None));
+    a.far.practice(false);
+    a.far.bridge.answer_home(&HomeAsk::Another(ask)).await.unwrap();
+    assert_eq!(deletes(&a), 1);
+}
+
+#[tokio::test]
+async fn a_home_side_that_doesnt_know_this_ask_says_it_needs_an_update() {
+    let (a, id) = button(true).await;
+    *a.far.before_another.lock() = true;
+    assert_eq!(a.r.lidarr.another_copy(&id, "D1").await.unwrap_err().message(), super::another::OLD_HOME);
+    assert_eq!((deletes(&a), a.r.lidarr.requests()[0].blocked.as_deref()), (0, Some("D1")));
+}
+
+#[tokio::test]
+async fn home_refuses_a_plain_delete_of_a_download_that_didnt_fail() {
+    let (a, _) = button(true).await;
+    for id in [77, 78] {
+        let path = format!("/queue/{id}?removeFromClient=true&blocklist=true&skipRedownload=true");
+        assert!(a.far.talk(Msg::Write { id: 1, method: "DELETE".into(), path, body: String::new() }).await.is_err());
+    }
+    assert_eq!(deletes(&a), 0, "one waits for a hand, the other isn't in the queue");
+}
+
+#[tokio::test]
+async fn an_older_home_side_says_it_needs_an_update_and_deletes_nothing() {
+    let (a, id) = button(false).await;
+    assert_eq!(a.r.lidarr.another_copy(&id, "D1").await.unwrap_err().message(), super::another::OLD_HOME);
+    assert_eq!(deletes(&a), 0);
+    assert_eq!(a.r.lidarr.requests()[0].blocked.as_deref(), Some("D1"));
 }
 
 #[tokio::test]

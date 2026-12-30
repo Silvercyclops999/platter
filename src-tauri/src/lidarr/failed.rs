@@ -41,7 +41,16 @@ pub fn ours(r: &RequestRecord, q: &QueueItem, history: &[HistoryItem]) -> bool {
         return false;
     }
     // A request that waited here went out with its first search.
-    let sent = r.searched_at.unwrap_or(r.created_at).max(r.created_at);
+    got_since(q, history, sent_at(r))
+}
+
+/// When a request went out: Lidarr got its downloads after this.
+pub fn sent_at(r: &RequestRecord) -> i64 {
+    r.searched_at.unwrap_or(r.created_at).max(r.created_at)
+}
+
+/// Whether Lidarr got a download after `sent`. One it can't date isn't.
+pub fn got_since(q: &QueueItem, history: &[HistoryItem], sent: i64) -> bool {
     got_at(q, history).is_some_and(|t| t >= sent - CLOCK_SLACK_S)
 }
 

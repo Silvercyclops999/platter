@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { backend } from "../lib/backend";
 import type { MockBackend } from "../lib/mock";
 import { MockCatalogue } from "../lib/mock/catalogue";
-import { DEFAULT_SETTINGS, type DoctorFinding, type Tap, type TapInput, type TapOutcome } from "../lib/types";
+import { DEFAULT_SETTINGS, type DoctorFinding, type LidarrRequest, type Tap, type TapInput, type TapOutcome } from "../lib/types";
 import { ArtistPage, popularItems } from "../pages/ArtistPage";
 import { DoctorPage } from "../pages/DoctorPage";
 import { lastGetText } from "../pages/LidarrSettings";
@@ -25,6 +25,7 @@ import { connectPlayer, usePlayer } from "../stores/player";
 import { resetRequests } from "../stores/requests";
 import { useRouter } from "../stores/router";
 import { loadSettings, useSettings } from "../stores/settings";
+import { GettingLine } from "../components/GettingLine";
 import { MiniPlayer } from "../phone/MiniPlayer";
 import { dismissTap, followTaps, getting, gettingFill, gettingLabel, tapToPlay, useTaps } from "../stores/taps";
 import { useToasts } from "../stores/toasts";
@@ -221,6 +222,23 @@ describe("the Getting it line", () => {
     expect(mini).toHaveTextContent("Comes out January 22");
     await userEvent.click(within(mini).getByRole("button", { name: "Put away First Frost" }));
     expect(useTaps.getState().current).toBeNull();
+  });
+
+  it("asks about a download Lidarr isn't sure of, and keeps asking when the delete didn't go out", async () => {
+    const message = "It's downloaded, but Lidarr isn't sure about this copy. Add it on Lidarr's Activity page, or get another, which deletes this one.";
+    const t = tap({ phase: "waiting", progress: null, message, blocked: "dl77", requestId: "req-9" });
+    act(() => useTaps.setState({ current: t }));
+    render(<GettingLine tap={t} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Needs a look");
+    const ask = vi.spyOn(backend, "lidarrAnotherCopy").mockRejectedValueOnce({ kind: "invalid", message: "That download isn't waiting any more." });
+    const button = screen.getByRole("button", { name: "Get another copy of First Frost. Deletes this download" });
+    await userEvent.click(button);
+    expect(ask).toHaveBeenCalledWith("req-9", "dl77");
+    expect(useTaps.getState().current?.blocked).toBe("dl77");
+    ask.mockResolvedValueOnce({ id: "req-9", releaseGroupId: "x", state: "searching" } as LidarrRequest);
+    await userEvent.click(button);
+    expect(useTaps.getState().current).toMatchObject({ phase: "searching", blocked: null, message: null });
+    ask.mockRestore();
   });
 
   it("labels and fills each step", () => {

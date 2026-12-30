@@ -132,6 +132,8 @@ pub struct Tap {
     pub wanted: bool,
     /// Playing from the finished download (until the library has it).
     pub from_download: bool,
+    /// The download Lidarr wants added by hand ([`RequestRecord::blocked`]).
+    pub blocked: Option<String>,
     #[serde(skip)]
     pub file: Option<PathBuf>,
     #[serde(skip)]
@@ -444,6 +446,7 @@ fn phase_of(r: &RequestRecord) -> TapPhase {
         RequestState::Queued | RequestState::Requested | RequestState::Searching => TapPhase::Searching,
         RequestState::NotFound => TapPhase::Waiting,
         RequestState::Downloading => TapPhase::Downloading,
+        RequestState::Importing if r.blocked.is_some() => TapPhase::Waiting,
         RequestState::Importing | RequestState::Imported => TapPhase::Importing,
         RequestState::Failed => TapPhase::Failed,
     }
@@ -598,6 +601,7 @@ impl Taps {
             timings: TapTimings::default(),
             wanted: true,
             from_download: false,
+            blocked: rec.blocked.clone(),
             file: None,
             track: None,
             started: Some(started),
@@ -626,6 +630,30 @@ impl Taps {
         }
         self.host.changed(&t);
         Ok(TapOutcome { tap: Some(t), needs: None })
+    }
+
+    /// "Get another copy" on a request ([`Lidarr::another_copy`]). A tap on
+    /// one of its songs starts over with it.
+    pub async fn another_copy(&self, request_id: &str, download_id: &str) -> AppResult<RequestRecord> {
+        let rec = self.lidarr.another_copy(request_id, download_id).await?;
+        // A look that is under way would put the old copy's step back.
+        let _one = self.following.lock().await;
+        let now = tokio::time::Instant::now();
+        let mut changed = Vec::new();
+        for t in self.list.lock().iter_mut().filter(|t| t.request_id == rec.id && t.phase != TapPhase::Playing) {
+            t.phase = phase_of(&rec);
+            t.progress = rec.progress;
+            t.message = rec.message.clone();
+            t.blocked = None;
+            t.file = None;
+            t.timings = TapTimings::default();
+            (t.started, t.moved_at, t.looked_at, t.caught_up_at) = (Some(now), Some(now), None, None);
+            changed.push(t.clone());
+        }
+        for t in &changed {
+            self.host.changed(t);
+        }
+        Ok(rec)
     }
 
     /// Follow every live tap once.
@@ -717,6 +745,7 @@ impl Taps {
         if probe.trouble {
             return self.trouble(t, rec).await;
         }
+        t.blocked = None;
         let state = probe.state.unwrap_or(rec.state);
         let was = (t.phase, t.progress);
         match state {
@@ -853,6 +882,7 @@ impl Taps {
         let was = t.phase;
         t.phase = phase_of(&rec);
         t.message = rec.message.clone();
+        t.blocked = rec.blocked.clone();
         t.progress = None;
         t.file = None;
         if t.phase != was {
@@ -922,6 +952,7 @@ pub mod tests_support {
             timings: TapTimings::default(),
             wanted: true,
             from_download: false,
+            blocked: None,
             file: None,
             track: None,
             started: None,
