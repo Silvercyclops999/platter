@@ -61,9 +61,14 @@ pub fn quality(model: &str, heard: i64) -> (usize, i64) {
     (crate::sync::transcripts::rank(model), heard_rank(heard))
 }
 
-/// How well a computer hears songs now, with the voice apart or not.
-pub fn heard_now(voice: bool) -> i64 {
-    if voice { HEARD_BOTH_PIECES } else { HEARD_MIX_PIECES }
+/// How well a computer hears songs now with its model, with the voice
+/// apart or not.
+pub fn heard_now(kind: super::ModelKind, voice: bool) -> i64 {
+    match (voice, kind.mix_in_pieces()) {
+        (true, _) => HEARD_BOTH_PIECES,
+        (false, true) => HEARD_MIX_PIECES,
+        (false, false) => HEARD_MIX,
+    }
 }
 
 /// Note how the song's transcription (or its "no words found") was heard.
@@ -119,7 +124,7 @@ pub fn redo_due(c: &Connection, below: i64, model: &str, limit: usize) -> AppRes
     let mut due = Vec::new();
     for row in rows {
         let (id, heard, by, tried) = row?;
-        if heard_rank(heard) < heard_rank(below) && tried.is_none_or(|(m, h)| quality(&m, h) < quality(model, below)) && rank(&by) <= rank(model) {
+        if heard_rank(heard) < heard_rank(below) && tried.is_none_or(|(m, h)| rank(&m) < rank(model) || heard_rank(h) < heard_rank(below)) && rank(&by) <= rank(model) {
             due.push(id);
             if due.len() == limit {
                 break;

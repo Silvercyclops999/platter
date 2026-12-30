@@ -15,17 +15,17 @@ pub struct Setup {
     pub voice: bool,
     /// How many readings each stretch is searched with (0: one quick pass).
     pub beam: u8,
-    /// Tell the model the song's title and artist first. Off everywhere: it
-    /// writes them out in place of the first verse, or all through the song.
+    /// Tell the model the song's title and artist first, when it hears the
+    /// song in one go. Heard in pieces, it writes them out in place of a verse.
     pub title: bool,
 }
 
 /// A computer using its graphics card.
-pub const GRAPHICS_CARD: Setup = Setup { model: ModelKind::Turbo, voice: true, beam: 0, title: false };
+pub const GRAPHICS_CARD: Setup = Setup { model: ModelKind::Turbo, voice: true, beam: 0, title: true };
 /// A computer using its processor.
-pub const PROCESSOR: Setup = Setup { model: ModelKind::Small, voice: false, beam: 0, title: false };
+pub const PROCESSOR: Setup = Setup { model: ModelKind::Small, voice: false, beam: 0, title: true };
 /// A Platter Bridge: a server's processor, with time to spare at night.
-pub const BRIDGE: Setup = Setup { model: ModelKind::Small, voice: false, beam: 0, title: false };
+pub const BRIDGE: Setup = Setup { model: ModelKind::Small, voice: false, beam: 0, title: true };
 
 impl Setup {
     /// This computer's setup.

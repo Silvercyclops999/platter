@@ -45,6 +45,15 @@ impl ModelKind {
         self == ModelKind::Turbo
     }
 
+    /// Hears the whole mix better in pieces cut where the song is quiet
+    /// (see [`super::pieces`]). In one go the large model loses whole verses
+    /// and makes words up. The English-only ones find a few more words in
+    /// one go: a mix is seldom quiet between two lines, so a cut can land in
+    /// the middle of one. With the voice apart every model gets pieces.
+    pub fn mix_in_pieces(self) -> bool {
+        self == ModelKind::Turbo
+    }
+
     /// The model used: the one picked in Settings, else the default.
     pub fn chosen(picked: Option<ModelKind>, gpu: bool) -> ModelKind {
         picked.unwrap_or_else(|| Self::default_for(gpu))
