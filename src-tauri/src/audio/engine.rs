@@ -1299,6 +1299,9 @@ pub(crate) struct Core {
     published: Mutex<Published>,
     /// The visualizer's read-only copy of what goes out.
     vis: Arc<VisTap>,
+    /// How many times the output has asked for sound (see
+    /// [`Engine::renders`]).
+    renders: AtomicU64,
 }
 
 /// Most segments whose source info is kept (the playing one and the next).
@@ -1348,6 +1351,7 @@ impl Renderer for Core {
     }
 
     fn render(&self, out: &mut [f32]) -> usize {
+        self.renders.fetch_add(1, Ordering::Relaxed);
         let mut events: Vec<EngineEvent> = Vec::new();
         let mut guard = self.mix.lock();
         let m = &mut *guard;
@@ -1596,6 +1600,7 @@ impl Engine {
             cfg: deps.config,
             published: Mutex::new(Published::default()),
             vis: Arc::new(VisTap::new()),
+            renders: AtomicU64::new(0),
         });
         let env = Arc::new(Env {
             core,
@@ -2038,6 +2043,12 @@ impl Engine {
             return;
         }
         self.output.quick(|o| o.set_idle(true));
+    }
+
+    /// Counts up for as long as the output keeps asking for sound. Standing
+    /// still while music should play means the stream is dead.
+    pub fn renders(&self) -> u64 {
+        self.core().renders.load(Ordering::Relaxed)
     }
 
     /// Whether the output is held still (or there's nothing to hold).

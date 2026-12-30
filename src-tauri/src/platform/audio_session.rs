@@ -35,8 +35,10 @@ pub fn activate() -> crate::error::AppResult<()> {
     }
 }
 
-/// Sets up the audio session before any output opens. A refusal is logged
-/// and playback carries on with the system's default session.
+/// Says what kind of sound the app makes, before any output opens. The
+/// session is only made active when something plays ([`activate`]), so
+/// opening Platter doesn't stop a podcast in another app. A refusal is
+/// logged and playback carries on with the system's default session.
 pub fn start() {
     // SAFETY: plain calls on the shared session; the category constant is
     // a static string the framework provides.
@@ -48,9 +50,6 @@ pub fn start() {
         };
         if let Err(e) = session.setCategory_error(category) {
             tracing::warn!("audio session: category refused: {}", e.localizedDescription());
-        }
-        if let Err(e) = session.setActive_error(true) {
-            tracing::warn!("audio session: not activated: {}", e.localizedDescription());
         }
     }
 }
@@ -159,7 +158,15 @@ fn observe_session(player: PlayerHandle, app: tauri::AppHandle) {
             Box::new(move |note| {
                 let began = info_number(note, AVAudioSessionInterruptionTypeKey) == Some(1);
                 let resume = info_number(note, AVAudioSessionInterruptionOptionKey).is_some_and(|o| o & 1 != 0);
-                tracing::info!(began, resume, "audio interruption");
+                // "The app was suspended": told about a sleep that is over,
+                // often just as Play woke the app. Nothing took the sound,
+                // but the stream may be dead.
+                let slept = began && info_number(note, Some(&NSString::from_str("AVAudioSessionInterruptionReasonKey"))) == Some(1);
+                tracing::info!(began, resume, slept, "audio interruption");
+                if slept {
+                    p.output_stale();
+                    return;
+                }
                 p.interruption(began, resume);
             }),
         );
@@ -204,7 +211,7 @@ fn observe_session(player: PlayerHandle, app: tauri::AppHandle) {
             AVAudioSessionMediaServicesWereResetNotification,
             Box::new(move |_| {
                 tracing::info!("audio media services reset");
-                // setActive can block: off the posting (often main) thread.
+                // Session calls can block: off the posting (often main) thread.
                 let p = p.clone();
                 std::thread::spawn(move || {
                     start();

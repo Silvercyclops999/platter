@@ -116,6 +116,10 @@ const FIT_WINDOW: usize = 5;
 const OUTPUT_RETRIES: u32 = 3;
 /// The first wait before trying again; each next one waits a step longer.
 const OUTPUT_RETRY_STEP: Duration = Duration::from_secs(1);
+/// Looks at the output in each `silent_after`.
+const SOUND_CHECKS: u32 = 4;
+/// Times in a row a silent output is opened again before saying so.
+const SOUND_REOPENS: u32 = 3;
 
 /// While the server is out of reach the song is tried again after these
 /// waits, the last one over and over for the first minute, then every
@@ -141,6 +145,9 @@ pub struct PlayerConfig {
     pub position_interval: Duration,
     /// How long after playback stops the output stream is held still.
     pub output_idle_after: Duration,
+    /// How long the output may go without asking for sound while music plays
+    /// before it's opened again.
+    pub silent_after: Duration,
     /// How long a song waits for a server out of reach before it stays
     /// paused. Meanwhile it's tried again and plays on by itself.
     pub wait_limit: Duration,
@@ -194,6 +201,7 @@ impl Default for PlayerConfig {
             persist_debounce: Duration::from_millis(500),
             position_interval: Duration::from_millis(250),
             output_idle_after: Duration::from_secs(5),
+            silent_after: Duration::from_secs(4),
             wait_limit: Duration::from_secs(10 * 60),
             engine: EngineConfig::default(),
             seed: None,
@@ -493,6 +501,7 @@ impl PlayerHandle {
             output_retry: None,
             retry_gen: 0,
             output_stale: false,
+            sound_seen: (0, 0, 0),
             waiting: None,
             wait_said_at: None,
             carried_ms: 0,
@@ -1072,6 +1081,9 @@ struct Actor {
     /// Paused because the server couldn't be reached while this entry was
     /// loading or playing: Play tries it again from where it stopped.
     unreachable_at: Option<Unreachable>,
+    /// The output's count of asks for sound when last looked at, the looks
+    /// since it moved, and the reopens that didn't help.
+    sound_seen: (u64, u32, u32),
     /// The server is out of reach and the song is tried again until it's
     /// back. The status stays active and the output open meanwhile, so a
     /// phone in a pocket isn't put to sleep before the signal returns.
@@ -1169,6 +1181,8 @@ impl Actor {
     ) {
         let mut tick = tokio::time::interval(self.config.position_interval);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut sound = tokio::time::interval(self.config.silent_after / SOUND_CHECKS);
+        sound.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // Visualizer frames are made here, off the audio thread, one at a
         // time at the watched rate; unwatched, paused or stopped, the tick
         // isn't polled (the view lets its lines fall when frames stop).
@@ -1206,6 +1220,7 @@ impl Actor {
                 }
                 // Paused or stopped, the tick isn't polled, so the actor sleeps.
                 _ = tick.tick(), if ticks_in(self.status) => self.on_tick(),
+                _ = sound.tick(), if self.is_active() => self.check_sound(),
                 _ = vis_tick.tick(), if watched && ticks_in(self.status) => {
                     if let Some(sp) = vis.frame() {
                         self.sink.spectrum(&sp);
@@ -1890,10 +1905,11 @@ impl Actor {
         self.next_unreachable = None;
         self.restore_pos = start_ms;
         self.sync_album_context();
-        match self
-            .engine
-            .load(item.track.clone(), item.item_id.clone(), start_ms, play)
-        {
+        let ready = if play { self.ready_output() } else { Ok(()) };
+        if ready.is_err() {
+            self.engine.stop();
+        }
+        match ready.and_then(|()| self.engine.load(item.track.clone(), item.item_id.clone(), start_ms, play)) {
             Ok(key) => {
                 self.cur_key = Some(key);
                 self.first_sound_from = play.then(|| (key, std::time::Instant::now()));
@@ -2657,6 +2673,71 @@ impl Actor {
         Ok(())
     }
 
+    /// Music should be playing: is the output still asking for it? A stream
+    /// can die without an error (the system stopped it while the app slept),
+    /// and the song would sit there silent. Opened again, a few times.
+    fn check_sound(&mut self) {
+        let n = self.engine.renders();
+        let (seen, still, reopens) = self.sound_seen;
+        if n != seen {
+            self.sound_seen = (n, 0, 0);
+            return;
+        }
+        if still + 1 < SOUND_CHECKS {
+            self.sound_seen = (seen, still + 1, reopens);
+            return;
+        }
+        self.sound_seen = (seen, 0, reopens + 1);
+        if reopens >= SOUND_REOPENS {
+            self.sound_seen.2 = 0;
+            self.output_stale = true;
+            self.pause_for_output();
+            let _ = self.say_no_sound(&AppError::Io("the output never asks for sound".into()));
+            self.emit_state();
+            return;
+        }
+        self.reset_output("it stopped asking for sound");
+        self.emit_state();
+    }
+
+    /// The output stream is dead: open a fresh one and play on.
+    fn reset_output(&mut self, why: &str) {
+        tracing::info!("audio output reset: {why}");
+        // Playing, the sound is asked for first; paused, another app may
+        // have it by now.
+        let asked = if self.is_active() { (self.config.session.0)() } else { Ok(()) };
+        match asked.and_then(|()| self.engine.reopen_output()) {
+            Ok(()) => self.output_stale = false,
+            Err(e) => {
+                tracing::warn!("audio output did not reopen: {e}");
+                let was_playing = self.is_active();
+                self.output_stale = true;
+                self.pause_for_output();
+                if was_playing {
+                    // A new route (the car, AirPods) can take a few
+                    // seconds to come up: try again before giving up.
+                    self.cancel_output_retry();
+                    self.output_retry = Some(0);
+                    self.schedule_output_retry();
+                }
+            }
+        }
+        self.emit_output(&self.engine.output_state());
+    }
+
+    /// Before a new song plays: a stream that may be dead is closed (the
+    /// load opens a fresh one), and one that was closed or held still asks
+    /// the system for the sound again.
+    fn ready_output(&mut self) -> AppResult<()> {
+        if self.output_stale || self.engine.output_is_idle() || self.engine.published_format().is_none() {
+            (self.config.session.0)()?;
+        }
+        if std::mem::take(&mut self.output_stale) {
+            self.engine.close_output();
+        }
+        Ok(())
+    }
+
     fn do_resume(&mut self) -> AppResult<()> {
         if self.queue.current().is_none() {
             return Ok(());
@@ -2666,6 +2747,14 @@ impl Actor {
         self.interrupted = false;
         if self.output_stale
             && let Err(e) = self.refresh_output()
+        {
+            self.pause_for_output();
+            return Err(self.say_no_sound(&e));
+        }
+        // Held still or closed for a while: another app may have had the
+        // sound since.
+        if self.engine.output_is_idle()
+            && let Err(e) = (self.config.session.0)()
         {
             self.pause_for_output();
             return Err(self.say_no_sound(&e));
@@ -2990,31 +3079,18 @@ impl Actor {
                     self.sink.output_lost(&OutputLost { device });
                 }
             }
-            EngineEvent::OutputReset(why) if self.interrupted && !self.is_active() => {
+            EngineEvent::OutputReset(why) if !self.is_active() && (self.interrupted || cfg!(target_os = "ios")) => {
                 // The system refuses a new stream until the interruption
                 // ends: drop the dead one, and the end (or the next song)
-                // opens a fresh one.
-                tracing::info!("audio output reset during an interruption: {why}; reopened when it ends");
+                // opens a fresh one. On the phone also when just paused:
+                // a stream opened now would stop another app's music.
+                tracing::info!("audio output reset while not playing: {why}; reopened for the next sound");
                 self.engine.close_output();
                 self.output_stale = true;
                 self.emit_output(&self.engine.output_state());
             }
             EngineEvent::OutputReset(why) => {
-                tracing::info!("audio output reset: {why}");
-                if let Err(e) = self.engine.reopen_output() {
-                    tracing::warn!("audio output did not reopen: {e}");
-                    let was_playing = self.is_active();
-                    self.output_stale = true;
-                    self.pause_for_output();
-                    if was_playing {
-                        // A new route (the car, AirPods) can take a few
-                        // seconds to come up: try again before giving up.
-                        self.cancel_output_retry();
-                        self.output_retry = Some(0);
-                        self.schedule_output_retry();
-                    }
-                }
-                self.emit_output(&self.engine.output_state());
+                self.reset_output(&why);
             }
             EngineEvent::OutputChanged => {
                 let state = self.engine.output_state();
