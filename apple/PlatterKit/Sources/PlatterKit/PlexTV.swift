@@ -6,6 +6,12 @@ public struct LinkCode: Sendable, Equatable {
     public let code: String
     public let expiresAt: Date
 
+    public init(id: Int, code: String, expiresAt: Date) {
+        self.id = id
+        self.code = code
+        self.expiresAt = expiresAt
+    }
+
     /// The page a phone opens from the QR code, with this code filled in.
     public func approveURL(clientID: String, product: String = "Platter") -> URL {
         let query = [

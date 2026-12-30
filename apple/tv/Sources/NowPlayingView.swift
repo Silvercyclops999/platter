@@ -125,7 +125,7 @@ struct Deck: View {
                 .padding(.top, 6)
             Text(track.album).font(Typeface.body(26)).foregroundStyle(Studio.muted).lineLimit(1)
                 .padding(.top, 4)
-            Progress(positionMs: player.positionMs, durationMs: track.durationMs)
+            ProgressLine(positionMs: player.positionMs, durationMs: track.durationMs)
                 .padding(.top, 36)
             HStack(spacing: 34) {
                 Image(systemName: "backward.fill")
@@ -143,7 +143,7 @@ struct Deck: View {
     }
 }
 
-struct Progress: View {
+struct ProgressLine: View {
     let positionMs: Int
     let durationMs: Int
 

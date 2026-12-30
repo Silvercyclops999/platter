@@ -175,9 +175,9 @@ struct PlaylistView: View {
 
 /// Text that turns brass when focused (the artist under an album title).
 struct LinkStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Body(configuration: configuration) }
+    func makeBody(configuration: Configuration) -> some View { LinkBody(configuration: configuration) }
 
-    struct Body: View {
+    struct LinkBody: View {
         let configuration: ButtonStyle.Configuration
         @Environment(\.isFocused) private var focused
         var body: some View {

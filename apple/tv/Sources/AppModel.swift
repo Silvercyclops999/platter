@@ -21,7 +21,7 @@ final class TVSettings: ObservableObject {
     }
 }
 
-enum Tab: Hashable { case home, library, search, settings }
+enum AppTab: Hashable { case home, library, search, settings }
 
 enum Route: Hashable {
     case album(String)
@@ -61,7 +61,7 @@ final class AppModel: ObservableObject {
     }
 
     @Published var phase: Phase = .starting
-    @Published var tab: Tab = .home
+    @Published var tab: AppTab = .home
     @Published var homePath: [Route] = []
     @Published var libraryPath: [Route] = []
     @Published var searchPath: [Route] = []

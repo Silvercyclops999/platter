@@ -76,13 +76,13 @@ struct MainView: View {
     var body: some View {
         TabView(selection: $model.tab) {
             NavigationStack(path: $model.homePath) { HomeView().destinations() }
-                .tabItem { Text("Home") }.tag(Tab.home)
+                .tabItem { Text("Home") }.tag(AppTab.home)
             NavigationStack(path: $model.libraryPath) { LibraryView().destinations() }
-                .tabItem { Text("Library") }.tag(Tab.library)
+                .tabItem { Text("Library") }.tag(AppTab.library)
             NavigationStack(path: $model.searchPath) { SearchView().destinations() }
-                .tabItem { Text("Search") }.tag(Tab.search)
+                .tabItem { Text("Search") }.tag(AppTab.search)
             NavigationStack { SettingsView() }
-                .tabItem { Text("Settings") }.tag(Tab.settings)
+                .tabItem { Text("Settings") }.tag(AppTab.settings)
         }
         .fullScreenCover(isPresented: $model.showNowPlaying) {
             NowPlayingView()
