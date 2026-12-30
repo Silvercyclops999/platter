@@ -137,16 +137,17 @@ export const hitOf = {
 const sameHit = (a: SearchHit, b: SearchHit) => hitInfo(a)?.key === hitInfo(b)?.key;
 
 /**
- * Direct results for the dropdown: the best artist first, then the top
- * result if it's something else, then albums, playlists and songs.
+ * Direct results for the dropdown: the top result (what Enter's page puts
+ * first), then the best artist if it's something else, then albums,
+ * playlists and songs.
  */
 export function dropdownHits(res: SearchResults, max = 8): SearchHit[] {
   const out: SearchHit[] = [];
   const push = (h: SearchHit) => {
     if (out.length < max && !out.some((x) => sameHit(x, h))) out.push(h);
   };
-  if (res.artists[0]) push(hitOf.artist(res.artists[0]));
   if (res.top) push(res.top);
+  if (res.artists[0]) push(hitOf.artist(res.artists[0]));
   res.albums.slice(0, 3).forEach((a) => push(hitOf.album(a)));
   res.playlists.slice(0, 2).forEach((p) => push(hitOf.playlist(p)));
   res.songs.slice(0, 4).forEach((t) => push(hitOf.track(t)));

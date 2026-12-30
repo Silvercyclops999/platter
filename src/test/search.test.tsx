@@ -392,11 +392,12 @@ describe("search helpers", () => {
     expect(typedPrefixLength("Anything", "")).toBe(0);
   });
 
-  it("dropdown results lead with the best artist and don't repeat", () => {
+  it("dropdown results lead with the best match, then the best artist, and don't repeat", () => {
     const res = results(["S1", "S2"]);
     res.artists = [{ id: "a1", title: "Art" } as never];
     res.top = { kind: "track", track: res.songs[0] };
-    const kinds = dropdownHits(res).map((h) => h.kind);
-    expect(kinds).toEqual(["artist", "track", "track"]);
+    expect(dropdownHits(res).map((h) => h.kind)).toEqual(["track", "artist", "track"]);
+    res.top = { kind: "artist", artist: res.artists[0] } as never;
+    expect(dropdownHits(res).map((h) => h.kind)).toEqual(["artist", "track", "track"]);
   });
 });
