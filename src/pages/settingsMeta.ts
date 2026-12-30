@@ -333,7 +333,7 @@ export const ADVANCED: ReadonlySet<string> = new Set([
   "upgradeOfficialPrefix",
   "betterCopiesAim",
   "upgradesAsk",
-  "followGetSingles",
+  "followSingles",
   "autoRequestCap",
   "discordClearOnPause",
   "discordStatusLine",

@@ -254,6 +254,7 @@ import type {
   LidarrRequestInput,
   LidarrStatus,
   RadarPage,
+  FollowStatus,
   Bookmark,
   HiddenItem,
   HideRequest,
@@ -1250,6 +1251,7 @@ export interface Backend {
   releaseRadar(): Promise<RadarPage>;
   /** Look now instead of waiting for the daily look. */
   releaseRadarCheck(): Promise<RadarPage>;
+  followStatus(id: string): Promise<FollowStatus>;
 
   // Discover: music that isn't in the library (MusicBrainz and ListenBrainz, paced and cached in the core)
   /** Artists, albums and songs from MusicBrainz the library lacks; `shown` false while off or offline. */
@@ -2037,6 +2039,7 @@ export function createTauriBackend(): Backend {
     musicSharePlexFolders: () => call("music_share_plex_folders"),
     releaseRadar: () => call("release_radar"),
     releaseRadarCheck: () => call("release_radar_check"),
+    followStatus: (id) => call("follow_status", { id }),
     miniplayerState: () => call("miniplayer_state"),
     miniplayerSet: (open) => call("miniplayer_set", { open }),
     miniplayerGo: (kind, id) => call("miniplayer_go", { kind, id }),
