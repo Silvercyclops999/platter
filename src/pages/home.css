@@ -152,6 +152,13 @@
 .shortcut.is-playing .shortcut__play { opacity: 1; transform: none; }
 .shortcut.is-playing .shortcut__title { color: var(--color-playing); }
 .shortcut__play:hover { background: var(--color-accent-hover); transform: scale(calc(1 + 0.06 * var(--motion-move))); }
+/* A smaller window: Play comes over the name instead of holding its space, so names don't break mid-word. */
+.shortcut { container-type: inline-size; }
+@container (max-width: 220px) {
+  .shortcut__play { position: absolute; right: var(--space-2); margin: 0; }
+  .shortcut__link { padding: 0 var(--space-2) 0 var(--space-3); }
+  .shortcut.is-playing:not(:hover, :focus-within) .shortcut__play { opacity: 0; }
+}
 .shortcut__play:focus-visible { border-radius: 50%; }
 
 .shortcut--skeleton { background: var(--color-state-hover); }

@@ -27,7 +27,7 @@ export function TopSongsPromo() {
         </span>
         <div>
           <h2 className="ts-promo__title">{title} is here</h2>
-          <p className="ts-promo__sub">The songs you loved most this year, ranked by your plays.</p>
+          <p className="ts-promo__sub">The songs you loved most this year.</p>
           <div className="ts-promo__actions">
             <Button variant="primary" size="sm" onClick={() => nav.go({ name: "topSongs", year })}>
               Open the list
