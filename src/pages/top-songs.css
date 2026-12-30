@@ -130,8 +130,26 @@
 /* The record keeps to the right half; the year and words have the left. */
 .ts-promo .year-art { position: absolute; top: 0; right: 0; bottom: 0; width: 52%; }
 .ts-promo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(14, 13, 12, 0.4) 0%, transparent 60%); }
+/* The banner is dark in every look, so its buttons take their colours from the banner, not the page. */
+.ts-promo__actions {
+  --color-accent: var(--year-light);
+  --color-accent-hover: color-mix(in srgb, var(--year-light) 88%, #FFFFFF);
+  --color-accent-pressed: color-mix(in srgb, var(--year-light) 86%, #000000);
+  --color-text-on-accent: #1A1714;
+  --color-text-primary: #F4EFE8;
+  --color-ink: #F4EFE8;
+  --color-state-hover: rgba(244, 239, 232, 0.1);
+}
 .ts-promo__text { position: relative; z-index: 1; display: flex; align-items: flex-end; gap: var(--space-6); padding: var(--space-6); color: #F4EFE8; }
 .ts-promo__year { font-size: 132px; font-weight: var(--font-weight-display); letter-spacing: -0.06em; line-height: 0.76; margin-bottom: -0.04em; color: var(--year-light); font-variant-numeric: tabular-nums lining-nums; }
 .ts-promo__title { margin: 0 0 var(--space-1); font-size: var(--font-size-2xl); font-weight: var(--font-weight-display); letter-spacing: -0.02em; }
 .ts-promo__sub { margin: 0 0 var(--space-4); font-size: var(--font-size-md); color: #D8D0C4; }
 .ts-promo__actions { display: flex; gap: var(--space-2); }
+/* A smaller window: the record slides out of its sleeve to the side, so it never sits behind the words. */
+@container main (max-width: 1100px) {
+  .ts-promo .year-art { transform: translateX(34%); }
+  .ts-promo__year { font-size: 104px; }
+}
+@container main (max-width: 760px) {
+  .ts-promo .year-art { display: none; }
+}
