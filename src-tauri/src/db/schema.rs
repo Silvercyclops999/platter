@@ -1506,7 +1506,9 @@ CREATE TABLE IF NOT EXISTS file_lyrics (
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS user_lyrics_heard (
     track_id TEXT PRIMARY KEY,
-    body     TEXT NOT NULL
+    body     TEXT NOT NULL,
+    -- The file it was heard in. NULL: whichever the song has.
+    part     TEXT
 ) WITHOUT ROWID;
 "#,
 ];

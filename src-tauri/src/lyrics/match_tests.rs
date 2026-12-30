@@ -437,6 +437,22 @@ async fn pasted_words_take_their_time_from_what_was_heard() {
 }
 
 #[tokio::test]
+async fn the_editor_knows_whose_times_it_shows() {
+    let f = phone();
+    f.nothing_else();
+    f.written_down();
+    let heard = f.svc.own("901").await.unwrap().unwrap();
+    assert!(heard.from_heard && heard.auto.is_some());
+    // Saved as it was: still the transcription's times.
+    f.svc.save_own("901", &heard.text, true).await.unwrap();
+    let own = f.svc.own("901").await.unwrap().unwrap();
+    assert!(own.from_heard && own.auto.is_none());
+    // Timed by hand: theirs.
+    f.svc.save_own("901", "[00:01.23]Woke up in a palace made of paper", true).await.unwrap();
+    assert!(!f.svc.own("901").await.unwrap().unwrap().from_heard);
+}
+
+#[tokio::test]
 async fn words_pasted_before_the_song_was_heard_follow_it_afterwards() {
     let f = phone();
     f.nothing_else();

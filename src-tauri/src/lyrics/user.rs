@@ -30,6 +30,9 @@ pub struct OwnLyrics {
     /// yet edited. None for lyrics the user wrote or saved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto: Option<String>,
+    /// Its times are a transcription's, untouched: other words saved over
+    /// them can take their times from it again.
+    pub from_heard: bool,
 }
 
 impl OwnLyrics {
@@ -103,7 +106,7 @@ pub fn to_lyrics(text: &str) -> Option<Lyrics> {
 }
 
 pub fn get(c: &Connection, track_id: &str) -> AppResult<Option<OwnLyrics>> {
-    Ok(c.query_row(
+    let own = c.query_row(
         "SELECT track_id, body, prefer, updated_at, auto FROM user_lyrics WHERE track_id = ?1",
         params![track_id],
         |r| {
@@ -112,18 +115,33 @@ pub fn get(c: &Connection, track_id: &str) -> AppResult<Option<OwnLyrics>> {
                 text: r.get(1)?,
                 prefer: r.get::<_, i64>(2)? != 0,
                 updated_at: r.get(3)?,
+                from_heard: false,
                 auto: r.get(4)?,
             })
         },
     )
-    .optional()?)
+    .optional()?;
+    let Some(mut own) = own else { return Ok(None) };
+    let times = |l: Option<Lyrics>| l.map(|l| l.timed.iter().map(|t| t.start_ms).collect::<Vec<_>>()).unwrap_or_default();
+    own.from_heard = own.auto.is_some() || {
+        let mine = times(own.lyrics());
+        !mine.is_empty() && {
+            let heard = times(heard(c, track_id)?);
+            mine.iter().all(|t| heard.contains(t))
+        }
+    };
+    Ok(Some(own))
 }
+
+/// A kept transcription (`h`) is of the file the song has now.
+pub const HEARD_HERE: &str = "(h.part IS NULL OR h.part = (SELECT part_key FROM tracks WHERE id = h.track_id))";
 
 /// Save the user's lyrics. They become the user's own (no longer auto).
 /// A transcription they replace is kept behind them, for its timing.
 pub fn put(c: &Connection, track_id: &str, text: &str, prefer: bool, now: i64) -> AppResult<()> {
     c.execute(
-        "INSERT OR REPLACE INTO user_lyrics_heard (track_id, body) SELECT track_id, body FROM user_lyrics WHERE track_id = ?1 AND auto IS NOT NULL",
+        "INSERT OR REPLACE INTO user_lyrics_heard (track_id, body, part)
+         SELECT track_id, body, (SELECT part_key FROM tracks WHERE id = ?1) FROM user_lyrics WHERE track_id = ?1 AND auto IS NOT NULL",
         params![track_id],
     )?;
     c.execute(
@@ -135,9 +153,21 @@ pub fn put(c: &Connection, track_id: &str, text: &str, prefer: bool, now: i64) -
     noted(c, track_id)
 }
 
-/// The transcription behind the user's own lyrics, for their timing.
+/// Keep a transcription behind the user's own lyrics. True when it's new.
+pub fn keep_heard(c: &Connection, track_id: &str, text: &str) -> AppResult<bool> {
+    let n = c.execute(
+        "INSERT INTO user_lyrics_heard (track_id, body, part) VALUES (?1, ?2, (SELECT part_key FROM tracks WHERE id = ?1))
+         ON CONFLICT (track_id) DO UPDATE SET body = excluded.body, part = excluded.part
+           WHERE body <> excluded.body OR part IS NOT excluded.part",
+        params![track_id, text],
+    )?;
+    Ok(n > 0)
+}
+
+/// The transcription behind the user's own lyrics, for their timing. One
+/// heard in a file the song no longer has isn't it.
 pub fn heard(c: &Connection, track_id: &str) -> AppResult<Option<Lyrics>> {
-    let body: Option<String> = c.query_row("SELECT body FROM user_lyrics_heard WHERE track_id = ?1", params![track_id], |r| r.get(0)).optional()?;
+    let body: Option<String> = c.query_row(&format!("SELECT h.body FROM user_lyrics_heard h WHERE h.track_id = ?1 AND {HEARD_HERE}"), params![track_id], |r| r.get(0)).optional()?;
     Ok(body.and_then(|text| heard_lyrics(&text)))
 }
 
@@ -161,7 +191,7 @@ pub fn put_auto_timed(c: &Connection, track_id: &str, text: &str, model: &str, n
         noted(c, track_id)?;
         c.execute("DELETE FROM user_lyrics_heard WHERE track_id = ?1", params![track_id])?;
     } else {
-        c.execute("INSERT OR REPLACE INTO user_lyrics_heard (track_id, body) VALUES (?1, ?2)", params![track_id, text])?;
+        keep_heard(c, track_id, text)?;
     }
     Ok(n > 0)
 }

@@ -2017,14 +2017,19 @@ impl Transcriber {
             let (id, body, model, now) = (id.clone(), body.clone(), model_name(kind), now_s());
             d.db.write_async(move |c| {
                 let saved = store::save(c, &id, &body, model, now)?;
-                if saved {
-                    store::set_heard(c, &id, heard)?;
-                }
+                store::set_heard(c, &id, heard)?;
                 Ok(saved)
             })
             .await
         };
         match saved {
+            // Kept behind the user's own lyrics: here and on their other devices.
+            Ok(false) => {
+                if let Some(s) = self.shared() {
+                    s.saved(&id, &body, model_name(kind)).await;
+                }
+                d.events.done(&id, true);
+            }
             Ok(true) => {
                 {
                     let mut st = self.inner.st.lock();
@@ -2042,8 +2047,6 @@ impl Transcriber {
                 }
                 d.events.done(&id, !found_lines.is_empty())
             }
-            // The user saved lyrics of their own meanwhile: theirs stay.
-            Ok(false) => {}
             Err(e) => {
                 tracing::warn!("transcription not saved: {e}");
                 self.fail(&id, "The transcription couldn't be saved.");

@@ -72,12 +72,17 @@ pub fn redo_due(c: &Connection, below: i64, limit: usize) -> AppResult<Vec<Strin
 }
 
 /// Whether the song needs no transcribing: it has lyrics in the app
-/// (written, edited or transcribed) or was transcribed with no words found.
+/// (transcribed, or the user's with their timing or a transcription to take
+/// it from) or was transcribed with no words found.
 pub fn done(c: &Connection, track_id: &str) -> AppResult<bool> {
     Ok(c
         .query_row(
-            "SELECT 1 WHERE EXISTS (SELECT 1 FROM user_lyrics WHERE track_id = ?1)
-                OR EXISTS (SELECT 1 FROM lyrics_auto_empty WHERE track_id = ?1)",
+            &format!(
+                "SELECT 1 WHERE EXISTS (SELECT 1 FROM user_lyrics WHERE track_id = ?1 AND (auto IS NOT NULL OR body GLOB '*[[][0-9]*:[0-9][0-9]*'))
+                    OR EXISTS (SELECT 1 FROM user_lyrics_heard h WHERE h.track_id = ?1 AND {})
+                    OR EXISTS (SELECT 1 FROM lyrics_auto_empty WHERE track_id = ?1)",
+                user::HEARD_HERE
+            ),
             params![track_id],
             |_| Ok(()),
         )
@@ -97,7 +102,8 @@ pub fn forget(c: &Connection, track_id: &str) -> AppResult<bool> {
         crate::lyricsearch::forget_or_log(c, track_id);
     }
     let b = c.execute("DELETE FROM lyrics_auto_empty WHERE track_id = ?1", params![track_id])?;
-    Ok(a + b > 0)
+    let kept = c.execute("DELETE FROM user_lyrics_heard WHERE track_id = ?1", params![track_id])?;
+    Ok(a + b + kept > 0)
 }
 
 /// The album's tracks in play order.

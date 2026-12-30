@@ -702,6 +702,8 @@ export interface OwnLyrics {
   updatedAt: number;
   /** Transcribed on this computer by this model and not edited yet. Saving clears it. */
   auto?: TranscribeModel;
+  /** Its times are a transcription's, untouched: other words saved over them take their times from it again. */
+  fromHeard?: boolean;
 }
 
 export interface LyricLine {

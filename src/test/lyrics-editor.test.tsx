@@ -324,7 +324,7 @@ describe("lyrics editor", () => {
   });
 
   it("saves words pasted over lyrics that follow the song, and finds the words online", async () => {
-    vi.spyOn(backend, "ownLyrics").mockResolvedValue({ trackId: none.id, text: "[00:10.00]One two\n[00:15.00]Three fore", prefer: false, updatedAt: 1, auto: "small" });
+    vi.spyOn(backend, "ownLyrics").mockResolvedValue({ trackId: none.id, text: "[00:10.00]One two\n[00:15.00]Three fore", prefer: false, updatedAt: 1, auto: "small", fromHeard: true });
     const save = vi.spyOn(backend, "ownLyricsSave").mockResolvedValue(undefined);
     render(<LyricsEditorHost />);
     act(() => openLyricsEditor(none));

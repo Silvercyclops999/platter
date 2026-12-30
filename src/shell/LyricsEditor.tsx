@@ -119,7 +119,7 @@ function LyricsEditor({ track }: { track: Track }) {
           setText(textFromLines(ls));
           setPrefer(own.prefer);
           setHad(true);
-          setFromHeard(!!own.auto && isSynced(ls));
+          setFromHeard(!!own.fromHeard && isSynced(ls));
           baseline.current = `${toLrc(ls)}|${own.prefer}`;
         }
         setLoaded(true);

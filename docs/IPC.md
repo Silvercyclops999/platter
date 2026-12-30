@@ -1647,9 +1647,11 @@ matched by title" for a search match).
 
 Own lyrics are what the lyrics editor saves, one row per track in SQLite
 (`user_lyrics`), never written next to the music file.
-`OwnLyrics = { trackId, text, prefer, updatedAt }`: `text` is LRC with one
+`OwnLyrics = { trackId, text, prefer, updatedAt, auto?, fromHeard }`: `text` is LRC with one
 `[mm:ss.xx]` tag per line when synced, plain lines otherwise, blank lines
 between verses either way. `prefer` shows them ahead of Plex's for that song.
+`fromHeard` says the times are a transcription's, so new words saved over them
+can take their times from it again.
 `lyrics_own_save` trims the text and refuses text with no words or over
 64 KB, and a track id that isn't a library id (`invalid`). `lyrics_own_ids`
 lets menus say "Add lyrics" or "Edit lyrics".

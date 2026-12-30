@@ -667,6 +667,23 @@ async fn a_mostly_unsure_song_is_saved_with_nothing_found() {
 }
 
 #[tokio::test]
+async fn words_of_the_users_without_timing_are_heard_for_it() {
+    let f = fx();
+    install(&f).await;
+    f.db.write(|c| user::put(c, "801", "Hey now", false, 1)).unwrap();
+    f.db.write(|c| user::put(c, "802", "[00:01.00]Hey now", false, 1)).unwrap();
+    assert!(f.db.read(|c| store::done(c, "802")).unwrap(), "theirs with timing need nothing");
+    *f.rec.behaviour.lock() = Behaviour::Words(vec![words("hey now", 1000)]);
+    f.t.transcribe_track("801").unwrap();
+    until(&f.t, "done", |s| idle(s) && !f.events.done.lock().is_empty()).await;
+    assert_eq!(*f.events.done.lock(), vec![("801".to_string(), true)]);
+    let own = f.db.read(|c| user::get(c, "801")).unwrap().unwrap();
+    assert_eq!((own.text.as_str(), own.auto, own.from_heard), ("Hey now", None, false), "theirs stay");
+    assert!(f.db.read(|c| user::heard(c, "801")).unwrap().is_some());
+    assert!(f.db.read(|c| store::done(c, "801")).unwrap());
+}
+
+#[tokio::test]
 async fn no_words_found_is_remembered() {
     let f = fx();
     install(&f).await;
@@ -1145,12 +1162,12 @@ async fn a_transcription_never_replaces_lyrics_the_user_saved() {
     let f = fx();
     install(&f).await;
     let now = crate::db::queries::now_s();
-    f.db.write(|c| user::put(c, "801", "Mine", false, now)).unwrap();
+    f.db.write(|c| user::put(c, "801", "[00:02.00]Mine", false, now)).unwrap();
     f.t.transcribe_track("801").unwrap();
     until(&f.t, "idle", idle).await;
     assert_eq!(f.rec.runs.load(Ordering::SeqCst), 0, "a song with the user's lyrics is skipped");
     assert!(!f.db.write(|c| store::save(c, "801", "[00:01.00]x\n", "small", now)).unwrap());
-    assert_eq!(f.db.read(|c| user::get(c, "801")).unwrap().unwrap().text, "Mine");
+    assert_eq!(f.db.read(|c| user::get(c, "801")).unwrap().unwrap().text, "[00:02.00]Mine");
 }
 
 // ---------------------------------------------------------------- official lyrics first
