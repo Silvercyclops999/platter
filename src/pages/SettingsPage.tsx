@@ -2308,6 +2308,14 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       control: (ids) => toggle(s, "playlistAskDuplicates", ids),
     },
     {
+      key: "playlistFits",
+      section: "Library and lyrics",
+      title: "Songs that fit your playlists",
+      description: "Songs from your library in a playlist's style, at the end of it.",
+      more: "At the end of your own playlists, a few songs from your library that fit them, by the same and similar artists and sound. Add one with a tap, or refresh for others. Nothing is added unless you tap.",
+      control: (ids) => toggle(s, "playlistFits", ids),
+    },
+    {
       key: "playlistNewName",
       section: "Library and lyrics",
       title: "New playlists start with name",

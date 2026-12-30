@@ -744,6 +744,9 @@ pub struct Settings {
     pub queue_end: QueueEnd,
     /// The shuffle button has a third state, smart shuffle.
     pub smart_shuffle: bool,
+    /// "Songs that fit": library songs in a playlist's style at the end
+    /// of your own playlists, each one tap to add.
+    pub playlist_fits: bool,
     /// The top bar's friend activity button and panel.
     pub show_friend_activity: bool,
     /// Tell Plex what's playing now, so friends on the server see it live.
@@ -1364,6 +1367,7 @@ impl Default for Settings {
             daylist_hours: 3,
             queue_end: QueueEnd::KeepPlaying,
             smart_shuffle: true,
+            playlist_fits: true,
             show_friend_activity: true,
             share_activity: false,
             whats_new_announcements: true,
@@ -1592,6 +1596,7 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "upNextLine",
     "volumePercent",
     "playlistAskDuplicates",
+    "playlistFits",
     "playlistNewName",
     "infoWikipedia",
     "infoLastfm",
@@ -2059,6 +2064,7 @@ pub struct SettingsPatch {
     pub daylist_hours: Option<u32>,
     pub queue_end: Option<QueueEnd>,
     pub smart_shuffle: Option<bool>,
+    pub playlist_fits: Option<bool>,
     pub show_friend_activity: Option<bool>,
     pub share_activity: Option<bool>,
     pub whats_new_announcements: Option<bool>,
@@ -2462,6 +2468,7 @@ impl Settings {
         set(&mut self.mix_unreleased, p.mix_unreleased);
         set(&mut self.queue_end, p.queue_end);
         set(&mut self.smart_shuffle, p.smart_shuffle);
+        set(&mut self.playlist_fits, p.playlist_fits);
         set(&mut self.sync_enabled, p.sync_enabled);
         set(&mut self.sync_settings, p.sync_settings);
         set(&mut self.sync_library, p.sync_library);

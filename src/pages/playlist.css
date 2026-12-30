@@ -218,3 +218,22 @@ button.pl-gap__btn:hover { color: var(--color-text-primary); background: var(--c
 /* The finder sits beside the sort, at the end of the action row. */
 .pl-find { margin-left: auto; }
 .pl-find ~ .pl-sort { margin-left: 0; }
+
+/* ---------------------------------------------------------------- songs that fit */
+.pl-fits { margin-top: var(--space-8, 32px); }
+.pl-fits__title { margin-bottom: var(--space-1); }
+.pl-fits__sub { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-sm); }
+.pl-fits__play { position: relative; display: block; width: 40px; height: 40px; padding: 0; border: 0; background: none; cursor: pointer; }
+.pl-fits__play-icon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: #fff;
+  opacity: 0;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.5));
+  transition: opacity var(--motion-fast) var(--motion-easing);
+}
+.pl-finder__row:hover .pl-fits__play-icon,
+.pl-fits__play:focus-visible .pl-fits__play-icon { opacity: 1; }
+.pl-fits__wait { background: color-mix(in srgb, var(--color-ink) 4%, transparent); margin-bottom: 4px; }
+.pl-fits__refresh { display: inline-flex; align-items: center; gap: var(--space-2); margin: var(--space-3) 0 0 var(--space-3); }

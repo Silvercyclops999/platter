@@ -191,6 +191,68 @@ pub(super) fn score(
         .collect()
 }
 
+/// Most seed songs "Songs that fit" reads from a playlist.
+pub const FITS_SEEDS: usize = 40;
+/// Most songs by one artist among "Songs that fit".
+const FITS_PER_ARTIST: usize = 2;
+
+/// The playlist songs "Songs that fit" starts from: the newest additions
+/// (where a playlist is heading) and an even spread of the rest.
+pub fn fits_seeds(playlist: &[String]) -> Vec<String> {
+    if playlist.len() <= FITS_SEEDS {
+        return playlist.to_vec();
+    }
+    let newest = FITS_SEEDS * 5 / 8;
+    let (rest, tail) = playlist.split_at(playlist.len() - newest);
+    let spread = FITS_SEEDS - newest;
+    let mut out: Vec<String> = (0..spread).map(|i| rest[i * rest.len() / spread].clone()).collect();
+    out.extend(tail.iter().cloned());
+    out
+}
+
+/// "Songs that fit" for a playlist: library songs in its style that it
+/// doesn't have (in any version), its own artists included, best first, a
+/// couple per artist while there are others. `avoid`: the playlist's songs
+/// and any already shown.
+pub fn fits(lib: &Lib, taste: &Taste, seed_ids: &[String], avoid: &HashSet<String>, n: usize, salt: u64) -> Vec<u32> {
+    let seeds: Vec<u32> = seed_ids.iter().filter_map(|i| lib.index.get(i).copied()).collect();
+    if seeds.is_empty() || n == 0 {
+        return Vec::new();
+    }
+    let own: HashSet<u32> = seeds.iter().map(|t| lib.tracks[*t as usize].artist).collect();
+    let mut near: Vec<u32> = own.iter().flat_map(|a| taste.similar_to(*a).iter().copied()).collect();
+    near.sort_unstable();
+    near.dedup();
+    let mut scored = score(lib, taste, &seeds, &near, &[], avoid, salt, false, LEAN_PLAIN);
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    scored.truncate(RADIO_POOL.max(n * 2));
+    let mut out: Vec<u32> = Vec::with_capacity(n);
+    let mut songs: HashSet<u32> = HashSet::new();
+    let mut per: HashMap<u32, usize> = HashMap::new();
+    for &(t, _) in &scored {
+        if out.len() >= n {
+            break;
+        }
+        let tr = &lib.tracks[t as usize];
+        let c = per.entry(tr.artist).or_default();
+        if *c < FITS_PER_ARTIST && songs.insert(tr.song) {
+            *c += 1;
+            out.push(t);
+        }
+    }
+    for &(t, _) in &scored {
+        if out.len() >= n {
+            break;
+        }
+        if songs.insert(lib.tracks[t as usize].song) {
+            out.push(t);
+        }
+    }
+    let mut spaced: Vec<(u32, bool)> = out.into_iter().map(|t| (t, true)).collect();
+    space_artists(lib, &mut spaced, 2);
+    spaced.into_iter().map(|(t, _)| t).collect()
+}
+
 /// Smart shuffle suggestions for a playlist: songs in its style by artists
 /// that aren't in it (`avoid_artists`, by artist id), not in `avoid`, and
 /// songs that aren't liked before liked ones. An artist comes up at most a

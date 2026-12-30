@@ -226,6 +226,7 @@ export const ADVANCED: ReadonlySet<string> = new Set([
   "linkFeatured",
   "libraryChipsRemember",
   "playlistAskDuplicates",
+  "playlistFits",
   "playlistNewName",
   "likedMeans",
   "bookmarksInLibrary",

@@ -431,6 +431,8 @@ export interface Backend {
   turnChoices(trackId: string): Promise<TurnChoice[]>;
   /** Turn it: the songs to put up next for a mood (track ids). `avoid`: songs already queued. */
   turnSongs(trackId: string, mood: string, avoid: string[]): Promise<string[]>;
+  /** "Songs that fit" a playlist: library songs in its style it doesn't have, leaving out `shown`. */
+  playlistFits(id: string, shown: string[], n: number): Promise<Track[]>;
 
   // Playlist editing (docs/IPC.md "Playlist editing")
   /** A new playlist, named from Settings unless `title` is given, holding `trackIds`. */
@@ -1522,6 +1524,7 @@ export function createTauriBackend(): Backend {
     radioPage: (seed, steer, salt) => call("radio_page", { seed, steer: steer ?? null, salt: salt ?? null }),
     turnChoices: (trackId) => call("turn_choices", { trackId }),
     turnSongs: (trackId, mood, avoid) => call("turn_songs", { trackId, mood, avoid }),
+    playlistFits: (id, shown, n) => call("playlist_fits", { id, shown, n }),
     playlistCreate: (title, trackIds) => call("playlist_create", { title, trackIds }),
     playlistAdd: (id, trackIds, place) => call("playlist_add", { id, trackIds, after: place?.after, top: place?.top }),
     playlistDuplicates: (id, trackIds) => call("playlist_duplicates", { id, trackIds }),

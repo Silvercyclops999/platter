@@ -1898,6 +1898,7 @@ pub fn run() {
             mixes::commands::radio_page,
             mixes::commands::turn_choices,
             mixes::commands::turn_songs,
+            mixes::commands::playlist_fits,
             playlists::playlist_create,
             playlists::playlist_add,
             playlists::playlist_duplicates,

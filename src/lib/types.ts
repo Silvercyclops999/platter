@@ -1023,6 +1023,8 @@ export interface Settings {
   notifyTrackChange: boolean;
   /** Ask before adding a song that's already in the playlist. */
   playlistAskDuplicates: boolean;
+  /** "Songs that fit": library songs in a playlist's style at the end of your own playlists. */
+  playlistFits: boolean;
   /** Name for new playlists; "#N" becomes the next free number. */
   playlistNewName: string;
   /** Artist info from Wikipedia and Wikidata. */
@@ -1830,6 +1832,7 @@ export const DEFAULT_SETTINGS: Settings = {
   volumePercent: true,
   notifyTrackChange: false,
   playlistAskDuplicates: true,
+  playlistFits: true,
   playlistNewName: "My playlist #N",
   infoWikipedia: false,
   infoLastfm: false,
