@@ -48,7 +48,7 @@ export const OFFLINE_LIMIT = 200;
 export const SEARCH_KINDS = [
   { id: "all", label: "All" },
   { id: "track", label: "Songs" },
-  { id: "album", label: "Records" },
+  { id: "album", label: "Albums" },
   { id: "artist", label: "Artists" },
   { id: "playlist", label: "Playlists" },
 ] as const;
@@ -163,7 +163,7 @@ export function PhoneSearch() {
         <input
           type="search"
           className="ph-field__input"
-          placeholder="Artists, records, songs"
+          placeholder="Artists, albums, songs"
           aria-label="Search your library"
           ref={input}
           value={query}

@@ -867,9 +867,10 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 @keyframes ph-disc-out { from { translate: 2% 0; } }
 :root[data-reduced-motion="true"] .ph-album__disc { animation: none; }
 @media (prefers-reduced-motion: reduce) { .ph-album__disc { animation: none; } }
-.ph-album__title { margin: 20px 0 6px; font-family: var(--ph-title-font); font-size: 24px; line-height: 1.15; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.ph-album__artist { font-size: 15px; font-weight: 600; min-height: 44px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center !important; }
-.ph-album__facts { display: flex; align-items: center; gap: 8px; margin: 2px 0 0; font-size: 13px; color: var(--color-text-secondary); }
+.ph-album__title { margin: 20px 0 0; font-family: var(--ph-title-font); font-size: 24px; line-height: 1.15; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+/* A finger-tall button, with its words pulled up close to the title and the line under it. */
+.ph-album__artist { font-size: 15px; font-weight: 600; min-height: 44px; margin: -6px 0 -8px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center !important; }
+.ph-album__facts { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--color-text-secondary); }
 .ph-actions { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 8px; }
 .ph-actions__left, .ph-actions__right { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .ph-actions__right { gap: 10px; }

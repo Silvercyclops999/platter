@@ -111,7 +111,7 @@ export function PhoneYou() {
 
       {statsOn && (
         <section className="ph-you__month" aria-labelledby="ph-you-month">
-          <h2 id="ph-you-month" className="ph-label">
+          <h2 id="ph-you-month" className="sr-only">
             This month
           </h2>
           {span.data && !hasHistory ? (

@@ -1367,7 +1367,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       key: "downloadsStorage",
       section: "Downloads and devices",
       title: downloadsTitle(downloads?.usedBytes),
-      description: "Albums, playlists and Liked Songs kept on this computer so they play without your server.",
+      description: "Albums, playlists and Liked Songs kept on this computer.",
       note: <StorageNote />,
       control: () => <RemoveAllControl />,
     },
