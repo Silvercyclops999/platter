@@ -127,6 +127,8 @@ struct Inner {
     /// When a reply from the server last asked for a check (see
     /// `should_recheck_on_answer`), so a burst of events asks once.
     answer_recheck_at: Mutex<Option<std::time::Instant>>,
+    /// When playback last had the server looked for ([`PlexState::look_again`]).
+    looked_again_at: Mutex<Option<std::time::Instant>>,
     events: broadcast::Sender<PlexEvent>,
     /// False while `start` is restoring the saved session; true otherwise.
     restored: watch::Sender<bool>,
@@ -167,6 +169,8 @@ pub enum SavedSignIn {
 
 /// Least time between checks asked for by replies from the server.
 const ANSWER_RECHECK_GAP: Duration = Duration::from_secs(5);
+/// Least time between looks for the server asked for by playback.
+const LOOK_AGAIN_GAP: Duration = Duration::from_secs(5);
 /// Longest one health check may take before the loop gives up on it and
 /// tries again: a request that never ends must not stop the checks.
 const TICK_LIMIT: Duration = Duration::from_secs(120);
@@ -238,6 +242,7 @@ impl PlexState {
                 notif_stop: Mutex::new(None),
                 recheck: Notify::new(),
                 answer_recheck_at: Mutex::new(None),
+                looked_again_at: Mutex::new(None),
                 events,
                 restored: watch::channel(true).0,
                 account_read: watch::channel(true).0,
@@ -470,6 +475,11 @@ impl PlexState {
             }) => Ok(c.clone()),
             Some(_) => Err(AppError::Network("Your server is offline.".into())),
             None if s.account.is_none() => Err(AppError::Auth("Not signed in.".into())),
+            // Started with no signal and no server list kept: it's out of
+            // reach for now, not a server nobody picked.
+            None if self.inner.no_list.load(std::sync::atomic::Ordering::SeqCst) => {
+                Err(AppError::Network("Your server is offline.".into()))
+            }
             None => Err(AppError::Invalid("No server selected.".into())),
         }
     }
@@ -711,6 +721,22 @@ impl PlexState {
     /// Ask the health loop to ping now (wake from sleep, network change).
     pub fn recheck(&self) {
         self.inner.recheck.notify_one();
+    }
+
+    /// Playback lost the server: look for it now, instead of at the next
+    /// ping. At most once every [`LOOK_AGAIN_GAP`], however often it's asked.
+    pub fn look_again(&self) {
+        if self.offline_by_choice() {
+            return;
+        }
+        {
+            let mut at = self.inner.looked_again_at.lock();
+            if at.is_some_and(|t| t.elapsed() < LOOK_AGAIN_GAP) {
+                return;
+            }
+            *at = Some(std::time::Instant::now());
+        }
+        self.recheck();
     }
 
     /// Given to the selected server's client: any reply from the server

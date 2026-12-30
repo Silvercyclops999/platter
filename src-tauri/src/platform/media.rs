@@ -405,6 +405,7 @@ pub(crate) mod tests {
             smart_contexts: vec![],
             smooth_transitions: false,
             resumed_at_ms: None,
+            waiting: false,
         }
     }
 

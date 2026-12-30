@@ -528,10 +528,32 @@ fn source_of(req: crate::plex::client::StreamRequest, codec: Option<String>) -> 
     }
 }
 
+/// `url` at another of the server's addresses; None when it's there already
+/// (or either has a path of its own, so the two can't be told to match).
+fn rebased(url: &str, base: &url::Url) -> Option<String> {
+    let mut to = url::Url::parse(url).ok()?;
+    if to.origin() == base.origin() || !matches!(base.path(), "" | "/") {
+        return None;
+    }
+    to.set_scheme(base.scheme()).ok()?;
+    to.set_host(base.host_str()).ok()?;
+    to.set_port(base.port()).ok()?;
+    Some(to.into())
+}
+
 #[async_trait]
 impl TrackResolver for PlexStreams {
     async fn stream(&self, track: &Track) -> AppResult<StreamSource> {
-        let client = self.0.client_for_when_ready(&track.id, STARTUP_WAIT).await?;
+        let client = match self.0.client_for_when_ready(&track.id, STARTUP_WAIT).await {
+            Ok(c) => c,
+            Err(e) => {
+                // Thought to be out of reach: look now, for the next try.
+                if matches!(e, crate::error::AppError::Network(_)) {
+                    self.0.look_again();
+                }
+                return Err(e);
+            }
+        };
         let prefs = &self.1;
         if let Some(kbps) = stream_cap_kbps(client.connection(), track.bitrate, prefs.home(), prefs.away()) {
             let session = transcode_session(&client, &track.id, false).await;
@@ -557,6 +579,14 @@ impl TrackResolver for PlexStreams {
         };
         stream_cap_kbps(client.connection(), track.bitrate, self.1.home(), self.1.away())?;
         Some(client.stream_request(&track.part_key).map(|req| source_of(req, track.codec.clone())))
+    }
+
+    /// The same path at the address the server answers at now.
+    async fn moved(&self, track: &Track, src: &StreamSource) -> Option<StreamSource> {
+        self.0.look_again();
+        let client = self.0.client_for(&track.id).await.ok()?;
+        let url = rebased(&src.url, client.base_url())?;
+        Some(StreamSource { url, ..src.clone() })
     }
 
     /// Loudness from the cache, or from Plex track detail on first play
@@ -720,6 +750,10 @@ impl TrackLookup for CacheLookup {
     async fn playable_now(&self) -> Option<std::collections::HashSet<String>> {
         let servers = self.1.as_ref()?;
         self.2.playable(servers.cached_only()).await
+    }
+
+    fn offline_by_choice(&self) -> bool {
+        self.1.as_ref().is_some_and(|s| s.offline_by_choice())
     }
 
     fn left_out_offline(&self, n: usize) {
@@ -976,6 +1010,23 @@ impl CacheLookup {
 mod tests {
     use super::*;
     use crate::model::ReleaseSection;
+
+    #[test]
+    fn a_stream_keeps_its_path_at_the_servers_new_address() {
+        let base = |s: &str| url::Url::parse(s).unwrap();
+        let home = "https://10-0-0-5.abc.plex.direct:32400/library/parts/7/1/file.flac?download=0";
+        assert_eq!(
+            rebased(home, &base("https://203-0-113-9.abc.plex.direct:12345")).as_deref(),
+            Some("https://203-0-113-9.abc.plex.direct:12345/library/parts/7/1/file.flac?download=0")
+        );
+        assert_eq!(
+            rebased(home, &base("http://10.0.0.5:32400/")).as_deref(),
+            Some("http://10.0.0.5:32400/library/parts/7/1/file.flac?download=0")
+        );
+        // Still the same address, or one with a path of its own.
+        assert_eq!(rebased(home, &base("https://10-0-0-5.abc.plex.direct:32400/")), None);
+        assert_eq!(rebased(home, &base("https://example.com/plex/")), None);
+    }
 
     #[tokio::test]
     async fn offline_plays_keep_to_cached_songs_and_say_so_once() {

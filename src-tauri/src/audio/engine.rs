@@ -38,7 +38,7 @@ use super::decode::{DecodeError, TrackDecoder, extension_hint};
 use super::dsp::{self, Chain, Crossfade, DspSettings, SilenceMeter, TrackAudio, level_gain};
 use super::loudness::LoudnessMeter;
 use super::gate::{Priority, PriorityCell, TransferGate};
-use super::http::{HttpConfig, HttpSource, HttpStats};
+use super::http::{Follow, HttpConfig, HttpSource, HttpStats};
 use super::devguard::GuardedOutput;
 use super::output::{OutputCallback, OutputEvent, OutputFormat, OutputState, Renderer};
 use super::signal::{SourceFrom, SourceInfo};
@@ -2304,6 +2304,15 @@ struct Opened {
     cache_from: Option<HttpStats>,
 }
 
+/// Asks the resolver where a failed stream of `track` is now.
+fn follow(resolver: Arc<dyn TrackResolver>, track: Track) -> Follow {
+    let track = Arc::new(track);
+    Arc::new(move |src| {
+        let (resolver, track) = (resolver.clone(), track.clone());
+        Box::pin(async move { resolver.moved(&track, &src).await })
+    })
+}
+
 fn open_from(
     env: &Env,
     track: &Track,
@@ -2316,13 +2325,14 @@ fn open_from(
         .codec_hint
         .clone()
         .or_else(|| extension_hint(track.codec.as_deref(), track.container.as_deref()));
-    let http = HttpSource::open(
+    let http = HttpSource::open_following(
         env.rt.clone(),
         env.client.clone(),
         src,
         env.core.cfg.http.clone(),
         env.gate.clone(),
         prio.clone(),
+        Some(follow(env.resolver.clone(), track.clone())),
     )
     .map_err(|e| match e {
         AppError::NotFound(_) | AppError::Auth(_) => OpenFail::Fatal(e),

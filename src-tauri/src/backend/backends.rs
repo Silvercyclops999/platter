@@ -26,6 +26,10 @@ pub const EVENT_BACKENDS_CHANGED: &str = "backends://changed";
 pub trait AppStatus: Send + Sync {
     fn toast(&self, kind: &str, message: String);
     fn cached_only(&self) -> bool;
+    /// Go offline is on.
+    fn offline_by_choice(&self) -> bool {
+        false
+    }
 }
 
 impl AppStatus for PlexState {
@@ -34,6 +38,9 @@ impl AppStatus for PlexState {
     }
     fn cached_only(&self) -> bool {
         PlexState::cached_only(self)
+    }
+    fn offline_by_choice(&self) -> bool {
+        PlexState::offline_by_choice(self)
     }
 }
 
@@ -287,5 +294,10 @@ impl Backends {
     /// Only music on this computer can play now.
     pub fn cached_only(&self) -> bool {
         self.inner.status.as_ref().is_some_and(|s| s.cached_only())
+    }
+
+    /// The person chose to go offline.
+    pub fn offline_by_choice(&self) -> bool {
+        self.inner.status.as_ref().is_some_and(|s| s.offline_by_choice())
     }
 }
