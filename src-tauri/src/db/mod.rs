@@ -104,7 +104,7 @@ struct Inner {
     tag_view: AtomicU8,
     /// Artist ids with a similar-artists fetch in flight (db::similar).
     similar_in_flight: Mutex<HashSet<String>>,
-    /// Included libraries besides the main one (Settings, Library).
+    /// Included libraries besides the main one (Settings, Library and lyrics).
     extra: Mutex<Vec<sync::ExtraLibrary>>,
     /// Which server the library shows (`merge::ServerView`, the sidebar
     /// switcher).

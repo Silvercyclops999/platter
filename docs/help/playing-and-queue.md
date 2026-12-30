@@ -8,9 +8,9 @@ Press the play button on an album, playlist, artist or mix, or double-click a so
 
 An album played in order runs from one song to the next with no gap. The repeat button moves through off, repeat all and repeat one.
 
-Playing an album or playlist again picks up at the song and spot where you stopped. Turn that off in Settings, Playback, Albums and playlists resume where you left off.
+Playing an album or playlist again picks up at the song and spot where you stopped. Turn that off in Settings, Playback and sound, Albums and playlists resume where you left off.
 
-When the queue runs out, Platter keeps playing similar music from your library. To stop instead, change Settings, Playback, When the queue ends to Stop.
+When the queue runs out, Platter keeps playing similar music from your library. To stop instead, change Settings, Playback and sound, When the queue ends to Stop.
 
 ## The queue
 
@@ -26,46 +26,46 @@ The Recently played tab lists what you played before.
 
 ![The queue panel](images/queue-panel.png)
 
-Platter saves the next few songs on your computer ahead of time, so they start at once and keep playing if your connection drops. Settings, Playback, Songs to load ahead sets how many (5 to begin with).
+Platter saves the next few songs on your computer ahead of time, so they start at once and keep playing if your connection drops. Settings, Playback and sound, Songs to load ahead sets how many (5 to begin with).
 
 ## Shuffle
 
-Press the shuffle button or `Ctrl+S` (`⌘S` on a Mac). Settings, Playback, Shuffle style decides how songs are mixed:
+Press the shuffle button or `Ctrl+S` (`⌘S` on a Mac). Settings, Playback and sound, Shuffle style decides how songs are mixed:
 
 - Spread (the usual setting) keeps songs by the same artist apart.
 - Standard is a plain random order.
 
-On playlists and Liked Songs, the shuffle button has a third setting, smart shuffle. It adds a suggestion from your library after every two songs, marked with a sparkle in the queue. Turn it off in Settings, Playback, Smart shuffle.
+On playlists and Liked Songs, the shuffle button has a third setting, smart shuffle. It adds a suggestion from your library after every two songs, marked with a sparkle in the queue. Turn it off in Settings, Playback and sound, Smart shuffle.
 
 ## Crossfade
 
-Settings, Playback, Crossfade songs blends one song into the next.
+Settings, Playback and sound, Crossfade songs blends one song into the next.
 
 - Smart (the usual setting) overlaps only the quiet end of a song and the quiet start of the next, so songs that end suddenly aren't cut.
 - Fixed length fades over the number of seconds you set, from 1 to 12.
 - Off plays each song to its end.
 
-Skipping always cuts straight to the next song. Settings, Playback, Never crossfade within an album is on to begin with, so albums play straight through.
+Skipping always cuts straight to the next song. Settings, Playback and sound, Never crossfade within an album is on to begin with, so albums play straight through.
 
 ## Loudness leveling
 
-Settings, Sound, Level loudness between songs plays songs at a similar volume, using Plex's loudness analysis. Smart keeps an album's own dynamics when you play it in order, and levels each song otherwise. You can also pick Track, Album or Off.
+Settings, Playback and sound, Level loudness between songs plays songs at a similar volume, using Plex's loudness analysis. Smart keeps an album's own dynamics when you play it in order, and levels each song otherwise. You can also pick Track, Album or Off.
 
-Settings, Sound, Volume before the equalizer raises or lowers every song, and Settings, Sound, Keep loud parts from distorting stops loud peaks from distorting.
+Settings, Playback and sound, Volume before the equalizer raises or lowers every song, and Settings, Playback and sound, Keep loud parts from distorting stops loud peaks from distorting.
 
 ## Equalizer
 
-Turn on Settings, Sound, Use the equalizer to shape the sound with ten bands. Drag the points, or pick a preset such as Bass boost, Vocal or Late night. You can save your own and give each output device its own profile.
+Turn on Settings, Playback and sound, Use the equalizer to shape the sound with ten bands. Drag the points, or pick a preset such as Bass boost, Vocal or Late night. You can save your own and give each output device its own profile.
 
-Settings, Sound, Headphone correction evens out the sound of your headphones with a measured profile for your model.
+Settings, Playback and sound, Headphone correction evens out the sound of your headphones with a measured profile for your model.
 
-With Settings, Sound, Tune for my headphones on (it starts on), Platter does that for you. When headphones start playing it looks up their model by name, uses its profile and says "Tuned for" with an Undo. On a phone each pair of headphones, the speaker and the car keep their own equalizer and correction, and the speaker, the car, AirPlay and TVs are never corrected. If Platter can't tell the model from the name, nothing changes and Headphone correction suggests the closest ones. Undo, or turning the correction off, means it's never picked for those headphones again.
+With Settings, Playback and sound, Tune for my headphones on (it starts on), Platter does that for you. When headphones start playing it looks up their model by name, uses its profile and says "Tuned for" with an Undo. On a phone each pair of headphones, the speaker and the car keep their own equalizer and correction, and the speaker, the car, AirPlay and TVs are never corrected. If Platter can't tell the model from the name, nothing changes and Headphone correction suggests the closest ones. Undo, or turning the correction off, means it's never picked for those headphones again.
 
 ## Signal path
 
 The badge in the player bar shows the playing song's format, like FLAC 24/48. Click it to see each step the sound takes from the file to your output device: the source, decoding, loudness, the equalizer, resampling, crossfade or Automix, and the output. The top line sums it up in plain words, like "Bit-perfect", "Lossless, volume applied" or "Lossy source (MP3 320)".
 
-When the sound isn't bit-perfect, Why isn't this bit-perfect? says what changes it, and Open the setting takes you to the setting that would. The expanded view and the More player options menu open the same panel. Turn the badge off with Settings, Sound, Show the signal path badge.
+When the sound isn't bit-perfect, Why isn't this bit-perfect? says what changes it, and Open the setting takes you to the setting that would. The expanded view and the More player options menu open the same panel. Turn the badge off with Settings, Playback and sound, Show the signal path badge.
 
 ## Record player
 

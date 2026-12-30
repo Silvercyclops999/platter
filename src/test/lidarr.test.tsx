@@ -1,5 +1,5 @@
 /**
- * Settings > Integrations > Lidarr: only the address and key fields until
+ * Settings > Accounts and services > Lidarr: only the address and key fields until
  * both are set, then the read-only setup check with its red, amber and OK
  * findings, the empty root folder confirmation, the away address with its
  * proxy headers, and the failure states.

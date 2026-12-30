@@ -10,7 +10,7 @@ One chip from each group at a time, and the groups combine, so Hi-res with the 1
 
 ### Remember library filters
 
-Settings, Library, Remember library filters (under Advanced) keeps the chips you picked when you come back or restart Platter. Turn it off and the pages open unfiltered each time Platter starts. It's kept on this computer.
+Settings, Library and lyrics, Remember library filters (under Advanced) keeps the chips you picked when you come back or restart Platter. Turn it off and the pages open unfiltered each time Platter starts. It's kept on this computer.
 
 ## Radio and mixes
 

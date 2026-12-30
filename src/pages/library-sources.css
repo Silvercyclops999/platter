@@ -1,4 +1,4 @@
-/* Settings, Library: servers and the music libraries included from each. */
+/* Settings, Library and lyrics: servers and the music libraries included from each. */
 .library-sources { display: flex; flex-direction: column; gap: var(--space-2); margin: var(--space-2) 0 0; padding: 0; list-style: none; }
 .library-source {
   display: flex;

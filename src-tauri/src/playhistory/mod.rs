@@ -5,7 +5,7 @@
 //! also keeps a play reported to several places from counting twice).
 //!
 //! - [`plex`]     the server's history, the user's own account only
-//! - [`tautulli`] Tautulli's history (set up in Settings > Integrations)
+//! - [`tautulli`] Tautulli's history (set up in Settings > Accounts and services)
 //! - [`lastfm`]   the scrobbles of the account connected for scrobbling
 //! - [`store`]    mapping plays to library songs, saving, progress, removing
 //! - [`commands`] Tauri commands

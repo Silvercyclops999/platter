@@ -157,7 +157,7 @@ All of it is off by default. The details are in [docs/AUTOMATION.md](docs/AUTOMA
 
 <!-- Layout screenshots go in docs/screenshots/, one per layout, taken from the demo library. -->
 
-![Settings, on the Integrations group](docs/screenshots/settings.png)
+![Settings](docs/screenshots/settings.png)
 
 ![An album in the Sleeve look](docs/screenshots/sleeve.png)
 

@@ -59,8 +59,8 @@ describe("settings page", () => {
   it("shows every section and row with its default", async () => {
     render(<SettingsPage />);
     const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    // The ten groups, with the sections of pages shown in place (the test setup's inline pages).
-    expect(headings).toEqual(["Account and servers", "Playback", "Sound", "Library", "Editing", "Downloads and devices", "Appearance", "Lyrics", "Integrations", "Stream Deck", "Automation", "Library import", "Sharing and friends", "App"]);
+    // The groups, with the sections of pages shown in place (the test setup's inline pages).
+    expect(headings).toEqual(["Accounts and services", "Stream Deck", "Automation", "Library import", "Playback and sound", "Library and lyrics", "Editing", "Downloads and devices", "Appearance", "Sharing and friends", "App"]);
 
     expect(screen.getByRole("combobox", { name: "Streaming quality at home" })).toHaveValue("original");
     expect(screen.getByRole("combobox", { name: "Streaming quality away from home" })).toHaveValue("320");
@@ -270,7 +270,7 @@ describe("settings page", () => {
     expect(screen.getByText("Streaming quality at home")).toBeInTheDocument();
     expect(screen.getByText("Streaming quality away from home")).toBeInTheDocument();
     expect(screen.queryByText("Private session")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Sound", "Downloads and devices"]);
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Playback and sound", "Downloads and devices"]);
 
     // Description words match too.
     await user.clear(search);

@@ -89,7 +89,7 @@ export class MockSharing {
       }
       const unread = withUnreleased.find((l) => l.unreleased === null);
       if (unread) {
-        return { status: "refused", message: `Platter hasn't read ${unread.title} yet, so it can't keep its unreleased music out. Include it in Settings, Library, then share.` };
+        return { status: "refused", message: `Platter hasn't read ${unread.title} yet, so it can't keep its unreleased music out. Turn it on in Settings, Accounts and services, then share.` };
       }
       hidden = withUnreleased.reduce((n, l) => n + (l.unreleased ?? 0), 0);
       this.labelled = Math.max(this.labelled, hidden);

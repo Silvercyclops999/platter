@@ -37,7 +37,7 @@ pub const PLEX_TTL_S: i64 = 7 * 24 * 3600;
 /// Most songs whose Plex credits one refresh asks for.
 pub const PLEX_MAX: usize = 60;
 
-/// The two settings (Settings > Library). Cheap to clone.
+/// The two settings (Settings > Library and lyrics). Cheap to clone.
 #[derive(Clone)]
 pub struct SleeveSwitches {
     /// Show sleeve notes.

@@ -169,7 +169,7 @@ describe("phone settings screens", () => {
     expect(screen.getByRole("searchbox")).toHaveAttribute("placeholder", "Search settings");
     const list = screen.getByRole("list", { name: "Settings sections" });
     fireEvent.click(within(list).getByRole("button", { name: /Playback/ }));
-    expect(lastRoute()).toEqual({ name: "settings", section: "Playback" });
+    expect(lastRoute()).toEqual({ name: "settings", section: "Playback and sound" });
   });
 
   it("Go offline and Private session are quick tiles above the sections, each on and off in a tap", async () => {
@@ -216,9 +216,9 @@ describe("phone settings screens", () => {
   });
 
   it("integrations that need a computer have no page on the phone", async () => {
-    render(<SettingsPage section="Integrations" />);
+    render(<SettingsPage section="Accounts and services" />);
     // Nothing is set up, so every integration waits under More (open in tests).
-    const more = await screen.findByRole("list", { name: "More pages in Integrations" });
+    const more = await screen.findByRole("list", { name: "More pages in Accounts and services" });
     expect(within(more).queryByText("Discord")).not.toBeInTheDocument();
     expect(within(more).queryByText("Stream Deck")).not.toBeInTheDocument();
     expect(within(more).getByText("Lidarr")).toBeInTheDocument();

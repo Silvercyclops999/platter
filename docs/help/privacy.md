@@ -8,7 +8,7 @@ Your library and what you listen to stay between your computer and your own serv
 
 ## Always used
 
-- Your own servers, to browse, stream, show artwork and report plays (so your other Plex apps stay in step). Turn off Settings, Playback, Report plays to your server if you'd rather not.
+- Your own servers, to browse, stream, show artwork and report plays (so your other Plex apps stay in step). Turn off Settings, Playback and sound, Report plays to your server if you'd rather not.
 - plex.tv, to sign in, find your server's addresses, and list your Plex players and Home users.
 - GitHub, to check for and download app updates.
 
@@ -20,9 +20,9 @@ Everything else that sends something off your computer, writes to your server or
 
 ## Off until you turn them on
 
-- Artist bios and facts from Wikipedia and Wikidata, Popular songs and listener numbers from ListenBrainz, and release dates and credits from MusicBrainz (Settings, Integrations, Artist info sources). They get an artist's or album's name or MusicBrainz id, and MusicBrainz never looks up unreleased albums. The Get started guide turns these on with one switch.
-- Credits for sleeve notes (Settings, Library, Look up credits online). It's on, but asks nothing until MusicBrainz is on or you add a Discogs token. When you open an album's Sleeve notes, MusicBrainz gets the album's MusicBrainz release id, or its artist and title when there's none. With a Discogs token, Discogs gets the artist and album title and then the release id it found, with your token. Unreleased albums are never looked up.
-- Music that isn't in your library, in search, Fans also like and New to you (all under Settings, Library), and the release radar. MusicBrainz and ListenBrainz get only what you typed, or artists' MusicBrainz ids. With Lidarr set up, what you typed goes to your Lidarr instead for artists and albums. Photos of artists you don't have come from Lidarr, Wikimedia Commons or TheAudioDB's free tier, which get only the artist's MusicBrainz id.
+- Artist bios and facts from Wikipedia and Wikidata, Popular songs and listener numbers from ListenBrainz, and release dates and credits from MusicBrainz (Settings, Accounts and services, Artist info sources). They get an artist's or album's name or MusicBrainz id, and MusicBrainz never looks up unreleased albums. The Get started guide turns these on with one switch.
+- Credits for sleeve notes (Settings, Library and lyrics, Look up credits online). It's on, but asks nothing until MusicBrainz is on or you add a Discogs token. When you open an album's Sleeve notes, MusicBrainz gets the album's MusicBrainz release id, or its artist and title when there's none. With a Discogs token, Discogs gets the artist and album title and then the release id it found, with your token. Unreleased albums are never looked up.
+- Music that isn't in your library, in search, Fans also like and New to you (all under Settings, Library and lyrics), and the release radar. MusicBrainz and ListenBrainz get only what you typed, or artists' MusicBrainz ids. With Lidarr set up, what you typed goes to your Lidarr instead for artists and albums. Photos of artists you don't have come from Lidarr, Wikimedia Commons or TheAudioDB's free tier, which get only the artist's MusicBrainz id.
 - Public share links (Settings, Sharing and friends, Public links for released music). When you copy one, iTunes Search gets the artist and title. Unreleased music never gets one.
 - Show this computer to my other devices (Settings, Downloads and devices), which opens a network port so your own computers can play here.
 - Keep my queue on the server, and Share my activity with Platter friends, which write to your server.
@@ -42,7 +42,7 @@ Everything else that sends something off your computer, writes to your server or
 
 ### Discord
 
-Settings, Integrations, Discord, Show what you're playing on Discord talks only to the Discord app on your computer. Your profile then shows the song, artist, album and cover to anyone who can see it. Covers come from Cover Art Archive, which gets only the album's MusicBrainz id. Nothing is sent during a private session or when it's off. Uploading covers to Imgur or a free image host is off until you turn it on, and uploaded covers are public.
+Settings, Accounts and services, Discord, Show what you're playing on Discord talks only to the Discord app on your computer. Your profile then shows the song, artist, album and cover to anyone who can see it. Covers come from Cover Art Archive, which gets only the album's MusicBrainz id. Nothing is sent during a private session or when it's off. Uploading covers to Imgur or a free image host is off until you turn it on, and uploaded covers are public.
 
 ## Keys kept in the keychain
 

@@ -405,7 +405,7 @@ describe("settings", () => {
   it("Keep a listening diary is on in Library, adds albums on its own, and isn't synced", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
-    const library = await screen.findByRole("region", { name: "Library" });
+    const library = await screen.findByRole("region", { name: "Library and lyrics" });
     const adv = within(library).queryByRole("button", { name: /^Advanced/ });
     const keep = within(library).queryByRole("switch", { name: "Keep a listening diary" });
     if (!keep && adv) await user.click(adv);

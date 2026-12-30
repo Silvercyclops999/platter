@@ -246,7 +246,7 @@ export class MockUpgrades {
     if (last) return { ...base, status: "swapped", summary: last.summary };
     if (r.state !== "imported") return { ...base, message: r.state === "failed" ? (r.message ?? "Lidarr couldn't get a better copy.") : "Lidarr is still getting the better copy." };
     if (!this.share.music.length) {
-      return { ...base, status: "needsMapping", message: "Set where this computer reaches your music share (Settings > Integrations > Lidarr) to see what would change." };
+      return { ...base, status: "needsMapping", message: "Set where this computer reaches your music share (Settings > Accounts and services > Lidarr) to see what would change." };
     }
     const tracks = this.deps.tracks(r.albumId);
     const to = this.target(r.albumId);
@@ -352,7 +352,7 @@ export class MockUpgrades {
 export function failureMessage(f: UpgradeRecord["failure"] & object): string {
   switch (f.kind) {
     case "noMapping":
-      return "Platter doesn't know where this computer reaches your music share. Set it in Settings > Integrations > Lidarr, then try again. Nothing was changed.";
+      return "Platter doesn't know where this computer reaches your music share. Set it in Settings > Accounts and services > Lidarr, then try again. Nothing was changed.";
     case "shareUnreachable":
       return `Platter can't reach ${f.path}. Check the share is connected, then try again. Nothing was changed.`;
     case "fileLocked":

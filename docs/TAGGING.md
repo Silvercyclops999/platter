@@ -89,7 +89,7 @@ M4A freeform (`----`) items, the same way it reads the `ARCHIVE_*` tags.
 
 ### A tag of your own
 
-If your library keeps release status in another tag, open Settings, Library,
+If your library keeps release status in another tag, open Settings, Library and lyrics,
 Archive and set Release status tag to Custom tag with its name, like
 `PROVENANCE`. Platter then reads that tag after `ARCHIVE_VERSION`, instead
 of `STATUS` and Picard's tags, and reads your files again in the background.
@@ -133,7 +133,7 @@ when you change them in the tag editor, and then in the album's own scheme
 - Personal Media agent available for albums not on MusicBrainz, so unreleased
   albums aren't overwritten by a wrong match.
 
-The check only reads. Settings, Library, Tag editor shows it for every music
+The check only reads. Settings, Library and lyrics, Tag editor shows it for every music
 library with the steps in Plex for anything that's off, and Platter says so
 once after it first connects. Plex Music libraries have no separate embedded
 tags setting: they read the tags whenever local metadata is preferred.
@@ -141,7 +141,7 @@ tags setting: they read the tags whenever local metadata is preferred.
 ## Tag editor and tag check
 
 ### The music folder
-Platter edits tags in place, on the server's share. Settings, Library, Music
+Platter edits tags in place, on the server's share. Settings, Library and lyrics, Music
 folder is where this computer sees the server's music: a mapped drive or a
 network path (`\\server\music`) on Windows, a mounted share
 (`/Volumes/Music`) on a Mac. Plex's path for each file is matched to it by the
@@ -211,7 +211,7 @@ try again. A save of more than 50 files asks first (Settings).
 explicit on every song after showing the changes.
 
 ### The tag check
-Settings, Library, "Check tags" checks the library; "Check tags..." on an
+Settings, Library and lyrics, "Check tags" checks the library; "Check tags..." on an
 artist or album checks just that. Each finding says what's wrong and why it
 matters, with "Fix" (the editor, at that field) when the music folder is set,
 and "This is fine" to stop showing it. It learns each album's own style from

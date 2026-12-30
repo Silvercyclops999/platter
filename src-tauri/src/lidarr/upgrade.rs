@@ -796,7 +796,7 @@ impl Upgrades {
         }
         let Some(host) = self.inner.hosts.host() else {
             offer.status = OfferStatus::NeedsMapping;
-            offer.message = Some("Set where this computer reaches your music share (Settings > Integrations > Lidarr) to see what would change.".into());
+            offer.message = Some("Set where this computer reaches your music share (Settings > Accounts and services > Lidarr) to see what would change.".into());
             return empty(offer);
         };
         let Some(lidarr_album) = r.request.lidarr_album_id else {
@@ -1053,7 +1053,7 @@ fn compare(host: &dyn SwapHost, mut offer: Offer, a: &AlbumFiles, tracks: &[supe
     };
     let needs_mapping = |mut offer: Offer, what: &str| {
         offer.status = OfferStatus::NeedsMapping;
-        offer.message = Some(format!("The share mapping doesn't cover {what}. Set it in Settings > Integrations > Lidarr."));
+        offer.message = Some(format!("The share mapping doesn't cover {what}. Set it in Settings > Accounts and services > Lidarr."));
         Worked { offer, paths: HashMap::new(), edition: None }
     };
 
