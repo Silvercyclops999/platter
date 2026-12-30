@@ -1512,10 +1512,12 @@ CREATE TABLE IF NOT EXISTS user_lyrics_heard (
 ) WITHOUT ROWID;
 "#,
     // v58: songs transcribed again without a better result, and how (the
-    // numbers of lyrics_auto_heard), so they aren't tried again the same way.
+    // model, and the numbers of lyrics_auto_heard), so they aren't tried
+    // again the same way.
     r#"
 CREATE TABLE IF NOT EXISTS lyrics_auto_tried (
     track_id TEXT PRIMARY KEY,
+    model    TEXT NOT NULL,
     heard    INTEGER NOT NULL
 ) WITHOUT ROWID;
 "#,

@@ -1711,7 +1711,66 @@ async fn a_song_done_again_worse_than_before_keeps_its_words() {
     assert_eq!(f.rec.runs.load(Ordering::SeqCst), 1, "heard from the mix");
     assert!(f.db.read(|c| user::get(c, "801")).unwrap().unwrap().text.contains("Old"));
     assert_eq!(heard_as(&f, "801"), Some(store::HEARD_VOICE));
-    assert_eq!(f.t.redo_old().await, 0, "not over and over");
+    // It was only the mix: the voice is still worth a try another day.
+    assert_eq!(tried_as(&f, "801"), Some(store::HEARD_MIX_PIECES));
+}
+
+#[tokio::test]
+async fn no_words_from_the_voice_arent_replaced_by_words_from_the_mix() {
+    let f = fx_voice();
+    install(&f).await;
+    f.voice_models.download(voice::Voice::Demucs, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
+    f.db.write(|c| {
+        store::save(c, "801", "", "small", 1)?;
+        store::set_heard(c, "801", store::HEARD_VOICE)
+    })
+    .unwrap();
+    f.sep.fail.store(true, Ordering::SeqCst);
+    assert_eq!(f.t.redo_old().await, 1);
+    until_true("noted", || tried_as(&f, "801").is_some()).await;
+    assert!(f.db.read(|c| store::found_nothing(c, "801")).unwrap());
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_VOICE));
+}
+
+#[tokio::test]
+async fn a_song_read_before_the_voice_could_be_had_is_worth_hearing_again() {
+    let f = fx_voice();
+    install(&f).await;
+    f.voice_models.download(voice::Voice::Demucs, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
+    let job = Job { track_id: "801".into(), background: false, check_other: false, now: true, redo: false, better_only: false, batch: false, follow: false };
+    let song = |stereo_asked| audio::Decoded { speech: vec![0.1; 16_000], stereo: None, stereo_asked };
+    let best = async |asked| f.t.hear(&job, song(asked), &Stop::new()).await.ok().map(|h| h.best);
+    assert_eq!(best(false).await, Some(false));
+    assert_eq!(best(true).await, Some(true), "too long to separate: it won't get better");
+}
+
+#[tokio::test]
+async fn the_song_asked_for_last_goes_before_one_that_was_hurried() {
+    let f = fx();
+    install(&f).await;
+    let words = f.rec.behaviour.lock().clone();
+    *f.rec.behaviour.lock() = Behaviour::Block;
+    f.t.enqueue(vec!["801".into()], true, false, false).unwrap();
+    until_true("801 blocking", || f.rec.blocked.load(Ordering::SeqCst) == 1).await;
+    // It plays, then the listener skips to another.
+    f.t.follow_asked(Some("801".into()), Vec::new()).await;
+    *f.rec.behaviour.lock() = words;
+    f.t.follow_asked(Some("601".into()), Vec::new()).await;
+    until(&f.t, "both done", |s| idle(s) && f.events.done.lock().len() == 2).await;
+    let order: Vec<String> = f.events.done.lock().iter().map(|d| d.0.clone()).collect();
+    assert_eq!(order, ["601", "801"]);
+}
+
+#[tokio::test]
+async fn a_song_waiting_for_the_server_is_tried_at_once_when_asked_for() {
+    let f = fx();
+    install(&f).await;
+    f.songs.unreachable.store(true, Ordering::SeqCst);
+    f.t.enqueue(vec!["801".into()], true, false, false).unwrap();
+    until(&f.t, "801 offline", |s| s.paused == Some(PauseReason::Offline)).await;
+    f.t.transcribe_track("801").unwrap();
+    let s = until(&f.t, "801 said why", |s| idle(s) && s.error.is_some()).await;
+    assert_eq!(s.error.and_then(|e| e.track_id).as_deref(), Some("801"));
 }
 
 #[tokio::test]
@@ -1720,6 +1779,7 @@ async fn without_its_model_nothing_is_done_again_or_noted() {
     old_transcription(&f, "801");
     f.t.set_options(true, Some(ModelKind::Small));
     assert_eq!(f.t.redo_old().await, 0);
+    assert!(!f.t.upkeep_due(false).await.2, "nothing to wait for a calm computer for");
     assert_eq!((heard_as(&f, "801"), tried_as(&f, "801")), (Some(store::HEARD_OLD), None));
 }
 
@@ -1762,8 +1822,10 @@ async fn only_songs_this_computer_can_do_better_are_done_again() {
     assert!(due(store::HEARD_VOICE, "turbo", store::HEARD_BOTH_PIECES, "turbo"));
     assert!(due(store::HEARD_MIX_PIECES, "small", store::HEARD_BOTH_PIECES, "turbo"));
     assert!(!due(store::HEARD_BOTH_PIECES, "turbo", store::HEARD_BOTH_PIECES, "turbo"));
-    // Tried from the mix without a better result: only the voice is worth another try.
-    f.db.write(|c| store::set_tried(c, "801", store::HEARD_MIX_PIECES)).unwrap();
+    // Tried from the mix without a better result: only the voice or a
+    // bigger model is worth another try.
+    f.db.write(|c| store::set_tried(c, "801", "small", store::HEARD_MIX_PIECES)).unwrap();
+    assert!(due(store::HEARD_MIX, "small", store::HEARD_MIX_PIECES, "turbo"));
     assert!(!due(store::HEARD_MIX, "small", store::HEARD_MIX_PIECES, "small"));
     assert!(due(store::HEARD_MIX, "small", store::HEARD_BOTH_PIECES, "small"));
 }

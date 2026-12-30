@@ -96,7 +96,10 @@ pub fn both(pieces: &[(u32, u32)], pcm: &[f32], voice: Vec<Segment>, mix: Vec<Se
         tracing::info!(lines, seconds, "few words from the voice alone: the whole mix's are used");
         return whole;
     }
-    lines::keep_sure(better(pieces, voice, quiet::drop_made_up(mix, &quiet)), prompt)
+    let kept = lines::keep_sure(better(pieces, voice.clone(), quiet::drop_made_up(mix, &quiet)), prompt);
+    // Made-up lines from the mix, where the voice has none, can make the
+    // whole song sound made up: the voice's own lines still count.
+    if kept.is_empty() { lines::keep_sure(voice, prompt) } else { kept }
 }
 
 #[cfg(test)]
@@ -133,7 +136,12 @@ mod tests {
         let mix = |sure| (0..10).map(|i| line(i * 6_000, "words nobody ever sang", sure)).collect::<Vec<_>>();
         let got = both(&pieces, &pcm, voice.clone(), mix(0.5), "");
         assert!(voice.iter().all(|v| got.contains(v)), "{got:?}");
-        assert_eq!(both(&pieces, &pcm, voice, mix(0.85), "").len(), 10, "a clear mix with more lines wins");
+        assert_eq!(both(&pieces, &pcm, voice.clone(), mix(0.85), "").len(), 10, "a clear mix with more lines wins");
+        // More of the mix around it than of the voice: the voice still counts.
+        let far = [(0, 10_000), (10_000, 29_000), (29_000, 40_000), (40_000, 70_000)];
+        let voice = vec![line(1_000, "hold on to me and never let me go", 0.95), line(30_000, "hold on tonight till the morning comes around", 0.95)];
+        let got = both(&far, &pcm, voice.clone(), (0..40).map(|i| line(11_000 + i * 1_400, "words nobody ever sang", 0.5)).collect(), "");
+        assert_eq!(got, voice);
     }
 
     #[test]

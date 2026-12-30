@@ -78,11 +78,11 @@ pub fn set_heard(c: &Connection, track_id: &str, heard: i64) -> AppResult<()> {
 
 /// Note that the song was done again this way without a new result, so it
 /// isn't tried the same way again and again.
-pub fn set_tried(c: &Connection, track_id: &str, heard: i64) -> AppResult<()> {
+pub fn set_tried(c: &Connection, track_id: &str, model: &str, heard: i64) -> AppResult<()> {
     c.execute(
-        "INSERT INTO lyrics_auto_tried (track_id, heard) VALUES (?1, ?2)
-         ON CONFLICT (track_id) DO UPDATE SET heard = excluded.heard",
-        params![track_id, heard],
+        "INSERT INTO lyrics_auto_tried (track_id, model, heard) VALUES (?1, ?2, ?3)
+         ON CONFLICT (track_id) DO UPDATE SET model = excluded.model, heard = excluded.heard",
+        params![track_id, model, heard],
     )?;
     Ok(())
 }
@@ -96,26 +96,30 @@ pub fn heard(c: &Connection, track_id: &str) -> AppResult<Option<i64>> {
 /// the last played first. Lyrics the user wrote or edited aren't among
 /// them, nor songs no longer in the library, nor ones a bigger model than
 /// `model` wrote down (its result would win again, here and elsewhere), nor
-/// ones already tried as well as `below` ([`set_tried`]). A transcription from another
+/// ones already tried as well as that ([`set_tried`]). A transcription from another
 /// device is noted as it was heard there (an older build's as the old way).
 pub fn redo_due(c: &Connection, below: i64, model: &str, limit: usize) -> AppResult<Vec<String>> {
     use crate::sync::transcripts::rank;
     let mut st = c.prepare(
         "SELECT h.track_id, h.heard, COALESCE((SELECT u.auto FROM user_lyrics u WHERE u.track_id = h.track_id AND u.auto IS NOT NULL),
                 (SELECT e.model FROM lyrics_auto_empty e WHERE e.track_id = h.track_id)),
-                COALESCE((SELECT r.heard FROM lyrics_auto_tried r WHERE r.track_id = h.track_id), 0)
+                r.model, r.heard
          FROM lyrics_auto_heard h JOIN tracks t ON t.id = h.track_id
+         LEFT JOIN lyrics_auto_tried r ON r.track_id = h.track_id
          WHERE h.heard <> ?1
            AND NOT EXISTS (SELECT 1 FROM user_lyrics u WHERE u.track_id = h.track_id AND u.auto IS NULL)
            AND (EXISTS (SELECT 1 FROM user_lyrics u WHERE u.track_id = h.track_id AND u.auto IS NOT NULL)
                 OR EXISTS (SELECT 1 FROM lyrics_auto_empty e WHERE e.track_id = h.track_id))
          ORDER BY t.last_viewed_at IS NULL, t.last_viewed_at DESC, h.track_id",
     )?;
-    let rows = st.query_map(params![below], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))?;
+    let rows = st.query_map(params![below], |r| {
+        let tried = r.get::<_, Option<String>>(3)?.zip(r.get::<_, Option<i64>>(4)?);
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, tried))
+    })?;
     let mut due = Vec::new();
     for row in rows {
         let (id, heard, by, tried) = row?;
-        if heard_rank(heard) < heard_rank(below) && heard_rank(tried) < heard_rank(below) && rank(&by) <= rank(model) {
+        if heard_rank(heard) < heard_rank(below) && tried.is_none_or(|(m, h)| quality(&m, h) < quality(model, below)) && rank(&by) <= rank(model) {
             due.push(id);
             if due.len() == limit {
                 break;
