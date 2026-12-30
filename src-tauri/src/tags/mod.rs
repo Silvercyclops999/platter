@@ -73,6 +73,10 @@ pub struct FileTags {
     pub custom_status: Option<String>,
     /// The custom tag name this read looked for (upper case); None for Auto.
     pub custom_key: Option<String>,
+    /// Lyrics saved in the file, with their times when it has them (LYRICS,
+    /// SYNCEDLYRICS or UNSYNCEDLYRICS, ID3 USLT, MP4 "©lyr"). Plex doesn't
+    /// read these.
+    pub lyrics: Option<String>,
     /// Credits and release facts for the sleeve notes.
     pub sleeve: sleeve::TagSleeve,
 }
@@ -83,7 +87,11 @@ pub struct FileTags {
 /// 2: album, album artist and year (the library doctor compares them).
 /// 3: STATUS, VERSION and Picard's release status and type.
 /// 4: credits and release facts for the sleeve notes.
-pub const CACHE_VERSION: i64 = 4;
+/// 5: lyrics saved in the file.
+pub const CACHE_VERSION: i64 = 5;
+
+/// Fewer lines than this in a lyrics tag aren't lyrics.
+const LYRICS_MIN_LINES: usize = 4;
 
 const KEYS: &[&str] = &[
     "ARCHIVE_VERSION",
@@ -114,6 +122,10 @@ const KEYS: &[&str] = &[
     "RELEASETYPE",
     "MUSICBRAINZ ALBUM TYPE",
     "MUSICBRAINZ_ALBUMTYPE",
+    "LYRICS",
+    "SYNCEDLYRICS",
+    "UNSYNCEDLYRICS",
+    "UNSYNCED LYRICS",
 ];
 
 impl FileTags {
@@ -196,6 +208,7 @@ impl FileTags {
             "VERSION" => first(&mut self.version_note, v.to_string()),
             "RELEASESTATUS" | "MUSICBRAINZ ALBUM STATUS" | "MUSICBRAINZ_ALBUMSTATUS" => first(&mut self.mb_status, v.to_string()),
             "RELEASETYPE" | "MUSICBRAINZ ALBUM TYPE" | "MUSICBRAINZ_ALBUMTYPE" => first(&mut self.mb_type, v.to_string()),
+            "LYRICS" | "SYNCEDLYRICS" | "UNSYNCEDLYRICS" | "UNSYNCED LYRICS" => self.set_lyrics(v),
             "ALBUMARTIST" | "ALBUM ARTIST" | "ALBUM_ARTIST" => first(&mut self.album_artist, v.to_string()),
             "DATE" | "YEAR" => {
                 if self.year.is_none() {
@@ -210,6 +223,20 @@ impl FileTags {
             _ => {
                 self.sleeve.take(&key, v);
             }
+        }
+    }
+
+    /// Keeps lyrics saved in the file, the ones with times when it has both.
+    /// A line or two isn't lyrics: taggers leave web addresses and "Instrumental" there.
+    fn set_lyrics(&mut self, v: &str) {
+        let Ok(text) = crate::lyrics::user::clean(v) else { return };
+        let Some(l) = crate::lyrics::user::to_lyrics(&text) else { return };
+        if l.lines.iter().filter(|s| !s.trim().is_empty()).count() < LYRICS_MIN_LINES {
+            return;
+        }
+        let timed = |t: &str| crate::lyrics::user::to_lyrics(t).is_some_and(|l| l.synced);
+        if self.lyrics.as_deref().is_none_or(|have| l.synced && !timed(have)) {
+            self.lyrics = Some(text);
         }
     }
 

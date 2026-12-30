@@ -34,7 +34,7 @@ impl Choice {
 
 /// A pick the table takes: a known candidate key shape or "none".
 pub fn valid_pick(p: &str) -> bool {
-    matches!(p, NONE | "user" | "server" | "auto")
+    matches!(p, NONE | "user" | "server" | "file" | "auto")
         || p.strip_prefix("lrclib:").is_some_and(|h| !h.is_empty() && h.len() <= 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 

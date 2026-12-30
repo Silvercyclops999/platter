@@ -659,7 +659,7 @@ export type LyricsOrigin = "user" | "server" | "lrclibExact" | "lrclibSearch" | 
 
 /** One set of lyrics found for a song ("Wrong lyrics?"). */
 export interface LyricsCandidate {
-  /** "user", "server", "auto" or "lrclib:<hash>": what lyricsChoose takes. */
+  /** "user", "server", "file" (saved in the music file), "auto" or "lrclib:<hash>": what lyricsChoose takes. */
   key: string;
   origin: LyricsOrigin;
   source: LyricsSource;
@@ -687,7 +687,7 @@ export interface LyricsCandidates {
 
 /**
  * plex: Plex's own (an agent such as LyricFind); file: a .lrc or .txt next to
- * the song; user: written in Platter; auto: transcribed on this computer and
+ * the song, or saved in the song's own file; user: written in Platter; auto: transcribed on this computer and
  * not edited yet (may be wrong).
  */
 export type LyricsSource = "plex" | "file" | "user" | "lrclib" | "auto";

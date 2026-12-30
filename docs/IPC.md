@@ -1551,8 +1551,8 @@ the call: when the artist or lyrics request fails, that part is just left out.
 
 The expanded now-playing view's lyrics mode and the lyrics button use `lyrics_get`. Sources in order:
 the track's Plex lyrics stream (a sidecar `.lrc` or `.txt` file, or Plex's
-own lyrics), then lyrics the user wrote in the app, then LRCLIB when
-`lyricsLrclib` is on. The user's own lyrics go first instead when they were
+own lyrics), then lyrics saved in the song file's own tags, then lyrics the
+user wrote in the app, then LRCLIB when `lyricsLrclib` is on. The user's own lyrics go first instead when they were
 saved with `prefer` or `lyricsPreferOwn` is on (Plex isn't asked then).
 LRCLIB is asked with
 `/api/get` (artist, title, album, length in seconds); when that finds
@@ -1560,7 +1560,13 @@ nothing, `/api/search` with the artist and title only, taking a result only
 when both match once case, accents and featured artists are folded away
 (synced lyrics within 3 s of the track's length first, then synced within
 10 s, then the closest length; synced lyrics further off keep their words
-without the times). LRCLIB
+without the times). When that finds nothing either, up to three wider
+searches follow: the title without its version, edition and producer notes,
+and the artist's other names (the album artist, and groups the library knows
+them by). A result for another version of the song only counts when
+nothing has the song's own title, and waits until the song was heard singing
+those words, as does one listed under an album artist who isn't credited on
+the song. LRCLIB
 answers are cached in SQLite (`lyrics_cache`): found 30 days, none 7 days.
 A credit naming several artists ("A feat. B", "A & B") is asked again with
 the lead artist alone when it finds nothing, and a compilation's "Various
@@ -1609,6 +1615,14 @@ back with `borrowedTiming: true` and, while `lyricsLiveTiming` is off,
 `synced: false` and no `timed`. A transcription of the song (shown at all)
 goes ahead of them then. `file`, `user` and `auto` lyrics keep their timing.
 
+When a song has a transcription, it is compared with the published lyrics
+that were found. Published words for another version of the song, or ones the
+listening check turned down or wasn't sure of, are shown when what was heard
+says they are this song's words, so real words replace the ones written down
+by ear. If
+the words match but their timing doesn't, they are lined up again as below.
+This works from the saved transcription alone, so a phone does it too.
+
 Lyrics found without timing (or shown unsynced for another version's
 timing) are lined up to the song when it has a transcription: each word the
 transcription heard in order takes its time, the rest are spread between.
@@ -1618,7 +1632,8 @@ unsynced are transcribed like songs without lyrics, so this can happen.
 
 `Lyrics = { synced, lines: string[], timed?: LyricLine[], credit?, source: "plex"|"file"|"user"|"lrclib", borrowedTiming?, timedHere? }`.
 `source` is `file` when the Plex stream is a file next to the song (the
-stream names Plex's local media agent, or no agent), `plex` when an agent
+stream names Plex's local media agent, or no agent) or the words come from
+the song file's own tags (see `docs/TAGGING.md`), `plex` when an agent
 such as LyricFind supplied it, `user` for lyrics written in the app.
 `lines` is the text in file order, `""` marking a break between verses.
 `timed` is there when `synced`: lines in play order, `{ startMs, text, words?: { startMs, text }[] }`,

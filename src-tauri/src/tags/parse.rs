@@ -249,6 +249,7 @@ fn frames(s: &Sparse, start: u64, end: u64, ver: u8, ext: bool, frame_unsync: bo
             b"TDOR" | b"TORY" | b"TOR" => Some(Frame::Text("ORIGINALDATE")),
             b"TIPL" | b"IPLS" | b"IPL" => Some(Frame::Pairs(false)),
             b"TMCL" => Some(Frame::Pairs(true)),
+            b"USLT" | b"ULT" => Some(Frame::Lyrics),
             _ => None,
         };
         if let Some(kind) = kind {
@@ -270,6 +271,7 @@ fn frames(s: &Sparse, start: u64, end: u64, ver: u8, ext: bool, frame_unsync: bo
                     Frame::Ufid => ufid(d, tags),
                     Frame::Text(key) => text_frame(d, key, tags),
                     Frame::Pairs(musicians) => pairs_frame(d, musicians, tags),
+                    Frame::Lyrics => lyrics_frame(d, tags),
                 }
             }
         }
@@ -333,6 +335,8 @@ enum Frame {
     Text(&'static str),
     /// A paired list: TIPL (role, name), or TMCL (instrument, name) when true.
     Pairs(bool),
+    /// USLT: the lyrics.
+    Lyrics,
 }
 
 /// A paired list frame (encoding byte, then role and name values in turn).
@@ -340,6 +344,18 @@ fn pairs_frame(d: &[u8], musicians: bool, tags: &mut FileTags) {
     let Some((&enc, rest)) = d.split_first() else { return };
     let values: Vec<String> = split_terminated(enc, rest).into_iter().map(|v| decode(enc, v)).collect();
     tags.sleeve.pairs(&values, musicians);
+}
+
+/// A lyrics frame: encoding byte, a three-letter language, a description,
+/// then the text.
+fn lyrics_frame(d: &[u8], tags: &mut FileTags) {
+    let (Some(&enc), Some(rest)) = (d.first(), d.get(4..)) else { return };
+    let wide = matches!(enc, 1 | 2);
+    let parts = split_terminated(enc, rest);
+    // The text is what follows the description, whatever zeros it holds.
+    let Some(desc) = parts.first().filter(|_| parts.len() > 1) else { return };
+    let text = &rest[desc.len() + if wide { 2 } else { 1 }..];
+    tags.set("LYRICS", &decode(enc, text));
 }
 
 /// A standard text frame (encoding byte, then one or more values) stored as `key`.
@@ -444,6 +460,13 @@ fn mp4(s: &Sparse, tags: &mut FileTags) -> R<()> {
                         Some(2) => tags.set_explicit(Some(false)),
                         _ => {}
                     }
+                }
+            }
+            b"\xa9lyr" => {
+                if let Some(d) = find_child(s, item.body, item.end, b"data")? {
+                    let v = need(s, d.body, ((d.end - d.body) as usize).min(MAX_BLOCK))?;
+                    let text = String::from_utf8_lossy(v.get(8..).unwrap_or(&[])).into_owned();
+                    tags.set("LYRICS", &text);
                 }
             }
             // Album, album artist and date: plain text in a data child.
