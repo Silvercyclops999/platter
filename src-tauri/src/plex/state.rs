@@ -105,6 +105,9 @@ struct Session {
     cache: DiscoveryCache,
     /// Plex rejected the saved token; waiting for the user to sign in again.
     reauth: bool,
+    /// Which servers have a music library, as looked at while choosing one
+    /// after sign-in (by machine id).
+    music: std::collections::HashMap<String, bool>,
 }
 
 struct Inner {
@@ -155,6 +158,11 @@ struct Inner {
     /// The last look for the account's servers got no list at all (plex.tv
     /// didn't answer and none was saved), so nothing will connect.
     no_list: std::sync::atomic::AtomicBool,
+    /// Why the last sign-in didn't finish, in plain words, until the next try.
+    sign_in_error: Mutex<Option<String>>,
+    /// The account's servers have been looked for since signing in (with
+    /// or without an answer), so an empty list means something.
+    servers_looked: std::sync::atomic::AtomicBool,
 }
 
 /// What's known about the saved Plex sign-in, without waiting.
@@ -174,6 +182,40 @@ const LOOK_AGAIN_GAP: Duration = Duration::from_secs(5);
 /// Longest one health check may take before the loop gives up on it and
 /// tries again: a request that never ends must not stop the checks.
 const TICK_LIMIT: Duration = Duration::from_secs(120);
+
+/// Longest one server is waited on while looking for the one with music
+/// after sign-in; one that takes longer counts as not answering.
+const MUSIC_LOOK_LIMIT: Duration = Duration::from_secs(8);
+
+/// Plain words for "plex.tv didn't answer" while starting a sign-in.
+const PLEX_TV_UNREACHABLE: &str = "Platter couldn't reach plex.tv. Check that you're online, then try again.";
+
+/// Which server to use after a first sign-in with several, from which have
+/// music (`music`, by machine id; servers that didn't answer are left out).
+/// The only one with music; of several with music, the only one the
+/// account owns; with no music found, the only one it owns or the only one
+/// online. Otherwise nobody can tell, so the person picks.
+pub fn pick_server(servers: &[DiscoveredServer], music: &std::collections::HashMap<String, bool>) -> Option<String> {
+    let online: Vec<&DiscoveredServer> = servers.iter().filter(|x| x.presence).collect();
+    let with_music: Vec<&DiscoveredServer> = online.iter().copied().filter(|x| music.get(&x.machine_id) == Some(&true)).collect();
+    let only = |list: Vec<&DiscoveredServer>| (list.len() == 1).then(|| list[0].machine_id.clone());
+    match with_music.len() {
+        1 => only(with_music),
+        n if n > 1 => only(with_music.into_iter().filter(|x| x.owned).collect()),
+        _ => only(online.iter().copied().filter(|x| x.owned).collect()).or_else(|| only(online.clone())),
+    }
+}
+
+/// What a sign-in that didn't finish says, in plain words.
+fn sign_in_error_text(e: &AppError) -> String {
+    match e {
+        AppError::Auth(m) if m.contains("expired") || m.contains("timed out") => {
+            "The sign-in took too long, so plex.tv closed it. Press Sign in with Plex to start again.".into()
+        }
+        AppError::Network(_) | AppError::Server(_) => PLEX_TV_UNREACHABLE.into(),
+        _ => "The sign-in didn't finish. Press Sign in with Plex to try again.".into(),
+    }
+}
 
 /// A connection picked for another server is raced again after this.
 const OTHER_SERVER_TTL: Duration = Duration::from_secs(10 * 60);
@@ -252,6 +294,8 @@ impl PlexState {
                 saved: std::sync::atomic::AtomicU8::new(0),
                 reread_sign_in: std::sync::atomic::AtomicBool::new(cfg!(target_os = "ios")),
                 no_list: std::sync::atomic::AtomicBool::new(false),
+                sign_in_error: Mutex::new(None),
+                servers_looked: std::sync::atomic::AtomicBool::new(false),
             }),
         })
     }
@@ -373,6 +417,7 @@ impl PlexState {
             st.reauth_required = s.reauth;
             st.username = if s.reauth { s.username.clone() } else { None };
             st.avatar = if s.reauth { s.avatar.clone() } else { None };
+            st.sign_in_error = self.inner.sign_in_error.lock().clone();
             return st;
         }
         let server = s.current.as_ref().map(|c| {
@@ -380,6 +425,12 @@ impl PlexState {
                 c.client.is_some(),
                 c.client.as_ref().and_then(PlexClient::connection),
             )
+        });
+        // Nothing to connect to: say why, so the app can show what to do
+        // instead of an empty library.
+        let looked = self.inner.servers_looked.load(std::sync::atomic::Ordering::SeqCst);
+        let problem = (looked && s.current.is_none() && s.servers.is_empty() && !pending).then(|| {
+            if self.inner.no_list.load(std::sync::atomic::Ordering::SeqCst) { "noServerList" } else { "noServers" }.to_string()
         });
         AuthStatus {
             state: AuthState::SignedIn,
@@ -398,6 +449,8 @@ impl PlexState {
                     .is_some_and(|id| s.servers.iter().any(|x| &x.machine_id == id)),
             server,
             reauth_required: false,
+            problem,
+            sign_in_error: None,
         }
     }
 
@@ -405,12 +458,16 @@ impl PlexState {
         let s = self.inner.session.read().await;
         s.servers
             .iter()
-            .map(|srv| match &s.current {
-                Some(c) if c.server.machine_id == srv.machine_id => srv.info(
-                    c.client.is_some(),
-                    c.client.as_ref().and_then(PlexClient::connection),
-                ),
-                _ => srv.info(srv.presence, None),
+            .map(|srv| {
+                let mut info = match &s.current {
+                    Some(c) if c.server.machine_id == srv.machine_id => srv.info(
+                        c.client.is_some(),
+                        c.client.as_ref().and_then(PlexClient::connection),
+                    ),
+                    _ => srv.info(srv.presence, None),
+                };
+                info.has_music = s.music.get(&srv.machine_id).copied();
+                info
             })
             .collect()
     }
@@ -804,6 +861,24 @@ impl PlexState {
         }
     }
 
+    /// Someone pressed Try again: with no server connected yet, ask plex.tv
+    /// for the servers again (a list that never came, or servers that were
+    /// all off); else check the server now.
+    pub async fn check_now(&self) {
+        let token = {
+            let s = self.inner.session.read().await;
+            s.current.is_none().then(|| s.account.clone()).flatten()
+        };
+        if let Some(token) = token {
+            if let Err(e) = self.refresh_and_pick(&token).await {
+                tracing::info!(kind = e.kind(), "Try again: still no server list");
+            }
+            return;
+        }
+        self.reconnect().await;
+        self.recheck();
+    }
+
     /// The computer woke from sleep or its network changed: reopen the
     /// notification socket (it is likely dead) and ping now.
     pub async fn reconnect(&self) {
@@ -920,14 +995,22 @@ impl PlexState {
         F: FnOnce(&str) -> AppResult<()>,
     {
         self.cancel_sign_in();
-        let pin: Pin = self.inner.tv.create_pin().await?;
+        *self.inner.sign_in_error.lock() = None;
+        let pin: Pin = self.inner.tv.create_pin().await.map_err(|e| match e {
+            AppError::Network(_) | AppError::Server(_) => AppError::Network(PLEX_TV_UNREACHABLE.into()),
+            e => e,
+        })?;
         let auth_url = self.inner.tv.auth_url(&pin);
         let (tx, rx) = watch::channel(false);
         *self.inner.pin_cancel.lock() = Some(tx);
-        if let Err(e) = open(&auth_url) {
-            // Not fatal: the UI shows the code + URL as a fallback.
-            tracing::warn!(kind = e.kind(), "could not open the browser");
-        }
+        let opened = match open(&auth_url) {
+            Ok(()) => true,
+            Err(e) => {
+                // Not fatal: the UI says to open the link by hand.
+                tracing::warn!(kind = e.kind(), "could not open the browser");
+                false
+            }
+        };
         self.emit_auth().await;
         let me = self.clone();
         let pin_id = pin.id.clone();
@@ -936,13 +1019,16 @@ impl PlexState {
             *me.inner.pin_cancel.lock() = None;
             match result {
                 Ok(token) => {
+                    // A server list that didn't come is shown as its own
+                    // screen (`problem`), and tried again by itself.
                     if let Err(e) = me.complete_sign_in(token).await {
-                        me.toast("error", format!("Sign-in failed: {e}"));
+                        tracing::warn!(kind = e.kind(), "sign-in: finished, but the servers couldn't be loaded");
                     }
                 }
                 Err(e) if auth::is_cancelled(&e) => {}
                 Err(e) => {
-                    me.toast("error", e.to_string());
+                    tracing::info!(kind = e.kind(), "sign-in didn't finish");
+                    *me.inner.sign_in_error.lock() = Some(sign_in_error_text(&e));
                 }
             }
             me.emit_auth().await;
@@ -951,6 +1037,7 @@ impl PlexState {
             code: pin.code,
             auth_url,
             expires_at: pin.expires_at,
+            opened,
         })
     }
 
@@ -1037,6 +1124,7 @@ impl PlexState {
                 return Err(AppError::Auth("Please sign in again.".into()));
             }
             Err(e) => {
+                self.inner.servers_looked.store(true, std::sync::atomic::Ordering::SeqCst);
                 self.emit_auth().await;
                 return Err(e);
             }
@@ -1054,6 +1142,7 @@ impl PlexState {
                 let _ = s.cache.save(&self.inner.data_dir);
             }
         }
+        self.inner.servers_looked.store(true, std::sync::atomic::Ordering::SeqCst);
         let pick = match &previous {
             Some(id) if servers.iter().any(|x| &x.machine_id == id) => Some(id.clone()),
             Some(_) if !from_cache => {
@@ -1073,6 +1162,9 @@ impl PlexState {
                 }
             }
             _ if servers.len() == 1 => Some(servers[0].machine_id.clone()),
+            // Several and none chosen yet (a first sign-in): pick the one
+            // with the music instead of asking, when that settles it.
+            None if !from_cache && !self.offline_by_choice() => self.choose_by_music(&servers, token).await,
             _ => None,
         };
         match pick {
@@ -1084,6 +1176,41 @@ impl PlexState {
         }
     }
 
+    /// Look at which of the account's servers have a music library (all at
+    /// once, each for at most [`MUSIC_LOOK_LIMIT`]), keep the answers for the
+    /// server list, and say which one to use, if the answers settle it.
+    async fn choose_by_music(&self, servers: &[DiscoveredServer], account: &Token) -> Option<String> {
+        let looks = servers.iter().filter(|x| x.presence).map(|srv| async move {
+            let found = tokio::time::timeout(MUSIC_LOOK_LIMIT, self.has_music(srv, account)).await.ok().flatten();
+            (srv.machine_id.clone(), found)
+        });
+        let found: std::collections::HashMap<String, bool> = futures::future::join_all(looks)
+            .await
+            .into_iter()
+            .filter_map(|(id, f)| f.map(|f| (id, f)))
+            .collect();
+        let pick = pick_server(servers, &found);
+        tracing::info!(
+            servers = servers.len(),
+            with_music = found.values().filter(|m| **m).count(),
+            picked = pick.is_some(),
+            "sign-in: looked for the server with the music"
+        );
+        self.inner.session.write().await.music = found;
+        pick
+    }
+
+    /// Whether a server has a music library: `None` when it couldn't be
+    /// reached or didn't answer.
+    async fn has_music(&self, server: &DiscoveredServer, account: &Token) -> Option<bool> {
+        let probe = self.race_among(server, &server.connections, false).await?;
+        let token = server.access_token.clone().unwrap_or_else(|| account.clone());
+        let client = PlexClient::new(&probe.uri, token, self.inner.identity.clone(), Some(probe.kind))
+            .ok()?
+            .with_server(&server.machine_id);
+        client.music_sections().await.ok().map(|m| !m.is_empty())
+    }
+
     pub async fn sign_out(&self) -> AppResult<()> {
         self.cancel_sign_in();
         self.sign_out_inner("").await;
@@ -1092,6 +1219,7 @@ impl PlexState {
 
     async fn sign_out_inner(&self, reason: &str) {
         self.stop_background();
+        self.inner.servers_looked.store(false, std::sync::atomic::Ordering::SeqCst);
         let _ = self.inner.store.delete(ACCOUNT_TOKEN);
         let _ = self.inner.store.delete(SERVER_TOKEN);
         self.set_saved(SavedSignIn::None);
@@ -2769,5 +2897,227 @@ mod tests {
         let src = crate::tags::commands::PlexParts(st.clone()).part(&track, "/library/parts/9/1/file.flac").await.unwrap();
         assert_eq!(src.url, format!("{}/library/parts/9/1/file.flac", m2.uri()));
         st.sign_out().await.unwrap();
+    }
+
+    // ---- first setup ------------------------------------------------------
+
+    /// A server with only a film library: it answers, but has no music.
+    async fn pms_without_music(machine: &str) -> MockServer {
+        let s = MockServer::builder().start().await;
+        Mock::given(method("GET"))
+            .and(path("/identity"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "MediaContainer": {"machineIdentifier": machine, "version": "1.43.4"}
+            })))
+            .mount(&s)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/library/sections"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "MediaContainer": {"Directory": [{"key": "1", "type": "movie", "title": "Films"}]}
+            })))
+            .mount(&s)
+            .await;
+        s
+    }
+
+    fn shared(mut r: serde_json::Value, name: &str) -> serde_json::Value {
+        r["owned"] = serde_json::json!(false);
+        r["name"] = serde_json::json!(name);
+        r
+    }
+
+    fn discovered(id: &str, owned: bool, online: bool) -> DiscoveredServer {
+        DiscoveredServer {
+            machine_id: id.into(),
+            name: id.into(),
+            owned,
+            presence: online,
+            version: None,
+            connections: vec![],
+            access_token: None,
+        }
+    }
+
+    #[test]
+    fn the_server_to_use_is_the_one_with_the_music() {
+        let music = |l: &[(&str, bool)]| l.iter().map(|(k, v)| (k.to_string(), *v)).collect::<std::collections::HashMap<_, _>>();
+        let mine = discovered("mine", true, true);
+        let friend = discovered("friend", false, true);
+        let other = discovered("other", false, true);
+        // A friend's music beats your own film server.
+        assert_eq!(pick_server(&[mine.clone(), friend.clone()], &music(&[("mine", false), ("friend", true)])).as_deref(), Some("friend"));
+        // Music on both: your own.
+        assert_eq!(pick_server(&[mine.clone(), friend.clone()], &music(&[("mine", true), ("friend", true)])).as_deref(), Some("mine"));
+        // Music on two friends' servers and none of your own: you choose.
+        assert_eq!(pick_server(&[friend.clone(), other.clone()], &music(&[("friend", true), ("other", true)])), None);
+        // Nothing answered: your own server, if you have one.
+        assert_eq!(pick_server(&[mine.clone(), friend.clone()], &music(&[])).as_deref(), Some("mine"));
+        assert_eq!(pick_server(&[friend.clone(), other.clone()], &music(&[])), None);
+        // An offline server never counts, so the only one online is it.
+        let off = discovered("off", true, false);
+        assert_eq!(pick_server(&[off.clone(), friend.clone()], &music(&[])).as_deref(), Some("friend"));
+        assert_eq!(pick_server(&[off, discovered("off2", false, false)], &music(&[])), None);
+    }
+
+    #[test]
+    fn a_sign_in_that_did_not_finish_is_said_plainly() {
+        let ran_out = sign_in_error_text(&AppError::Auth("The sign-in code expired. Try again.".into()));
+        assert!(ran_out.contains("took too long"), "{ran_out}");
+        let timed_out = sign_in_error_text(&AppError::Auth("Sign-in timed out. Try again.".into()));
+        assert_eq!(timed_out, ran_out);
+        assert_eq!(sign_in_error_text(&AppError::Network("Couldn't connect.".into())), PLEX_TV_UNREACHABLE);
+        assert!(!sign_in_error_text(&AppError::Internal("boom".into())).contains("boom"), "no internals on the screen");
+    }
+
+    #[tokio::test]
+    async fn a_first_sign_in_with_several_servers_connects_to_the_one_with_music() {
+        let films = pms_without_music("m1").await;
+        let music = pms("m2", true).await;
+        let tv = plex_tv(serde_json::json!([resource("m1", &films.uri()), shared(resource("m2", &music.uri()), "Friend's Music")])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        store.set(ACCOUNT_TOKEN, &Token::new(ACCT).unwrap()).unwrap();
+        let (st, _rec) = state(dir.path(), &tv.uri(), store);
+        let a = st.restore().await.unwrap();
+        assert!(!a.needs_server_pick, "nothing to ask");
+        assert_eq!(st.machine_id().await.as_deref(), Some("m2"));
+        let list = st.servers().await;
+        let has = |id: &str| list.iter().find(|s| s.machine_id == id).unwrap().has_music;
+        assert_eq!(has("m1"), Some(false));
+        assert_eq!(has("m2"), Some(true));
+        st.sign_out().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn music_on_several_servers_picks_your_own() {
+        let theirs = pms("m1", true).await;
+        let mine = pms("m2", true).await;
+        let tv = plex_tv(serde_json::json!([shared(resource("m1", &theirs.uri()), "Friend's Music"), resource("m2", &mine.uri())])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        store.set(ACCOUNT_TOKEN, &Token::new(ACCT).unwrap()).unwrap();
+        let (st, _rec) = state(dir.path(), &tv.uri(), store);
+        st.restore().await.unwrap();
+        assert_eq!(st.machine_id().await.as_deref(), Some("m2"));
+        st.sign_out().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn two_friends_servers_with_music_still_ask() {
+        let a = pms("m1", true).await;
+        let b = pms("m2", true).await;
+        let tv = plex_tv(serde_json::json!([shared(resource("m1", &a.uri()), "Sam"), shared(resource("m2", &b.uri()), "Alex")])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        store.set(ACCOUNT_TOKEN, &Token::new(ACCT).unwrap()).unwrap();
+        let (st, _rec) = state(dir.path(), &tv.uri(), store);
+        let status = st.restore().await.unwrap();
+        assert!(status.needs_server_pick);
+        assert_eq!(status.problem, None);
+        assert!(st.servers().await.iter().all(|s| s.has_music == Some(true)), "the list says both have music");
+        st.sign_out().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_account_with_no_server_says_so() {
+        let tv = plex_tv(serde_json::json!([])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        store.set(ACCOUNT_TOKEN, &Token::new(ACCT).unwrap()).unwrap();
+        let (st, _rec) = state(dir.path(), &tv.uri(), store);
+        let a = st.restore().await.unwrap();
+        assert_eq!(a.state, AuthState::SignedIn);
+        assert!(!a.needs_server_pick);
+        assert_eq!(a.problem.as_deref(), Some("noServers"));
+        // Signing out clears it: the sign-in screen has nothing to explain.
+        st.sign_out().await.unwrap();
+        assert_eq!(st.auth_status().await.problem, None);
+    }
+
+    #[tokio::test]
+    async fn plex_tv_not_answering_after_sign_in_says_so_and_try_again_recovers() {
+        let server = pms("m1", true).await;
+        let tv = MockServer::builder().start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v2/resources"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&tv)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        store.set(ACCOUNT_TOKEN, &Token::new(ACCT).unwrap()).unwrap();
+        let (st, _rec) = state(dir.path(), &tv.uri(), store);
+        let _ = st.restore().await;
+        let a = st.auth_status().await;
+        assert_eq!(a.state, AuthState::SignedIn);
+        assert_eq!(a.problem.as_deref(), Some("noServerList"));
+        // plex.tv answers again; Try again connects.
+        Mock::given(method("GET"))
+            .and(path("/api/v2/resources"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([resource("m1", &server.uri())])))
+            .with_priority(1)
+            .mount(&tv)
+            .await;
+        st.check_now().await;
+        let a = st.auth_status().await;
+        assert_eq!(a.problem, None);
+        assert_eq!(a.server.map(|s| s.machine_id).as_deref(), Some("m1"));
+        st.sign_out().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_runs_out_says_so_on_the_sign_in_screen() {
+        let tv = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v2/pins"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": 1, "code": "C"})))
+            .mount(&tv)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v2/pins/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": 1, "code": "C"})))
+            .mount(&tv)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (st, rec) = state(dir.path(), &tv.uri(), Arc::new(MemoryStore::new()));
+        st.start_sign_in_with(|_| Ok(()), Duration::from_millis(10), Duration::from_millis(80)).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while st.auth_status().await.state == AuthState::Pending && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let a = st.auth_status().await;
+        assert_eq!(a.state, AuthState::SignedOut);
+        assert!(a.sign_in_error.as_deref().is_some_and(|e| e.contains("took too long")), "{a:?}");
+        assert!(rec.toasts().is_empty(), "said on the screen, not in a toast nobody sees there");
+        // The next try starts clean.
+        st.start_sign_in_with(|_| Ok(()), Duration::from_millis(10), Duration::from_secs(60)).await.unwrap();
+        assert_eq!(st.auth_status().await.sign_in_error, None);
+        st.cancel_sign_in();
+    }
+
+    #[tokio::test]
+    async fn plex_tv_out_of_reach_when_signing_in_is_said_plainly() {
+        let tv = MockServer::builder().start().await;
+        let uri = tv.uri();
+        drop(tv);
+        let dir = tempfile::tempdir().unwrap();
+        let (st, _rec) = state(dir.path(), &uri, Arc::new(MemoryStore::new()));
+        let e = st.start_sign_in_with(|_| Ok(()), Duration::from_millis(10), Duration::from_secs(5)).await.unwrap_err();
+        assert_eq!(e.kind(), "network");
+        assert!(e.to_string().ends_with(PLEX_TV_UNREACHABLE), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_would_not_open_is_reported() {
+        let tv = plex_tv(serde_json::json!([])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (st, _rec) = state(dir.path(), &tv.uri(), Arc::new(MemoryStore::new()));
+        let pin = st
+            .start_sign_in_with(|_| Err(AppError::Internal("no browser".into())), Duration::from_secs(60), Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(!pin.opened);
+        st.cancel_sign_in();
     }
 }

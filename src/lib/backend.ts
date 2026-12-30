@@ -351,6 +351,8 @@ export interface Backend {
   authSignOut(): Promise<void>;
   serversList(): Promise<ServerInfo[]>;
   serverSelect(machineId: string): Promise<void>;
+  /** Try Plex again now: the server list if none came, else the server. */
+  serverCheckNow(): Promise<void>;
   /** The account's Plex Home users (empty when it isn't a Home). */
   homeUsers(): Promise<HomeUsers>;
   /** Switch to a Home user, with their PIN when they have one. The app restarts as them. */
@@ -1469,6 +1471,7 @@ export function createTauriBackend(): Backend {
     authSignOut: () => call("auth_sign_out"),
     serversList: () => call("servers_list"),
     serverSelect: (machineId) => call("server_select", { machineId }),
+    serverCheckNow: () => call("server_check_now"),
     homeUsers: () => call("home_users"),
     homeSwitch: (uuid, pin) => call("home_switch", { uuid, pin: pin ?? null }),
     homeRememberSet: (on) => call("home_remember_set", { on }),

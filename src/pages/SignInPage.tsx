@@ -9,6 +9,7 @@ import { Logo } from "../shell/Logo";
 import { WindowBar } from "../shell/TopBar";
 import { useUi } from "../stores/ui";
 import { AddServerFlow, type AddressKind } from "./AddServer";
+import { serverNote, serverOrder, signInStartError } from "../lib/serverList";
 
 /** Welcome screen: Sign in with Plex → PIN code → waiting / cancel, or add a Jellyfin, Navidrome or other Subsonic server. */
 export function SignInPage({ onBack }: { onBack?: () => void } = {}) {
@@ -31,7 +32,7 @@ export function SignInPage({ onBack }: { onBack?: () => void } = {}) {
     try {
       setPin(await backend.authStart());
     } catch (e) {
-      setError((e as AppError).message ?? "Couldn't reach plex.tv");
+      setError(signInStartError(e));
     } finally {
       setBusy(false);
     }
@@ -100,7 +101,11 @@ export function SignInPage({ onBack }: { onBack?: () => void } = {}) {
           </>
         ) : (
           <>
-            <p className="welcome__lead">We opened plex.tv in your browser. Sign in there and approve Platter.</p>
+            <p className="welcome__lead">
+              {pin?.opened === false
+                ? "Platter couldn't open your browser. Copy the sign-in link, open it in your browser, and approve Platter there."
+                : "We opened plex.tv in your browser. Sign in there and approve Platter."}
+            </p>
             <p className="welcome__waiting" role="status">
               <span className="welcome__pulse" aria-hidden="true" />
               Waiting for you to approve Platter on plex.tv…
@@ -127,9 +132,9 @@ export function SignInPage({ onBack }: { onBack?: () => void } = {}) {
             </div>
           </>
         )}
-        {error && (
+        {(error ?? (!pending && !other ? auth?.signInError : null)) && (
           <p className="welcome__error" role="alert">
-            {error}
+            {error ?? auth?.signInError}
           </p>
         )}
       </div>
@@ -143,8 +148,19 @@ export function ServerPickPage() {
   const [servers, setServers] = useState<ServerInfo[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
-    backend.serversList().then(setServers, (e: AppError) => setErr(e.message));
+    backend.serversList().then((l) => setServers(serverOrder(l)), (e: AppError) => setErr(e.message));
   }, []);
+  const noneOnline = !!servers && servers.length > 0 && !servers.some((s) => s.online);
+  const [looking, setLooking] = useState(false);
+  const lookAgain = () => {
+    setLooking(true);
+    setErr(null);
+    backend
+      .serverCheckNow()
+      .then(() => backend.serversList())
+      .then((l) => setServers(serverOrder(l)), (e: AppError) => setErr(e.message))
+      .finally(() => setLooking(false));
+  };
   return (
     <div className="welcome">
       <WindowBar />
@@ -154,7 +170,9 @@ export function ServerPickPage() {
         <p className="welcome__lead">
           {accessRemoved
             ? "You no longer have access to this server. Pick another one."
-            : "Pick the Plex server that has your music."}
+            : noneOnline
+              ? "None of your Plex servers can be reached right now. Turn on the computer that runs Plex, and it shows up here."
+              : "Pick the Plex server that has your music. You can change it later in Settings."}
         </p>
         <ul className="server-list">
           {servers
@@ -167,7 +185,10 @@ export function ServerPickPage() {
                     onClick={() => backend.serverSelect(s.machineId).catch((e: AppError) => setErr(e.message))}
                   >
                     <Server size={20} aria-hidden="true" />
-                    <span className="server-item__name">{s.name}</span>
+                    <span className="server-item__text">
+                      <span className="server-item__name">{s.name}</span>
+                      <span className="server-item__note">{serverNote(s)}</span>
+                    </span>
                     <span className={`server-item__state ${s.online ? "is-online" : ""}`}>{s.online ? "Online" : "Offline"}</span>
                   </button>
                 </li>
@@ -178,6 +199,11 @@ export function ServerPickPage() {
                 </li>
               ))}
         </ul>
+        {noneOnline && (
+          <Button variant="secondary" onClick={lookAgain} disabled={looking}>
+            {looking ? "Looking…" : "Look again"}
+          </Button>
+        )}
         {err && (
           <p className="welcome__error" role="alert">
             {err}

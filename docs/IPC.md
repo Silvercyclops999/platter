@@ -43,13 +43,26 @@ the URL.
 | Command | Args | Returns |
 | --- | --- | --- |
 | `auth_status` | – | `AuthStatus` |
-| `auth_start` | – | `PinInfo { code, authUrl, expiresAt }` (also opens the browser) |
+| `auth_start` | – | `PinInfo { code, authUrl, expiresAt, opened }` (also opens the browser; `opened` is false when it couldn't) |
 | `auth_cancel` | – | – |
 | `auth_sign_out` | – | – |
 | `servers_list` | – | `ServerInfo[]` |
 | `server_select` | `{ machineId }` | – |
+| `server_check_now` | – | – (asks plex.tv for the servers again if none came, else checks the server now) |
 
-`AuthStatus = { state: "signedOut" | "pending" | "signedIn", username?, avatar?, server?: ServerInfo, needsServerPick: bool, reauthRequired: bool }`
+`AuthStatus = { state: "signedOut" | "pending" | "signedIn", username?, avatar?, server?: ServerInfo, needsServerPick: bool, reauthRequired: bool, problem?: "noServers" | "noServerList", signInError?: string }`
+
+`problem` is set when signed in with nothing to connect to: the account has
+no Plex server of its own or shared with it (`noServers`), or plex.tv didn't
+answer so the list isn't known (`noServerList`, tried again by itself).
+`signInError` says in plain words why the last sign-in didn't finish (the
+code ran out, plex.tv out of reach) until the next try.
+
+With several servers and none chosen yet, the core looks at which have a
+music library (each for at most 8 seconds) and connects by itself when that
+settles it: the only one with music, else the one of those the account owns.
+`ServerInfo.hasMusic` carries what it found, for the list when it still has
+to ask.
 
 `avatar` is the Plex account's profile picture as an art path
 (`/ext/https://plex.tv/users/<id>/avatar?c=<n>`), served by the `art`

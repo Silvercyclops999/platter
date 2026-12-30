@@ -29,6 +29,8 @@ const ServerPickPage = lazy(() => import("./pages/SignInPage").then((m) => ({ de
 const PhoneShell = lazy(() => import("./phone/PhoneShell").then((m) => ({ default: m.PhoneShell })));
 const PhoneSignIn = lazy(() => import("./phone/PhoneSignIn").then((m) => ({ default: m.PhoneSignIn })));
 const PhoneServerPick = lazy(() => import("./phone/PhoneSignIn").then((m) => ({ default: m.PhoneServerPick })));
+const SetupProblemPage = lazy(() => import("./pages/SetupProblem").then((m) => ({ default: m.SetupProblemPage })));
+const PhoneSetupProblem = lazy(() => import("./phone/PhoneSignIn").then((m) => ({ default: m.PhoneSetupProblem })));
 
 // Only the miniplayer window needs it.
 const Miniplayer = lazy(() => import("./shell/Miniplayer").then((m) => ({ default: m.Miniplayer })));
@@ -123,6 +125,10 @@ function MainApp() {
     const onBack = auth.reauthRequired || otherServer ? () => useUi.getState().setSignInOpen(false) : undefined;
     page = isPhone ? <PhoneSignIn onBack={onBack} /> : <SignInPage onBack={onBack} />;
   } else if (auth?.needsServerPick) page = isPhone ? <PhoneServerPick /> : <ServerPickPage />;
+  // Signed in with nothing to connect to (no server on the account, or
+  // plex.tv not answering): say so instead of an empty library. Another
+  // kind of server already carries the library, so it doesn't apply then.
+  else if (auth?.state === "signedIn" && auth.problem && !otherServer) page = isPhone ? <PhoneSetupProblem /> : <SetupProblemPage />;
   else page = isPhone ? <PhoneShell /> : <AppShell />;
   return (
     <>

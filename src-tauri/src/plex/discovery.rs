@@ -150,6 +150,7 @@ impl DiscoveredServer {
             online,
             version: self.version.clone(),
             connection,
+            has_music: None,
         }
     }
 }

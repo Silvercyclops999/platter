@@ -275,7 +275,7 @@ describe("Settings > Bridge", () => {
       render(<BridgeSettings />);
       const v = await screen.findByTestId("bridge-version");
       expect(v).toHaveTextContent(
-        "The Bridge is out of date. Update it on your server.",
+        "The Bridge is out of date. On your server's Docker page, press Update next to platter-bridge. Its links and settings stay.",
       );
       await user.click(within(v).getByRole("button", { name: "How to update" }));
       await waitFor(() => expect(mock.helpLinksOpened).toEqual([BRIDGE_UPDATE_DOCS]));
