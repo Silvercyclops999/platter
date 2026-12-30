@@ -194,8 +194,7 @@ describe("Settings, Music servers", () => {
 
   it("lists Plex and Jellyfin, the primary marked, and makes another primary", async () => {
     const user = userEvent.setup();
-    const { row, list } = await serversRow();
-    expect(within(row).getByText("2 servers")).toBeInTheDocument();
+    const { list } = await serversRow();
     const items = within(list).getAllByRole("listitem").filter((li) => li.classList.contains("library-source"));
     expect(items[0]).toHaveTextContent("Primary");
     expect(items[1]).toHaveTextContent("Jellyfin, signed in as me");

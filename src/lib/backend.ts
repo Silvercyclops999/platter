@@ -947,7 +947,7 @@ export interface Backend {
   /** Get a followed artist's new albums through Lidarr, or just show them; resolves to the whole list. */
   followJustShow(id: string, justShow: boolean): Promise<FollowedArtist[]>;
   whatsNew(): Promise<WhatsNew>;
-  /** What's New was seen: its items stop being new. */
+  /** What's new was seen: its items stop being new. */
   whatsNewSeen(): Promise<void>;
   listenState(): Promise<ListenView>;
   /** Host a listening session; the view carries the first invite. */

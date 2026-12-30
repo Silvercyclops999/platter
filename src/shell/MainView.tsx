@@ -125,7 +125,7 @@ const PAGE_LABELS: Partial<Record<Route["name"], string>> = {
   liked: "Liked Songs",
   settings: "Settings",
   recents: "Recents",
-  whatsNew: "What's New",
+  whatsNew: "What's new",
   releaseRadar: "Release radar",
   newToYou: "New to you",
   onThisDay: "On this day",
@@ -261,7 +261,7 @@ export function Page({ route }: { route: Route }) {
       return <LibraryPage key="archive" tab="albums" archive />;
     case "downloads":
       // On a computer, downloads are managed in Settings.
-      return <SettingsPage section="Downloads and devices" />;
+      return <SettingsPage key="downloads" section="Downloads and devices" />;
     case "lyrics":
       // Never pushed: the router opens the expanded view in lyrics mode instead.
       return null;

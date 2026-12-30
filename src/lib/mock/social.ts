@@ -1,5 +1,5 @@
 /**
- * Mock friend activity, follows, What's New and listening sessions.
+ * Mock friend activity, follows, What's new and listening sessions.
  * Invented people and fixture music only.
  *
  * Test hooks: `access` ("ok", "notAdmin", "offline"), `failNextJoin`,
@@ -63,7 +63,7 @@ export class MockSocial {
   extraFriends: FriendActivity[] = [];
   failNextJoin: string | null = null;
   private follows: FollowedArtist[] = [];
-  /** Albums already seen on What's New. */
+  /** Albums already seen on What's new. */
   private seen = new Set<string>();
   private extra: string[] = [];
   private listen: ListenView = { ...NONE };

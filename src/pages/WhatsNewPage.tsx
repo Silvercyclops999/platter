@@ -119,13 +119,13 @@ export function WhatsNewPage() {
 
   return (
     <div className="page-pad whats-new">
-      <h1 className="page-title">What's New</h1>
+      <h1 className="page-title">What's new</h1>
       <p className="whats-new__lede">
         {data && !data.following
           ? "New in your library. Follow artists to see only their releases here."
           : "The latest releases from artists you follow."}
       </p>
-      {error && <LoadError what="What's New" error={error} onRetry={() => setAttempt((n) => n + 1)} inline />}
+      {error && <LoadError what="What's new" error={error} onRetry={() => setAttempt((n) => n + 1)} inline />}
       {!data && !error && (
         <ul className="release-list" aria-hidden="true">
           {[0, 1, 2].map((i) => (

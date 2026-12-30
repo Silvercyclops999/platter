@@ -71,7 +71,7 @@ export function MoreText({ title, text, learn }: { title: string; text: string; 
       </button>
       <span id={id} ref={pop} role="note" className="setting-more__pop" hidden={!open} style={shift ? { transform: `translateX(${shift}px)` } : undefined}>
         {text}
-        {learn && <span className="setting-more__learn">{learn}</span>}
+        {learn && <> {learn}</>}
       </span>
     </span>
   );

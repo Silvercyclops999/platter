@@ -72,7 +72,7 @@ export function useMixSwitch(id: string, sorted: boolean, toCustom: () => void) 
   return { mixed, toggle, dialog };
 }
 
-/** Your own playlist: the Mix pill under the action row. */
+/** Your own playlist: the Mix pill in the action row. */
 export const MIX_TIP = "Transitions between songs";
 
 export function MixPill({ mixed, onToggle }: { mixed: boolean; onToggle: () => void }) {

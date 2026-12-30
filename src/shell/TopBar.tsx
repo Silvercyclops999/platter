@@ -374,7 +374,7 @@ export function OfflineIndicator() {
   );
 }
 
-/** The bell: opens What's New, with a dot for unseen releases. */
+/** The bell: opens What's new, with a dot for unseen releases. */
 export function WhatsNewButton() {
   const on = useCurrentEntry().route.name === "whatsNew";
   const announce = useSettings((s) => s.settings?.whatsNewAnnouncements !== false);
@@ -388,11 +388,11 @@ export function WhatsNewButton() {
   const dot = (announce && unseen > 0) || asked > 0;
   const said = [announce && unseen > 0 ? `${unseen} new` : null, asked > 0 ? `${asked} ${asked === 1 ? "request" : "requests"} waiting` : null].filter(Boolean).join(", ");
   return (
-    <Tooltip label="What's New" placement="bottom">
+    <Tooltip label="What's new" placement="bottom">
       <button
         type="button"
         className={`topbar__social ${on ? "is-active" : ""}`}
-        aria-label={dot ? `What's New, ${said}` : "What's New"}
+        aria-label={dot ? `What's new, ${said}` : "What's new"}
         aria-current={on ? "page" : undefined}
         onClick={() => nav.go({ name: "whatsNew" })}
       >

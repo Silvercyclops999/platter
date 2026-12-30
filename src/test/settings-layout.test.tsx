@@ -240,6 +240,13 @@ describe("pages", () => {
     }
   });
 
+  it("opened at a section, it goes there and lights it in the nav", async () => {
+    render(<SettingsPage section="Downloads and devices" />);
+    expect(await screen.findByRole("heading", { level: 2, name: "Downloads and devices" })).toHaveFocus();
+    const navEl = screen.getByRole("navigation", { name: "Settings sections" });
+    expect(within(navEl).getByRole("button", { name: "Downloads and devices" })).toHaveAttribute("aria-current", "true");
+  });
+
   it("a link to a row opens its page, with its More open", async () => {
     act(() => useRouter.getState().navigate({ name: "settings", row: "showSoundMap" }));
     const { unmount } = render(<SettingsPage />);

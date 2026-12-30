@@ -26,13 +26,6 @@ export function serverLine(s: SavedServer): string {
   return s.user ? `${KIND[s.kind]}, signed in as ${s.user}` : KIND[s.kind];
 }
 
-/** How many servers, for the row's control. */
-export function ServerCount() {
-  const servers = useApp((s) => s.servers);
-  if (!servers) return <Skeleton width={80} height={20} />;
-  return <span className="library-count">{servers.length === 1 ? "1 server" : `${servers.length} servers`}</span>;
-}
-
 function Libraries({ server }: { server: SavedServer }) {
   const [libs, setLibs] = useState<ServerLibrary[] | null>(null);
   const [error, setError] = useState<string | null>(null);

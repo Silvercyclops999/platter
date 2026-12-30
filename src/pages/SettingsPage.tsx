@@ -63,7 +63,7 @@ import { DISCOGS_TOKEN_DESCRIPTION, DiscogsImportControl, DiscogsTokenControl, d
 import { FolderKeywords, ReleaseStatusTag, ReleaseStatusValues } from "./ArchiveSettings";
 import { COVER_PX_OPTIONS, DoctorChecksList, DoctorNote } from "./DoctorSettings";
 import { AcoustIdKeyControl, SOUND_ID_DESCRIPTION, SOUND_ID_SCOPE_OPTIONS, soundIdNote, useSoundIdStatus } from "./SoundIdSettings";
-import { ServerCount, ServerList } from "./ServerSettings";
+import { ServerList } from "./ServerSettings";
 import { InfoKeyControl, keyNote, useInfoKeys } from "./ArtistInfoSettings";
 import { FeedNote, FeedPortField, useFeedStatus } from "./FeedSettings";
 import { CrossfadeControl, EqEditor, PreampControl } from "./AudioSettings";
@@ -1304,7 +1304,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       title: "Servers and libraries",
       description: "Where your music comes from. Turn on the libraries you want.",
       more: "Every music server you can reach, your own and ones shared with you, each with its libraries. Add a Plex, Jellyfin, Navidrome or other Subsonic server, and choose the primary one. Music on more than one server shows once and plays from the best copy, and the sidebar lets you look at one server or all of them. Which libraries are on is for this device only. Each server's sign-in stays in this computer's keychain. Jellyfin and Plex passwords are never kept; a Subsonic server needs its API key or password on every request, so that one is kept there too. Use an API key where the server offers one.",
-      control: () => <ServerCount />,
+      control: () => null,
       block: () => <ServerList />,
     },
     ...(hasSubsonic
@@ -2862,7 +2862,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       group: "Share my music",
       title: "Albums a week for Straight away",
       description: "Past this, their requests wait for your yes.",
-      more: "Someone set to Straight away gets this many albums a week without asking. After that their requests wait on What's New for your yes, like everyone else's.",
+      more: "Someone set to Straight away gets this many albums a week without asking. After that their requests wait on What's new for your yes, like everyone else's.",
       shown: s?.requestsFromOthers !== false,
       control: (ids) => select(s, (x) => String(x.requestWeeklyLimit ?? 20), REQUEST_LIMIT_OPTIONS, ids, (v) => updateSettings({ requestWeeklyLimit: Number(v) })),
     },
@@ -2872,7 +2872,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       group: "Share my music",
       title: "Group request notifications",
       description: "A few requests from one person in a row notify you once.",
-      more: "When someone requests a few albums within a few minutes, you get one notification for the first. They all wait on What's New. On this device only.",
+      more: "When someone requests a few albums within a few minutes, you get one notification for the first. They all wait on What's new. On this device only.",
       shown: s?.requestsFromOthers !== false,
       control: (ids) => toggle(s, "requestGroupNotices", ids),
     },
@@ -3426,7 +3426,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             page: "lidarr",
             title: "Let people you share with request music",
             description: "They see Request where you see Get. You say yes or no.",
-            more: "Someone your server is shared with sees Request on music it doesn't have. You get a notification and it waits on What's New for your yes, which sends it through Get with every check. Choose per person in Sharing and friends, People with access. Off hides Request for everyone.",
+            more: "Someone your server is shared with sees Request on music it doesn't have. You get a notification and it waits on What's new for your yes, which sends it through Get with every check. Choose per person in Sharing and friends, People with access. Off hides Request for everyone.",
             control: (ids) => toggle(s, "requestsFromOthers", ids),
           },
           {
@@ -4263,8 +4263,9 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
   };
 
   // ------------------------------------------------------------ nav
-  const [active, setActive] = useState<GroupName>(GROUPS[0]);
-  const pendingScroll = useRef<GroupName | null>(null);
+  const [active, setActive] = useState<GroupName>((isPhone ? undefined : sectionProp) ?? GROUPS[0]);
+  /** A section to go to once it's drawn: one picked in the nav, or the one the page was opened at. */
+  const pendingScroll = useRef<GroupName | null>((!isPhone && sectionProp) || null);
   const shownGroup = page?.group;
   /** Until when the nav keeps the group just clicked, while the scroll it started settles. */
   const navLock = useRef(0);
