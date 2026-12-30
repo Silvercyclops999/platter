@@ -163,13 +163,6 @@ pub struct RequestRecord {
     /// It comes out at this time (unix s): searched for from then on.
     #[serde(default)]
     pub comes_out: Option<i64>,
-    /// When Platter last had Lidarr look for a copy or fetch one: what
-    /// Lidarr got right after is this request's.
-    #[serde(default)]
-    pub asked_at: Option<i64>,
-    /// Since when Lidarr waits for someone to import the download by hand.
-    #[serde(default)]
-    pub blocked_since: Option<i64>,
 }
 
 /// A request that left the list, remembered so it's never asked for again.
@@ -845,8 +838,6 @@ impl Lidarr {
             stuck_since: None,
             had: false,
             comes_out: None,
-            asked_at: None,
-            blocked_since: None,
         }
     }
 
@@ -1303,7 +1294,6 @@ impl Lidarr {
         tracing::info!(album = album_id, added_artist = rec.added_artist, "lidarr request: search sent");
         rec.state = RequestState::Searching;
         rec.message = None;
-        rec.asked_at = Some(now);
         rec.searched_at = Some(now);
         rec.searches = 1;
         rec.next_search_at = next_search(now, 1);
@@ -1406,8 +1396,6 @@ impl Lidarr {
         let (client, route) = self.follow_route().await?;
         // Through a home side that can, each album's whole standing in one ask.
         let whole = route.whole_asks();
-        // An older home side only passes on the clear of a failed import.
-        let clears_blocked = whole || !matches!(super::api::LidarrGet::route(route.as_ref()), super::api::Route::Bridge | super::api::Route::Computer);
         let writer = self.writer_for(route);
         let ids: Vec<i64> = live.iter().filter_map(|&i| list[i].lidarr_album_id).collect();
         // Without the queue, a download that isn't in it says nothing.
@@ -1482,20 +1470,13 @@ impl Lidarr {
                 }
             }
             // A download of this request's that Lidarr couldn't import.
-            let blocked = mine.is_some_and(|q| q.import_blocked());
-            let since = blocked.then(|| list[i].blocked_since.unwrap_or(now));
-            list[i].blocked_since = since;
-            let clear_blocked = clears_blocked && since.is_some_and(|t| now - t >= recover::BLOCKED_AFTER_S);
-            if let Some(q) = mine.filter(|q| {
-                (q.import_failed() && super::failed::ours(&list[i], q, &history)) || (clear_blocked && super::failed::surely_ours(&list[i], q, &history))
-            }) {
+            if let Some(q) = mine.filter(|q| q.import_failed() && super::failed::ours(&list[i], q, &history)) {
                 match self.clear_failed(&writer, &mut list[i], q, album.id, now).await {
                     Ok(Cleared::Yes(msg)) => {
                         state = RequestState::Searching;
                         note = Some(msg);
                         list[i].state = state;
                         list[i].stuck_since = None;
-                        list[i].blocked_since = None;
                         list[i].updated_at = now;
                         self.save_records(&list)?;
                     }
@@ -1569,7 +1550,6 @@ impl Lidarr {
             }
             if searched {
                 sent_again += 1;
-                r.asked_at = Some(now);
                 if r.comes_out.take().is_some() {
                     // Its release day: the schedule starts from here.
                     r.searched_at = Some(now);
@@ -1653,7 +1633,8 @@ impl Lidarr {
             (RequestState::Failed, None) if recover::latest(album_id, history).is_some_and(|h| h.event_type == "downloadIgnored") => {
                 return Stuck::Gone(recover::REMOVED_NOTE.into());
             }
-            (RequestState::Importing, Some(q)) if q.warned() || q.import_blocked() => recover::STUCK_AFTER_S,
+            (RequestState::Importing, Some(q)) if q.import_blocked() => recover::BLOCKED_AFTER_S,
+            (RequestState::Importing, Some(q)) if q.warned() => recover::STUCK_AFTER_S,
             (RequestState::Importing, Some(_)) => recover::SLOW_IMPORT_S,
             // Grabbed, and not in the queue any more.
             (RequestState::Downloading, None) if queue_read => recover::GONE_AFTER_S,
@@ -1706,7 +1687,6 @@ impl Lidarr {
         tracing::info!(album = album.id, title = %r.title, "lidarr request: search again (asked)");
         r.state = RequestState::Searching;
         r.message = None;
-        r.asked_at = Some(now);
         r.searched_at = Some(now);
         r.searches = 1;
         r.next_search_at = next_search(now, 1);

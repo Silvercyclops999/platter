@@ -19,10 +19,6 @@ pub const MAX_CLEARS: usize = 3;
 /// Clears that don't go out in a row before Platter leaves it to the user.
 pub const MAX_CLEAR_FAILS: u32 = 3;
 
-/// How long after Platter asks a download still counts as what it asked for:
-/// a search of every indexer takes a minute or two.
-const RIGHT_AFTER_S: i64 = 5 * 60;
-
 /// What happened to a download Lidarr couldn't import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cleared {
@@ -47,14 +43,6 @@ pub fn ours(r: &RequestRecord, q: &QueueItem, history: &[HistoryItem]) -> bool {
     // A request that waited here went out with its first search.
     let sent = r.searched_at.unwrap_or(r.created_at).max(r.created_at);
     got_at(q, history).is_some_and(|t| t >= sent - CLOCK_SLACK_S)
-}
-
-/// The same for a download Lidarr waits for someone to import by hand: only
-/// one that Lidarr got right after Platter asked for it. One the user picked
-/// in Lidarr later is theirs to import.
-pub fn surely_ours(r: &RequestRecord, q: &QueueItem, history: &[HistoryItem]) -> bool {
-    let Some(asked) = r.asked_at else { return false };
-    ours(r, q, history) && got_at(q, history).is_some_and(|t| (asked - CLOCK_SLACK_S..=asked + RIGHT_AFTER_S).contains(&t))
 }
 
 /// When Lidarr got a download: its time in the queue, or its grab in history.

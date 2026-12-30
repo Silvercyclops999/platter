@@ -1267,7 +1267,7 @@ async fn a_failed_download_still_in_the_queue_counts_once() {
 }
 
 #[tokio::test]
-async fn a_download_waiting_for_a_hand_import_is_cleared_after_a_moment() {
+async fn a_download_waiting_for_a_hand_import_is_said_and_never_cleared() {
     let r = rig();
     let id = sent(&r).await;
     for_real(&r);
@@ -1275,48 +1275,14 @@ async fn a_download_waiting_for_a_hand_import_is_cleared_after_a_moment() {
     cd["trackedDownloadState"] = json!("importBlocked");
     r.web.st.lock().queue.push(cd);
     let l = r.lidarr.refresh_statuses().await.unwrap();
-    assert_eq!(l[0].state, RequestState::Importing);
-    assert!(cleared(&r).is_empty(), "it may still sort itself out");
-    *r.now.lock() += super::recover::BLOCKED_AFTER_S;
-    let l = r.lidarr.refresh_statuses().await.unwrap();
-    assert_eq!(cleared(&r).len(), 1);
-    assert_eq!(l[0].state, RequestState::Searching);
-}
-
-#[tokio::test]
-async fn a_long_import_that_turns_into_a_hand_import_still_gets_its_moment() {
-    let r = rig();
-    let id = sent(&r).await;
-    for_real(&r);
-    let mut cd = one_file_cd(id, 77);
-    cd["trackedDownloadState"] = json!("importing");
-    r.web.st.lock().queue.push(cd);
-    r.lidarr.refresh_statuses().await.unwrap();
-    *r.now.lock() += 5 * super::recover::BLOCKED_AFTER_S;
-    r.web.st.lock().queue[0]["trackedDownloadState"] = json!("importBlocked");
-    r.lidarr.refresh_statuses().await.unwrap();
-    assert!(cleared(&r).is_empty(), "it only just got there");
-    *r.now.lock() += super::recover::BLOCKED_AFTER_S;
-    r.lidarr.refresh_statuses().await.unwrap();
-    assert_eq!(cleared(&r).len(), 1);
-}
-
-#[tokio::test]
-async fn a_download_picked_by_hand_in_lidarr_later_is_left_for_its_owner_to_import() {
-    let r = rig();
-    let id = sent(&r).await;
-    for_real(&r);
-    *r.now.lock() += 1800;
-    let mut cd = one_file_cd(id, 77);
-    cd["trackedDownloadState"] = json!("importBlocked");
-    cd["added"] = json!("2027-01-15T08:20:00Z");
-    r.web.st.lock().queue.push(cd);
-    r.lidarr.refresh_statuses().await.unwrap();
-    *r.now.lock() += super::recover::STUCK_AFTER_S;
-    let l = r.lidarr.refresh_statuses().await.unwrap();
-    assert!(cleared(&r).is_empty());
-    assert_eq!(l[0].state, RequestState::Importing);
-    assert!(l[0].message.as_deref().unwrap().contains("Activity page"), "{:?}", l[0].message);
+    assert_eq!((l[0].state, l[0].message.as_deref()), (RequestState::Importing, None), "it may still sort itself out");
+    for wait in [super::recover::BLOCKED_AFTER_S, 86_400] {
+        *r.now.lock() += wait;
+        let l = r.lidarr.refresh_statuses().await.unwrap();
+        assert_eq!(l[0].state, RequestState::Importing);
+        assert_eq!(l[0].message.as_deref(), Some("It's downloaded, but Lidarr wants someone to add it by hand (Has missing tracks). Lidarr's Activity page has it."));
+        assert!(cleared(&r).is_empty());
+    }
 }
 
 #[tokio::test]

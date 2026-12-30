@@ -151,8 +151,6 @@ impl RadarLidarr for FakeLidarr {
             stuck_since: None,
             had: false,
             comes_out: None,
-            asked_at: None,
-            blocked_since: None,
         };
         self.list.lock().push(r.clone());
         Ok(r)
@@ -720,8 +718,6 @@ fn summary_texts() {
         stuck_since: None,
         had: false,
         comes_out: None,
-        asked_at: None,
-        blocked_since: None,
     };
     assert_eq!(summary(&[], 0, 3), None);
     assert_eq!(summary(&[], 2, 3).unwrap().1, "2 more wait for tomorrow (up to 3 a day).");
