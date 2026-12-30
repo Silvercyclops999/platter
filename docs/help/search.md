@@ -62,7 +62,9 @@ It's on unless you turn it off in Settings, Library and lyrics, Show music you d
 
 Paste a song, album or artist link from another music app into Search and Platter looks up what it points at, then searches your library for that. A line under the box says where the words came from. If nobody knows the link, Search says so and you can type the name instead. To search for links as typed, turn off Settings, Library and lyrics, Open music links pasted into search.
 
-On iPhone you can open a link someone sent you in Messages straight in Platter, with a shortcut you make once:
+On iPhone you can open a link someone sent you straight in Platter. Press and hold the link in Messages (or use Share in any app), tap Share, and choose Platter. Platter opens on Search with what the link points at. If Platter isn't in the row of apps, scroll to the end, tap More, and turn it on.
+
+If your Share menu has no Platter at all, a shortcut you make once does the same:
 
 1. Open the Shortcuts app and tap the plus button.
 2. Tap the shortcut's name at the top, rename it Open in Platter, and turn on Show in Share Sheet. Set it to receive URLs and Text.
@@ -70,7 +72,7 @@ On iPhone you can open a link someone sent you in Messages straight in Platter, 
 4. Add the Text action and type `platter://open?url=`, then add the URL Encoded Text after it, with no space.
 5. Add the Open URLs action, with the Text in it.
 
-Now press and hold a link in Messages (or use Share in any app), tap Share, and choose Open in Platter. Platter opens on Search with what the link points at.
+Then choose Open in Platter in the Share menu.
 
 ## Searching while offline
 
