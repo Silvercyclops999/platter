@@ -1992,9 +1992,7 @@ mod tests {
             .set(ACCOUNT_TOKEN, &Token::new(ACCT).unwrap())
             .unwrap();
         // plex.tv: nothing listening
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead = format!("http://{}", l.local_addr().unwrap());
-        drop(l);
+        let dead = crate::test_ports::dead_uri();
         let (st, _rec) = state(dir.path(), &dead, store);
         let a = st.restore().await.unwrap();
         assert_eq!(a.state, AuthState::SignedIn);
@@ -2010,9 +2008,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(MemoryStore::new());
         store.set(ACCOUNT_TOKEN, &Token::new(ACCT).unwrap()).unwrap();
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead = format!("http://{}", l.local_addr().unwrap());
-        drop(l);
+        let dead = crate::test_ports::dead_uri();
         let (st, _rec) = state(dir.path(), &dead, store);
         // As at launch: the keychain hasn't been read yet.
         st.inner.account_read.send_replace(false);
@@ -2096,9 +2092,7 @@ mod tests {
     #[tokio::test]
     async fn offline_server_then_health_tick() {
         // resources list a server nobody answers for
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead = format!("http://{}", l.local_addr().unwrap());
-        drop(l);
+        let dead = crate::test_ports::dead_uri();
         let tv = plex_tv(serde_json::json!([resource("m1", &dead)])).await;
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(MemoryStore::new());
@@ -2487,9 +2481,9 @@ mod tests {
         // After a sleep the home network came up after the remote route had
         // already won the race. Remote keeps answering, so the ping alone
         // would stay on it for good.
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let home_uri = format!("http://{}", free.local_addr().unwrap());
-        drop(free); // nothing listens at home yet
+        // Nothing listens at home yet, and the port stays held for it.
+        let home = crate::test_ports::DeadPort::new();
+        let home_uri = home.uri();
         let away = pms("m1", true).await;
         let mut r = resource("m1", &home_uri);
         r["connections"] = serde_json::json!([
@@ -2509,8 +2503,7 @@ mod tests {
         assert_eq!(st.health().status, HealthStatus::Remote);
         assert_eq!(st.client().await.unwrap().base_url().as_str().trim_end_matches('/'), away.uri());
         // Home comes up. The next try is a while off, but waking tries now.
-        let listener = std::net::TcpListener::bind(home_uri.trim_start_matches("http://")).unwrap();
-        let _home = pms_on(MockServer::builder().listener(listener).start().await, "m1", true).await;
+        let _home = pms_on(MockServer::builder().listener(home.listen()).start().await, "m1", true).await;
         st.health_tick().await;
         assert_eq!(st.health().status, HealthStatus::Remote, "not tried again this soon");
         st.reconnect().await;
@@ -2689,11 +2682,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(MemoryStore::new());
         store.set(ACCOUNT_TOKEN, &Token::new(ACCT).unwrap()).unwrap();
-        // Port 9 is below the range a test gets when it binds port 0, so no
-        // other test running at the same time can start answering there. A
-        // freed port 0 address could be handed straight to another test.
-        let dead = "http://127.0.0.1:9";
-        let (st, _rec) = state(dir.path(), dead, store.clone());
+        let dead = crate::test_ports::dead_uri();
+        let (st, _rec) = state(dir.path(), &dead, store.clone());
         assert!(st.restore().await.is_err());
         assert_eq!(st.saved_sign_in(), SavedSignIn::Saved, "still signed in");
         assert!(st.restore_again().await, "nothing would ever connect");
