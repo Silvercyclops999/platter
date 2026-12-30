@@ -156,6 +156,16 @@ impl Controller {
         self.track_id.as_deref()
     }
 
+    /// What's playing, kept whether or not the OS session is attached
+    /// (the iPhone's widgets follow it too).
+    pub fn now(&self) -> Option<&NowPlaying> {
+        self.now.as_ref()
+    }
+
+    pub fn playback(&self) -> Playback {
+        self.playback
+    }
+
     /// "Show in the system media controls" changed (or startup).
     pub fn set_enabled(&mut self, on: bool) {
         if on == self.enabled {

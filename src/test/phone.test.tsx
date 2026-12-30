@@ -657,6 +657,21 @@ describe("phone settings", () => {
     expect(screen.queryByText("Haptics on controls")).not.toBeInTheDocument();
   });
 
+  it("the song on widgets starts on, turns off, and stays off the computer", async () => {
+    const { unmount } = render(<SettingsPage section="Downloads and devices" />);
+    expect(await screen.findByText("Song on widgets")).toBeInTheDocument();
+    const row = document.querySelector(`[data-setting="phoneWidgetSong"]`) as HTMLElement;
+    const sw = within(row).getByRole("switch");
+    expect(sw).toBeChecked();
+    fireEvent.click(sw);
+    await waitFor(async () => expect((await backend.settingsGet()).phoneWidgetSong).toBe(false));
+    unmount();
+    usePhoneForm.setState({ phone: false });
+    render(<SettingsPage />);
+    await screen.findAllByText("Download location");
+    expect(screen.queryByText("Song on widgets")).not.toBeInTheDocument();
+  });
+
   it("CarPlay's two rows start on and persist", async () => {
     render(<SettingsPage section="Downloads and devices" />);
     expect(await screen.findByText("Resume when the car connects")).toBeInTheDocument();
