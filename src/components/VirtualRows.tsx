@@ -20,6 +20,8 @@ export interface VirtualRowsProps {
   spacer?: "li" | "div";
   /** The scrolling element the rows sit in (closest match); the main view by default. */
   scroller?: string;
+  /** Lists up to this long render every row (VIRTUAL_ROWS_FROM by default). */
+  from?: number;
   /** Lets the list's owner bring a row onto the page (keyboard jumps). */
   handle?: Ref<VirtualRowsHandle>;
 }
@@ -34,7 +36,7 @@ export interface VirtualRowsHandle {
  * the rows near the viewport, with spacers keeping the scroll height.
  */
 export function VirtualRows(props: VirtualRowsProps) {
-  if (props.count <= VIRTUAL_ROWS_FROM) {
+  if (props.count <= (props.from ?? VIRTUAL_ROWS_FROM)) {
     return <>{Array.from({ length: props.count }, (_, i) => props.renderRow(i))}</>;
   }
   return <Windowed {...props} />;
