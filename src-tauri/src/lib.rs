@@ -1278,7 +1278,12 @@ pub fn run() {
                 passwords: Arc::new(plex::keychain::KeyringStore::new()),
                 tls: remote::cast::conn::tls_config()?,
             });
-            remote.set_dlna(Arc::new(remote::dlna::Ssdp::new(remote::dlna::lan_client())));
+            let ssdp = remote::dlna::Ssdp::new(remote::dlna::lan_client());
+            // The phone can't send the network search; Sonos speakers also
+            // announce themselves over Bonjour, which it may use.
+            #[cfg(target_os = "ios")]
+            let ssdp = ssdp.with_hints(Arc::new(remote::peer::bonjour::BonjourSonos::default()));
+            remote.set_dlna(Arc::new(ssdp));
             app.manage(remote);
 
             // Share links, and platter:// links opened from elsewhere.

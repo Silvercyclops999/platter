@@ -124,7 +124,7 @@ fn fault(code: u32) -> (u16, String) {
 }
 
 fn handle(st: &Mutex<FakeState>, path: &str, soapaction: &str, body: &str) -> (u16, String) {
-    if path == "/desc.xml" {
+    if path == "/desc.xml" || path == "/xml/device_description.xml" {
         return (200, st.lock().description.clone().unwrap_or_else(description));
     }
     // Sonos control paths.
