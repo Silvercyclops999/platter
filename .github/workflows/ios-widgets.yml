@@ -12,8 +12,7 @@ on:
       - "scripts/ios-widgets.mjs"
       - "src-tauri/src/platform/widgets.rs"
       - "src-tauri/src/platform/ios_widgets.rs"
-      - "src-tauri/src/platform/apple_watch.rs"
-      - "src-tauri/src/platform/apple_watch_ios.rs"
+      - "src-tauri/src/platform/apple_watch*.rs"
       - "scripts/ios-watch.mjs"
       - "src-tauri/Info.ios.plist"
       - ".github/workflows/ios-widgets.yml"
@@ -24,8 +23,7 @@ on:
       - "scripts/ios-widgets.mjs"
       - "src-tauri/src/platform/widgets.rs"
       - "src-tauri/src/platform/ios_widgets.rs"
-      - "src-tauri/src/platform/apple_watch.rs"
-      - "src-tauri/src/platform/apple_watch_ios.rs"
+      - "src-tauri/src/platform/apple_watch*.rs"
       - "scripts/ios-watch.mjs"
       - "src-tauri/Info.ios.plist"
       - ".github/workflows/ios-widgets.yml"
@@ -109,7 +107,7 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "$watch"
           mkdir -p watch-pictures
-          for screen in playing paused queue library empty away signedOut; do
+          for screen in playing paused queue library watchSongs empty away signedOut; do
             xcrun simctl launch --terminate-running-process "$udid" com.silvercyclops999.platter.watchkitapp -PlatterDemo "$screen"
             sleep 5
             xcrun simctl io "$udid" screenshot "watch-pictures/$screen.png"

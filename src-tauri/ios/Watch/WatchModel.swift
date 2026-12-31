@@ -3,6 +3,7 @@
 // Rust core (src-tauri/src/platform/apple_watch.rs); the phone also pushes
 // what's playing whenever that changes. Field names follow that file.
 
+import Combine
 import Foundation
 import SwiftUI
 import WatchConnectivity
@@ -44,6 +45,8 @@ struct Row: Codable, Identifiable, Equatable {
     var title: String
     var subtitle: String?
     var key: String
+    /// It can be kept on the watch (an album, playlist, mix or Liked songs).
+    var keep: Bool? = nil
     var id: String { key }
 }
 
@@ -71,20 +74,52 @@ final class WatchModel: NSObject, ObservableObject {
     /// A short line over the screen, gone after a moment.
     @Published var notice: String?
 
+    /// What's kept on the watch.
+    @Published var kept: KeptPlan = .empty
+    let player = WatchPlayer()
+
     private var coverKey: String?
     private var noticeTask: Task<Void, Never>?
+    private var haveTask: Task<Void, Never>?
+    private var forward: AnyCancellable?
     let demo: Demo?
 
     override init() {
         demo = Demo.fromLaunch()
         super.init()
+        forward = player.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         if let demo {
             demo.fill(self)
             return
         }
+        kept = SongShelf.shared.current
         guard WCSession.isSupported() else { return }
         WCSession.default.delegate = self
         WCSession.default.activate()
+    }
+
+    // MARK: - What the screen shows
+
+    /// Playing from the watch's own songs.
+    var local: Bool { player.active }
+
+    /// The song shown: the watch's own while it plays one, else the phone's.
+    var shown: WatchState? {
+        guard local, let song = player.song else { return state }
+        return WatchState(
+            version: 1, hasSong: true, hidden: false, title: song.title, artist: song.artist, album: song.album,
+            explicit: false, playing: player.playing, liked: player.liked.contains(song.id),
+            positionMs: player.position * 1000, durationMs: song.durationMs,
+            at: Date().timeIntervalSince1970, coverKey: song.coverKey, signedOut: false
+        )
+    }
+
+    var shownCover: UIImage? {
+        local ? SongShelf.shared.cover(player.song?.coverKey) : cover
+    }
+
+    var localQueue: [Row] {
+        player.upNext.map { Row(title: $0.title, subtitle: $0.artist, key: $0.id) }
     }
 
     // MARK: - Asking the phone
@@ -164,16 +199,25 @@ final class WatchModel: NSObject, ObservableObject {
     }
 
     func toggle() {
+        if local { WKHaptic.click(); player.toggle(); return }
         state?.playing.toggle()
         if let s = state, s.playing { state?.at = Date().timeIntervalSince1970 }
         WKHaptic.click()
         command("toggle")
     }
 
-    func next() { WKHaptic.click(); command("next") }
-    func previous() { WKHaptic.click(); command("previous") }
+    func next() {
+        WKHaptic.click()
+        if local { player.next() } else { command("next") }
+    }
+
+    func previous() {
+        WKHaptic.click()
+        if local { player.previous() } else { command("previous") }
+    }
 
     func like() {
+        if local { WKHaptic.click(); player.like(); return }
         state?.liked.toggle()
         WKHaptic.click()
         command("like")
@@ -205,8 +249,55 @@ final class WatchModel: NSObject, ObservableObject {
         }
     }
 
-    func jump(_ row: Row) { WKHaptic.click(); command("jump", extra: ["id": row.key]) }
-    func play(_ row: Row) { WKHaptic.click(); command("play", extra: ["key": row.key]) }
+    func jump(_ row: Row) {
+        WKHaptic.click()
+        if local { player.jump(to: row.key) } else { command("jump", extra: ["id": row.key]) }
+    }
+
+    func play(_ row: Row) {
+        WKHaptic.click()
+        if local { player.stop() }
+        command("play", extra: ["key": row.key])
+    }
+
+    // MARK: - Songs on the watch
+
+    func playKept(_ item: KeptItem) {
+        WKHaptic.click()
+        player.play(item)
+    }
+
+    func keep(_ row: Row) {
+        WKHaptic.click()
+        say("Coming to your watch")
+        Task {
+            if case .failure(let e) = await ask(["op": "keep", "key": row.key]) { say(e.text) }
+        }
+    }
+
+    func unkeep(_ item: KeptItem) {
+        WKHaptic.click()
+        if player.active, item.songs.contains(player.song?.id ?? "") { player.stop() }
+        kept.items.removeAll { $0.key == item.key }
+        Task {
+            if case .failure(let e) = await ask(["op": "unkeep", "kind": item.kind, "id": item.id]) { say(e.text) }
+        }
+    }
+
+    /// Tells the phone which songs are here, a moment after the last change.
+    fileprivate func sayWhatsHere() {
+        guard demo == nil else { return }
+        haveTask?.cancel()
+        haveTask = Task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            let session = WCSession.default
+            guard session.activationState == .activated, session.isReachable else { return }
+            let op: [String: Any] = ["op": "have", "ids": SongShelf.shared.haveIDs(), "rev": SongShelf.shared.current.rev]
+            guard let data = try? JSONSerialization.data(withJSONObject: op), let q = String(data: data, encoding: .utf8) else { return }
+            session.sendMessage(["q": q], replyHandler: { _ in }, errorHandler: nil)
+        }
+    }
 
     func say(_ text: String) {
         notice = text
@@ -248,6 +339,17 @@ extension WatchModel: WCSessionDelegate {
             self.reachable = reachable
             self.received(context)
             self.refresh()
+            self.sayWhatsHere()
+        }
+    }
+
+    /// A song or a new plan from the phone. The file must be moved before
+    /// this returns, so it's done here, on the session's queue.
+    nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        _ = SongShelf.shared.take(file)
+        Task { @MainActor in
+            self.kept = SongShelf.shared.current
+            self.sayWhatsHere()
         }
     }
 
@@ -255,7 +357,10 @@ extension WatchModel: WCSessionDelegate {
         let reachable = session.isReachable
         Task { @MainActor in
             self.reachable = reachable
-            if reachable { self.refresh() }
+            if reachable {
+                self.refresh()
+                self.sayWhatsHere()
+            }
         }
     }
 

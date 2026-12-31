@@ -129,6 +129,8 @@ impl MobileQuality {
 
 /// How many recently played songs a phone may keep for offline play.
 pub const PHONE_KEEP_RECENT_CHOICES: [u32; 6] = [0, 25, 50, 100, 250, 500];
+/// Room for the songs kept on the Apple Watch, in GB.
+pub const PHONE_WATCH_ROOM_CHOICES: [u32; 4] = [1, 2, 4, 8];
 
 /// Reduce motion: follow the OS, or force it on or off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -714,6 +716,9 @@ pub struct Settings {
     /// Phone: the Home Screen and Lock Screen widgets show the song and
     /// cover; off, they show only the buttons (this device only).
     pub phone_widget_song: bool,
+    /// Phone: how much the songs kept on the Apple Watch may take, in GB
+    /// (one of PHONE_WATCH_ROOM_CHOICES, this device only).
+    pub phone_watch_room_gb: u32,
     /// CarPlay: play on where you left off when the car connects (this device only).
     pub carplay_resume: bool,
     /// CarPlay: with no signal, lists show only what's downloaded (this device only).
@@ -1369,6 +1374,7 @@ impl Default for Settings {
             phone_mobile_quality: MobileQuality::Auto,
             phone_haptics: true,
             phone_widget_song: true,
+            phone_watch_room_gb: 2,
             carplay_resume: true,
             carplay_offline_downloads: true,
             siri_dislike_hides: true,
@@ -1887,6 +1893,7 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "phoneMobileQuality",
     "phoneHaptics",
     "phoneWidgetSong",
+    "phoneWatchRoomGb",
     "carplayResume",
     "carplayOfflineDownloads",
     "notifyNewReleases",
@@ -2075,6 +2082,8 @@ pub struct SettingsPatch {
     pub phone_mobile_quality: Option<MobileQuality>,
     pub phone_haptics: Option<bool>,
     pub phone_widget_song: Option<bool>,
+    /// One of PHONE_WATCH_ROOM_CHOICES.
+    pub phone_watch_room_gb: Option<u32>,
     pub carplay_resume: Option<bool>,
     pub carplay_offline_downloads: Option<bool>,
     pub siri_dislike_hides: Option<bool>,
@@ -2493,6 +2502,12 @@ impl Settings {
                 return Err(AppError::Invalid("Keep 0, 25, 50, 100, 250 or 500 recent songs.".into()));
             }
             self.phone_keep_recent = n;
+        }
+        if let Some(n) = p.phone_watch_room_gb {
+            if !PHONE_WATCH_ROOM_CHOICES.contains(&n) {
+                return Err(AppError::Invalid("Keep 1, 2, 4 or 8 GB on the watch.".into()));
+            }
+            self.phone_watch_room_gb = n;
         }
         set(&mut self.device_format, p.device_format);
         set(&mut self.device_delete_removed, p.device_delete_removed);

@@ -15,3 +15,7 @@ char *platter_watch_request(const char *json);
 void platter_watch_free(char *answer);
 /// The session with the watch came up: what's playing is sent afresh.
 void platter_watch_reset(void);
+/// A file transfer to the watch failed: the songs left are sent again.
+void platter_watch_kick(void);
+/// A song reached the watch (its id).
+void platter_watch_sent(const char *id);

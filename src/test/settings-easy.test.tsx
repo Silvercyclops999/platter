@@ -108,6 +108,7 @@ const SHOWN_WHEN: Record<string, string> = {
   phoneMobileQuality: "the phone layout",
   phoneHaptics: "the phone layout (phone.test.tsx)",
   phoneWidgetSong: "the phone layout (phone.test.tsx)",
+  phoneWatchRoomGb: "the phone layout (phone.test.tsx)",
   carplayResume: "the phone layout (phone.test.tsx)",
   carplayOfflineDownloads: "the phone layout (phone.test.tsx)",
   siriDislikeHides: "the phone layout (phone.test.tsx)",

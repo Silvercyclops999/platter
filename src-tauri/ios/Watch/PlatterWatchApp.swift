@@ -1,5 +1,6 @@
-// Platter on the Apple Watch: a remote for Platter on the iPhone. Now
-// playing first; Library on the left, Up next on the right.
+// Platter on the Apple Watch: a remote for Platter on the iPhone, and a
+// player for the songs kept on the watch. Now playing first; Library on the
+// left, Up next on the right.
 
 import SwiftUI
 
@@ -40,7 +41,7 @@ struct RootView: View {
                                 .foregroundStyle(Shelf.text)
                         }
                         .accessibilityLabel("Up next")
-                        .disabled(!(model.state?.hasSong ?? false))
+                        .disabled(!(model.shown?.hasSong ?? false))
                     }
                 }
                 .navigationDestination(for: Route.self) { route in
@@ -68,7 +69,7 @@ struct RootView: View {
         .onAppear {
             switch model.demo?.screen {
             case .queue: path = [.queue]
-            case .library: path = [.library]
+            case .library, .watchSongs: path = [.library]
             default: break
             }
         }

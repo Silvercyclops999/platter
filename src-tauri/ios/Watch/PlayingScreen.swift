@@ -1,6 +1,7 @@
 // Now playing: the sleeve and its record, the song, a progress line that
 // moves by itself, back, play or pause, next, and the heart. The crown
-// turns the iPhone's volume, so nothing here scrolls.
+// turns the volume (the iPhone's, or the watch's while it plays its own
+// songs), so nothing here scrolls.
 
 import SwiftUI
 
@@ -10,12 +11,16 @@ struct PlayingScreen: View {
 
     var body: some View {
         Group {
-            if let s = model.state, s.signedOut {
+            if let s = model.shown, s.signedOut, !model.local {
                 Message(title: "Sign in on your iPhone", detail: "Open Platter there once.", action: nil)
-            } else if let s = model.state, s.hasSong {
-                Playing(state: s, cover: model.cover, away: !model.reachable)
+            } else if let s = model.shown, s.hasSong {
+                Playing(state: s, cover: model.shownCover, away: !model.reachable && !model.local)
             } else if model.state == nil && !model.reachable && model.demo == nil {
-                Message(title: "Open Platter on your iPhone", detail: "Your watch plays what's there.", action: nil)
+                Message(
+                    title: "Open Platter on your iPhone",
+                    detail: "Your watch plays what's there.",
+                    action: model.kept.items.isEmpty ? nil : ("Songs on this watch", openLibrary)
+                )
             } else {
                 Message(title: "Nothing playing", detail: nil, action: ("Pick something", openLibrary))
             }
@@ -46,7 +51,8 @@ private struct Playing: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(state.liked ? "Liked. Take the like back" : "Like")
-                        PhoneVolume()
+                        PhoneVolume(onWatch: model.local)
+                            .id(model.local)
                             .frame(width: 34, height: 34)
                             .accessibilityLabel("Volume, turn the crown")
                     }

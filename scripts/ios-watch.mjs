@@ -121,8 +121,10 @@ const extra = {
           CFBundleShortVersionString: "1.0",
           CFBundleVersion: "1",
           WKApplication: true,
+          // Songs kept on the watch play on with the screen off.
+          UIBackgroundModes: ["audio"],
           WKCompanionAppBundleIdentifier: PHONE_ID,
-          // Needs the phone until songs can be kept on the watch.
+          // Comes with the iPhone app; the songs kept on it play without the phone.
           WKRunsIndependentlyOfCompanionApp: false,
           UISupportedInterfaceOrientations: ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown"],
         },
