@@ -15,6 +15,7 @@ import { toast } from "../stores/toasts";
 import { SheetFrame, tap } from "./bits";
 import { routeLine, useAudioRoute, useWatchRoute } from "./audioRoute";
 import { phone } from "./phoneUi";
+import { SessionDeviceRow } from "./SessionSheet";
 
 const KIND_ICON: Record<PlayerKind, typeof Speaker> = {
   computer: Laptop,
@@ -112,6 +113,7 @@ export function DeviceSheet() {
           </div>
         )}
       </div>
+      <SessionDeviceRow />
       <ul className="ph-rows" aria-label="Other places to play">
         {remote && (
           <DeviceRow name="This phone" line="Play here" Icon={Smartphone} busy={busy === null} onPick={() => void returnHere()} />

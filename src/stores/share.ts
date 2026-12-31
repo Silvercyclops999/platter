@@ -172,7 +172,7 @@ export function relayName(relay: string | null): string {
 }
 
 /** The user said yes to the waiting link. */
-export async function confirmLink(b: Backend = backend): Promise<void> {
+export async function confirmLink(b: Backend = backend, opts: { room?: boolean } = {}): Promise<void> {
   const a = useLinkAsk.getState().ask;
   useLinkAsk.setState({ ask: null });
   if (!a) return;
@@ -183,7 +183,7 @@ export async function confirmLink(b: Backend = backend): Promise<void> {
       toast.info("Listening sessions are coming back in an update soon");
       return;
     }
-    await joinSession(a.link, b);
+    await joinSession(a.link, b, opts.room ?? false);
   } else {
     await openShareLink(a.link, b);
   }

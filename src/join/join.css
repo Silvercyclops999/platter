@@ -108,6 +108,7 @@ body {
   font-size: 16px; /* no zoom on focus in phone browsers */
   padding: 0 var(--space-3);
 }
+.field .input { flex: none; }
 .input:focus { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
 .input::placeholder { color: var(--color-text-muted); }
 

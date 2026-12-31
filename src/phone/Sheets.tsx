@@ -72,6 +72,7 @@ import { CUSTOM_MAX, CUSTOM_MIN, SLEEP_CHOICES, cancelSleep, sameChoice, sleepLa
 import { Dialog } from "../components/Dialog";
 import { RECENT_LIMIT } from "../shell/QueuePanel";
 import { PersonFace, addedBy } from "../shell/ListenStrip";
+import { SessionSheet } from "./SessionSheet";
 import { useFollowStatus } from "../stores/radar";
 import { setFollow, setJustShow, useJustShow, useSocial } from "../stores/social";
 import { SwipeUnder, useRowSwipe } from "./rowSwipe";
@@ -163,6 +164,8 @@ const SheetFor = memo(function SheetFor({ sheet }: { sheet: Sheet }) {
       return <FollowingSheet artist={sheet.artist} />;
     case "turn":
       return <TurnSheet track={sheet.track} choices={sheet.choices} />;
+    case "session":
+      return <SessionSheet />;
   }
 });
 
