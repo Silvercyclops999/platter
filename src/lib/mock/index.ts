@@ -1901,6 +1901,16 @@ export class MockBackend implements Backend {
     });
   }
 
+  /** What's on the clipboard. */
+  clipboard: string | null = "[Verse 1]\nA line copied from the web\nAnd the one that follows it\n\nYou might also like\n[Chorus]\nSing it back to me";
+  pastes = 0;
+  lyricsPaste() {
+    return this.delay(() => {
+      this.pastes++;
+      return this.clipboard;
+    });
+  }
+
   /** Songs a Bridge was asked to write down (the core's ask, faked). */
   lyricsAskedIds = new Set<string>();
   lyricsAsked(trackId: string) {

@@ -384,15 +384,11 @@ describe("player bar lyrics button", () => {
     expect(useFullWindow.getState()).toMatchObject({ open: true, mode: "lyrics" });
   });
 
-  it("is off for a song without lyrics, but stays live while lyrics show", async () => {
+  it("opens for a song without lyrics too, where the words can be found or written", async () => {
     at(none, 0);
     render(<PlayerBar />);
-    const btn = screen.getByRole("button", { name: "Lyrics" });
-    await waitFor(() => expect(btn).toHaveAttribute("aria-disabled", "true"));
-    fireEvent.click(btn);
-    expect(useFullWindow.getState().open).toBe(false);
-    act(() => fullWindow.open("lyrics"));
-    expect(btn).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(await screen.findByRole("button", { name: "Lyrics, none for this song yet" }));
+    expect(useFullWindow.getState()).toMatchObject({ open: true, mode: "lyrics" });
   });
 });
 

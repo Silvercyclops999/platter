@@ -325,16 +325,14 @@ describe("modes", () => {
     act(() => useUi.setState({ menu: null }));
   });
 
-  it("a song without lyrics: the toggle is off, and lyrics mode offers Write your own", async () => {
+  it("a song without lyrics: lyrics mode offers to find the words or write them", async () => {
     play(none);
     render(<FullWindow />);
     act(() => fullWindow.open());
-    await waitFor(() => expect(toggle("Lyrics")).toHaveAttribute("aria-disabled", "true"));
-    expect(screen.getByText(none.title)).toBeInTheDocument();
-    act(() => fullWindow.setMode("lyrics"));
+    expect(await screen.findByText(none.title)).toBeInTheDocument();
+    fireEvent.click(toggle("Lyrics"));
     expect(await screen.findByText("No lyrics for this song")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Find the words online" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Write your own" })).toBeInTheDocument();
-    // Live while lyrics show, so it isn't a dead end.
-    expect(toggle("Lyrics")).not.toHaveAttribute("aria-disabled");
   });
 });
