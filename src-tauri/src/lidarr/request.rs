@@ -196,6 +196,14 @@ pub const NOT_FOUND_NOTE: &str = "Nothing turned up yet. Search again, or try an
 
 /// When the next search goes out after `searches` searches, or None when
 /// the schedule is used up.
+/// Whether a send still owns the artist's marks: Platter added the artist
+/// for this request, and no copy has been asked for again since. A copy
+/// asked for again later (Get another copy) leaves albums marked since, by
+/// the user or a follow, alone. A send retried after an error still checks.
+pub(super) fn fresh_artist(rec: &RequestRecord) -> bool {
+    rec.added_artist && (rec.lidarr_album_id.is_none() || rec.dropped.is_empty())
+}
+
 pub fn next_search(searched_at: i64, searches: u32) -> Option<i64> {
     RESEARCH_AFTER.get((searches as usize).checked_sub(1)?).map(|d| searched_at + d)
 }
@@ -1198,9 +1206,7 @@ impl Lidarr {
 
         // Read back: only this album may be monitored on an artist Platter
         // added, and the artist's folder must not be in a Plex music folder.
-        // Only until the album is first marked: a copy asked for again later
-        // leaves albums marked since (by the user, or followed) alone.
-        let fresh_artist = rec.added_artist && rec.lidarr_album_id.is_none();
+        let fresh_artist = fresh_artist(&rec);
         if fresh_artist {
             let a = c.client.artist(artist_id).await?;
             let ap = NormPath::parse(&a.path);

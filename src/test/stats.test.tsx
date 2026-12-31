@@ -366,14 +366,14 @@ describe("stats stories", () => {
   });
 
   it("a month with plays but no time brought over says its plays, not 0 minutes and 100% less", () => {
-    const base = { month: "2026-08", prevMs: 3_600_000, topSongs: [{ title: "Hurricane" }], topArtists: [{ name: "Kanye West", ms: 0 }], topAlbum: null, topAlbums: [], topGenre: null, daily: [], biggestDay: null };
+    const base = { month: "2026-08", prevMs: 3_600_000, topSongs: [{ title: "Night Drive" }], topArtists: [{ name: "Mara Venn", ms: 0 }], topAlbum: null, topAlbums: [], topGenre: null, daily: [], biggestDay: null };
     const r = (ms: number, plays: number) => ({ ...base, totals: { ms, plays, songs: 1, artists: 1, albums: 1, days: 1 } }) as unknown as MonthRecap;
     const { container, rerender } = render(<RecapLine r={r(0, 3)} />);
-    expect(container).toHaveTextContent("3 plays. More Kanye West than anyone else, and Hurricane played most.");
+    expect(container).toHaveTextContent("3 plays. More Mara Venn than anyone else, and Night Drive played most.");
     expect(container).not.toHaveTextContent(/minutes|less than/);
     rerender(<RecapLine r={r(0, 0)} />);
     expect(container).toHaveTextContent("Nothing played.");
-    expect(container).not.toHaveTextContent("Kanye West");
+    expect(container).not.toHaveTextContent("Mara Venn");
   });
 
   it("words time in real units", () => {

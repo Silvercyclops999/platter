@@ -2958,7 +2958,7 @@ fn first_ids(db: &Db, q: &str, n: usize) -> Vec<String> {
 
 #[tokio::test]
 async fn an_artists_name_puts_them_over_a_song_named_after_them() {
-    // "Black Sabbath" by Black Sabbath: the band comes first.
+    // "Mara Venn" by Mara Venn: the band comes first.
     let mut lib = guest_library();
     // An artist's plays count every song of theirs.
     lib.artists[0].view_count = 16;

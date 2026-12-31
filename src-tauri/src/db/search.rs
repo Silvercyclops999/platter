@@ -925,7 +925,7 @@ fn named_artist_songs(c: &Connection, q: &ParsedQuery, artist: &Artist, now: i64
         .map(|tr| {
             let known = known_as(&tr.title);
             let theirs = if tr.view_count > 0 || known > 0.0 { BY_THEM } else { BY_THEM_UNHEARD };
-            // A song named after them ("Black Sabbath" by Black Sabbath) is
+            // A song named after them ("Northlight" by Northlight) is
             // found by its name already; the boost would put it over them.
             let lift = if matches!(rate(q, &tr.title, &[]).0, Tier::Exact) { 0.0 } else { theirs + known };
             Scored { score: track_score(q, &tr, now) + lift, item: tr }
@@ -1018,7 +1018,7 @@ fn run(c: &Connection, q: &ParsedQuery, fts: &str, now: i64, l: Limits) -> AppRe
         if let Some(a) = named_in(c, q, fts, now, &f.artists, l.pool_div)? {
             let theirs = named_artist_songs(c, q, &a, now, l.songs)?;
             // Someone else's song with their name only in brackets
-            // ("Skeletons (Kanye West Reference)") counts like one that
+            // ("Skeletons (Mara Venn Reference)") counts like one that
             // credits them: after their best known and played songs.
             for s in f.songs.iter_mut().filter(|s| s.item.artist_id != a.id && !in_main_title(q, &s.item.title)) {
                 let tr = &s.item;

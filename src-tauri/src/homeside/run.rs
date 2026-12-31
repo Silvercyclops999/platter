@@ -419,6 +419,7 @@ impl Bridge {
             db: p.db.clone(),
             clock: Arc::new(crate::db::queries::now_s),
             ttl: crate::radar::MB_TTL,
+            waited_on: false,
         });
         Ok(crate::radar::Radar::new(crate::radar::bridge::deps(
             p.db.clone(),
@@ -1564,6 +1565,7 @@ pub fn build(env: Env) -> AppResult<Parts> {
             db: db.clone(),
             clock: Arc::new(crate::db::queries::now_s),
             ttl: crate::lidarr::mbpick::CACHE_TTL,
+            waited_on: false,
         }),
         // Followed artists' ids, from the plan devices hand over.
         artist_mbid: Arc::new(crate::radar::bridge::PlanMbids(db.clone())),

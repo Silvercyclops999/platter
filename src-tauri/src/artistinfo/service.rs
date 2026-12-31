@@ -169,6 +169,11 @@ pub struct KeysStatus {
     pub listenbrainz: KeyState,
 }
 
+/// MusicBrainz's pace for the app: one a second, short pauses when busy.
+pub(crate) fn musicbrainz_pace() -> Limiter {
+    Limiter::per_second(1.0).with_backoff(MB_BACKOFF_FIRST, MB_BACKOFF_MAX)
+}
+
 struct Limiters {
     wiki: Limiter,
     lastfm: Limiter,
@@ -191,7 +196,7 @@ impl Default for Limiters {
             // MusicBrainz allows one request a second. Its busy answers
             // (mostly its search servers) pass in seconds, and searches
             // share this pause, so it stays short.
-            musicbrainz: Arc::new(Limiter::per_second(1.0).with_backoff(MB_BACKOFF_FIRST, MB_BACKOFF_MAX)),
+            musicbrainz: Arc::new(musicbrainz_pace()),
         }
     }
 }

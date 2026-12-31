@@ -78,9 +78,9 @@ export function useCatalogueOn(): boolean {
 
 /**
  * The catalogue's answers for a query, filled in kind by kind as they
- * arrive. Null while it's off, offline, or the query is too short.
+ * arrive. Null while it's off, offline, or the query is too short. Each
+ * new `attempt` asks again for the kinds that failed.
  */
-/** `attempt` asks again for kinds that failed, each time it changes. */
 export function useCatalogueSearch(query: string, filter: SearchFilter, attempt = 0): CatalogueResults | null {
   const on = useCatalogueOn();
   const q = query.trim();
