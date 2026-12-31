@@ -17,7 +17,7 @@ import type { Track } from "../lib/types";
 import { isLiked, setLiked, useIsLiked } from "../stores/likes";
 import { player } from "../stores/player";
 import { tap } from "./bits";
-import { lockAxis, type Axis } from "./gestures";
+import { HELD_EVENT, lockAxis, type Axis } from "./gestures";
 import { EDGE_PX, reduced } from "./motion";
 
 /** Letting go this far either way runs that side's action. */
@@ -233,9 +233,22 @@ export function useRowSwipe(actions: SwipeActions, enabled = true) {
     return side && live.current[side] ? side : null;
   };
 
+  // A long press opened the row's menu: the finger still down drives nothing under it.
+  useEffect(() => {
+    const held = () => {
+      if (press.current) reset();
+    };
+    document.addEventListener(HELD_EVENT, held);
+    return () => document.removeEventListener(HELD_EVENT, held);
+    // `reset` only touches refs and state setters, so the first one does.
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
-    // One finger at a time: a second one while a press is live is ignored.
-    if (press.current) return;
+    // One finger at a time: a second one while a press is live is ignored. A
+    // press whose end never came (what it landed on went away mid-press, so
+    // its lift went there) gives way to the next first finger.
+    if (press.current && !(e.isPrimary && press.current.id !== e.pointerId && !press.current.axis)) return;
+    if (press.current) drop();
     swiped.current = false;
     if (!enabled || (!sides.right && !sides.left) || (e.pointerType === "mouse" && e.button !== 0)) return;
     // The left edge belongs to the back swipe.
@@ -317,7 +330,8 @@ export function useRowSwipe(actions: SwipeActions, enabled = true) {
       onClickCapture,
       style: { "--ph-swipe": `${offset}px`, "--ph-swipe-reach": reach } as CSSProperties,
     },
-    className: `ph-swipe ${dragging ? "is-swiping" : ""} ${armed ? `is-armed is-armed-${armed}` : ""} ${way}`,
+    // A row with nothing on its right leaves a right swipe to the page's back swipe.
+    className: `ph-swipe ${sides.right && enabled ? "" : "ph-swipe--no-right"} ${dragging ? "is-swiping" : ""} ${armed ? `is-armed is-armed-${armed}` : ""} ${way}`,
     offset,
     armed,
   };

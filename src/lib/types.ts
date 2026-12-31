@@ -1084,6 +1084,8 @@ export interface Settings {
   automixStyle: AutomixStyle;
   /** Loudness leveling with Plex's gain values. */
   leveling: Leveling;
+  /** How loud leveled songs play (about -19, -14 or -11 LUFS). This device only. */
+  loudnessLevel: LoudLevel;
   /** dB added to every track, -12 to 12. This device only. */
   preampDb: number;
   /** Soft limiter so boosts never clip. This device only. */
@@ -1503,6 +1505,8 @@ export interface Settings {
   followGet: boolean;
   /** Singles from followed artists are got too. */
   followSingles: boolean;
+  /** What came out in the two months before a follow is got too. */
+  followRecent: boolean;
   /** Most new albums got a day for followed artists: 1, 2, 3, 5 or 10. */
   autoRequestCap: number;
   /** Fingerprint songs on this computer and look them up on AcoustID (this device). */
@@ -1784,6 +1788,7 @@ export interface AutomixView {
   gaps: { fromId: string; toId: string; reason?: string | null; style: MixStyle; beatmatched: boolean }[];
 }
 export type Leveling = "smart" | "track" | "album" | "off";
+export type LoudLevel = "quiet" | "normal" | "loud";
 export interface EqProfile {
   name: string;
   bands: number[];
@@ -1872,6 +1877,7 @@ export const DEFAULT_SETTINGS: Settings = {
   automixWhere: "playlistsAndMixes",
   automixStyle: "smooth",
   leveling: "smart",
+  loudnessLevel: "normal",
   preampDb: 0,
   limiter: true,
   eqEnabled: false,
@@ -2096,6 +2102,7 @@ export const DEFAULT_SETTINGS: Settings = {
   radarNotify: true,
   followGet: true,
   followSingles: true,
+  followRecent: true,
   autoRequestCap: 3,
   identifyBySound: false,
   soundIdScope: "untagged",
@@ -4532,6 +4539,8 @@ export interface HeadphoneGuess {
   outputName: string;
   /** Best matches first; empty for a speaker or an unknown model. */
   matches: HeadphoneEntry[];
+  /** A newer model these may be that nobody has measured yet ("AirPods Pro 3"). */
+  unmeasured?: string | null;
 }
 
 /** `audio://tuned`: Platter tuned the output in use for its headphones. */

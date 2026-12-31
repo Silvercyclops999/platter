@@ -712,6 +712,14 @@ async fn words_of_the_users_without_timing_are_heard_for_it() {
     assert_eq!((own.text.as_str(), own.auto, own.from_heard), ("Hey now", None, false), "theirs stay");
     assert!(f.db.read(|c| user::heard(c, "801")).unwrap().is_some());
     assert!(f.db.read(|c| store::done(c, "801")).unwrap());
+    // Their lyrics deleted: the song is heard again, not left with none.
+    assert!(f.db.write(|c| user::delete(c, "801")).unwrap());
+    assert!(!f.db.read(|c| store::done(c, "801")).unwrap());
+    f.events.done.lock().clear();
+    f.t.transcribe_track("801").unwrap();
+    until(&f.t, "done again", |s| idle(s) && !f.events.done.lock().is_empty()).await;
+    assert_eq!(*f.events.done.lock(), vec![("801".to_string(), true)]);
+    assert!(f.db.read(|c| user::get(c, "801")).unwrap().unwrap().auto.is_some(), "the transcription shows");
 }
 
 #[tokio::test]

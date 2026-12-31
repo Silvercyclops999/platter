@@ -18,6 +18,7 @@ import { phone, usePhoneUi } from "../phone/phoneUi";
 import { HOLD_PX, QUEUE_SWIPE_PX, SWIPE_MARK_PX, SWIPE_MAX_PX, holdsPage, swipeAdds, swipeFollow, swipeSide } from "../phone/rowSwipe";
 import { useLikes } from "../stores/likes";
 import { EDGE_PX } from "../phone/motion";
+import { HELD_EVENT } from "../phone/gestures";
 import { player, queuedToast, usePlayer } from "../stores/player";
 import { useRouter } from "../stores/router";
 import { loadSettings } from "../stores/settings";
@@ -116,6 +117,32 @@ describe("swipe a song row right to queue it", () => {
     expect(add).toHaveBeenCalledWith([t.id], "end");
     expect(buzz).toHaveBeenCalledWith("success");
     await waitFor(() => expect(useToasts.getState().toasts.map((x) => x.message)).toContain("Added to queue"));
+  });
+
+  it("a press whose end never came doesn't stop the row's next swipe", async () => {
+    const t = tracks()[2];
+    const add = vi.spyOn(backend, "queueAdd");
+    const li = row(t);
+    // Landed on a cover that loaded mid-press: its lift went elsewhere.
+    fireEvent.pointerDown(li, { pointerId: 5, clientX: 100, clientY: 300, button: 0, pointerType: "touch", isPrimary: true });
+    fireEvent.pointerDown(li, { pointerId: 7, clientX: 100, clientY: 300, button: 0, pointerType: "touch", isPrimary: true });
+    fireEvent.pointerMove(li, { pointerId: 7, clientX: 140, clientY: 302, pointerType: "touch" });
+    fireEvent.pointerMove(li, { pointerId: 7, clientX: 200, clientY: 304, pointerType: "touch" });
+    fireEvent.pointerUp(li, { pointerId: 7, clientX: 200, clientY: 304, pointerType: "touch" });
+    expect(add).toHaveBeenCalledWith([t.id], "end");
+  });
+
+  it("a long press that opened the menu doesn't go on to swipe the row", () => {
+    const t = tracks()[2];
+    const add = vi.spyOn(backend, "queueAdd");
+    const li = row(t);
+    fireEvent.pointerDown(li, { pointerId: 7, clientX: 100, clientY: 300, button: 0, pointerType: "touch", isPrimary: true });
+    act(() => void document.dispatchEvent(new Event(HELD_EVENT)));
+    fireEvent.pointerMove(li, { pointerId: 7, clientX: 140, clientY: 302, pointerType: "touch" });
+    fireEvent.pointerMove(li, { pointerId: 7, clientX: 200, clientY: 304, pointerType: "touch" });
+    fireEvent.pointerUp(li, { pointerId: 7, clientX: 200, clientY: 304, pointerType: "touch" });
+    expect(add).not.toHaveBeenCalled();
+    expect(li.style.getPropertyValue("--ph-swipe")).toBe("0px");
   });
 
   it("a swipe of 60 px is enough, a shorter one isn't", () => {

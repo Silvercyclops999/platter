@@ -14,7 +14,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::audio::player::PlayerHandle;
-use crate::audio::dsp::{CrossfadeMode, EQ_BANDS, Leveling};
+use crate::audio::dsp::{CrossfadeMode, EQ_BANDS, Leveling, LoudLevel};
 use crate::audio::eqprofile::{self, EqChoice, EqOutput, EqProfile};
 use crate::audio::queue::ShuffleStyle;
 use crate::bridge::StreamPrefs;
@@ -240,7 +240,7 @@ pub enum CoverLight {
     Off,
 }
 
-fn yes() -> bool {
+pub(crate) fn yes() -> bool {
     true
 }
 
@@ -518,6 +518,9 @@ pub struct Settings {
     pub automix_style: crate::audio::automix::Feel,
     /// Loudness leveling (synced once settings sync arrives).
     pub leveling: Leveling,
+    /// How loud leveled songs play: Quiet, Normal or Loud. This device only
+    /// (the car may want Loud while headphones stay Normal).
+    pub loudness_level: LoudLevel,
     /// dB added to every track, -12 to +12. This device only.
     pub preamp_db: f32,
     /// Soft limiter so boosts never clip. This device only.
@@ -1008,6 +1011,9 @@ pub struct Settings {
     /// Saved under a new name (the old `followGetSingles` was off by
     /// default), so it starts on for everyone once.
     pub follow_singles: bool,
+    /// Releases out in the two months before a follow (or since it, while
+    /// nothing could be got) are got too, not only what comes out after.
+    pub follow_recent: bool,
     /// Most new albums got a day for followed artists.
     pub auto_request_cap: u32,
     /// An older build's "Auto-request new albums" switch, kept until its
@@ -1275,6 +1281,7 @@ impl Default for Settings {
             automix_where: crate::audio::automix::Reach::PlaylistsAndMixes,
             automix_style: crate::audio::automix::Feel::Smooth,
             leveling: Leveling::Smart,
+            loudness_level: LoudLevel::Normal,
             preamp_db: 0.0,
             limiter: true,
             eq_enabled: false,
@@ -1478,6 +1485,7 @@ impl Default for Settings {
             radar_notify: true,
             follow_get: true,
             follow_singles: true,
+            follow_recent: true,
             auto_request_cap: crate::radar::DEFAULT_CAP,
             legacy_auto_request: None,
             identify_by_sound: false,
@@ -1738,6 +1746,7 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "radarNotify",
     "followGet",
     "followSingles",
+    "followRecent",
     "autoRequestCap",
     "saveQueueOnServer",
     "catalogueSearch",
@@ -1819,6 +1828,7 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "updateByItself",
     "notifyTrackChange",
     "actAsPlexPlayer",
+    "loudnessLevel",
     "preampDb",
     "limiter",
     "eqEnabled",
@@ -1978,6 +1988,7 @@ pub struct SettingsPatch {
     pub automix_where: Option<crate::audio::automix::Reach>,
     pub automix_style: Option<crate::audio::automix::Feel>,
     pub leveling: Option<Leveling>,
+    pub loudness_level: Option<LoudLevel>,
     pub preamp_db: Option<f32>,
     pub limiter: Option<bool>,
     pub eq_enabled: Option<bool>,
@@ -2177,6 +2188,7 @@ pub struct SettingsPatch {
     pub radar_notify: Option<bool>,
     pub follow_get: Option<bool>,
     pub follow_singles: Option<bool>,
+    pub follow_recent: Option<bool>,
     pub auto_request_cap: Option<u32>,
     pub identify_by_sound: Option<bool>,
     pub sound_id_scope: Option<crate::soundid::Scope>,
@@ -2267,6 +2279,7 @@ impl SettingsPatch {
             || self.crossfade_seconds.is_some()
             || self.crossfade_skip_albums.is_some()
             || self.leveling.is_some()
+            || self.loudness_level.is_some()
             || self.preamp_db.is_some()
             || self.limiter.is_some()
             || self.eq_enabled.is_some()
@@ -2570,6 +2583,7 @@ impl Settings {
         set(&mut self.radar_notify, p.radar_notify);
         set(&mut self.follow_get, p.follow_get);
         set(&mut self.follow_singles, p.follow_singles);
+        set(&mut self.follow_recent, p.follow_recent);
         set(&mut self.identify_by_sound, p.identify_by_sound);
         set(&mut self.sound_id_scope, p.sound_id_scope);
         if let Some(cap) = p.auto_request_cap {
@@ -3339,6 +3353,8 @@ pub fn publish(s: &Settings, live: &Live, db: &DbHandle) {
         automation: s.allow_automation,
     });
     live.streams.set(s.quality_home.kbps(), s.quality_away.kbps());
+    // The phone's own choice for away from home (mostly mobile data).
+    live.streams.set_phone_away(cfg!(target_os = "ios").then_some(s.phone_mobile_quality));
     live.streams.set_eases(s.ease_on_weak_signal);
     live.notify_track_change.store(s.notify_track_change, Ordering::Relaxed);
     live.auto_update.store(s.update_by_itself, Ordering::Relaxed);
@@ -5619,17 +5635,18 @@ mod tests {
         // Following is the ask: a followed artist's new albums are got unless
         // the user says just show them. Nothing is asked for without a follow.
         assert!(s.follow_get && s.follow_singles, "new songs too: albums, EPs and singles of followed artists");
+        assert!(s.follow_recent, "and what came out just before the follow");
         // The old singles switch (off by default) is left behind, so everyone gets singles once.
         let old: Settings = serde_json::from_str(r#"{"followGetSingles":false}"#).unwrap();
         assert!(old.follow_singles);
         assert_eq!(s.auto_request_cap, 3);
-        for k in ["releaseRadar", "radarNotify", "followGet", "followSingles", "autoRequestCap"] {
+        for k in ["releaseRadar", "radarNotify", "followGet", "followSingles", "followRecent", "autoRequestCap"] {
             assert!(SYNCED_SETTINGS.contains(&k), "{k} is synced");
         }
         let mut s = s;
-        s.apply(&serde_json::from_str(r#"{"releaseRadar":false,"radarNotify":false,"followGet":false,"followSingles":true,"autoRequestCap":5}"#).unwrap())
+        s.apply(&serde_json::from_str(r#"{"releaseRadar":false,"radarNotify":false,"followGet":false,"followSingles":true,"followRecent":false,"autoRequestCap":5}"#).unwrap())
             .unwrap();
-        assert!(!s.release_radar && !s.radar_notify && !s.follow_get && s.follow_singles);
+        assert!(!s.release_radar && !s.radar_notify && !s.follow_get && s.follow_singles && !s.follow_recent);
         assert_eq!(s.auto_request_cap, 5);
         assert!(s.apply(&serde_json::from_str(r#"{"autoRequestCap":4}"#).unwrap()).is_err());
         assert_eq!(s.auto_request_cap, 5, "a refused limit keeps the old one");

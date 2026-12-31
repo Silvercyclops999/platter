@@ -22,7 +22,9 @@ export function search(query: string): HeadphoneEntry[] {
   const q = fold(query.trim());
   const words = q.split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  return MOCK_HEADPHONES.filter((h) => words.every((w) => fold(h.name).includes(w))).slice(0, 50);
+  // A number is a whole word, like the app's own search.
+  const has = (name: string, w: string) => (/^\d+$/.test(w) ? name.split(/[^\p{L}\p{N}]+/u).includes(w) : name.includes(w));
+  return MOCK_HEADPHONES.filter((h) => words.every((w) => has(fold(h.name), w))).slice(0, 50);
 }
 
 /** A believable profile: a bass shelf, a few peaks, a treble shelf. */

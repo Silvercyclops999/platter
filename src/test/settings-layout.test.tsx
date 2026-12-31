@@ -127,7 +127,7 @@ describe("More", () => {
     }
     expect(Object.fromEntries(GROUPS.map((g) => [g, visible[g].length]))).toEqual({
       "Accounts and services": 2,
-      "Playback and sound": 10,
+      "Playback and sound": 11,
       "Library and lyrics": 9,
       "Downloads and devices": 4,
       Appearance: 5,

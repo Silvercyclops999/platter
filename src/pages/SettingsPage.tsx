@@ -359,6 +359,11 @@ const LEVELING = [
   { value: "album", label: "Album" },
   { value: "off", label: "Off" },
 ] as const satisfies SelectOption<Settings["leveling"]>[];
+const LOUDNESS = [
+  { value: "quiet", label: "Quiet" },
+  { value: "normal", label: "Normal" },
+  { value: "loud", label: "Loud" },
+] as const satisfies SelectOption<Settings["loudnessLevel"]>[];
 
 /** Where the app lives while its window is closed. */
 const TRAY = platform === "mac" ? "menu bar" : "tray";
@@ -2757,6 +2762,16 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       control: (ids) => select(s, (x) => x.leveling, LEVELING, ids, (v) => updateSettings({ leveling: v })),
     },
     {
+      key: "loudnessLevel",
+      section: "Playback and sound",
+      group: "Sound",
+      title: "How loud songs play",
+      description: "Normal is about as loud as other music apps. Loud is for the car and noisy places. This device only.",
+      more: "Normal brings songs to about the same loudness as other music apps and turns a quiet song up only as far as its loudest moment allows, so nothing is squashed or distorted. Loud goes a few steps further: quiet songs are turned up more and their very loudest moments are held back a little. Quiet leaves more room for soft passages. Headphone correction and the equalizer make the room they need song by song, so they don't turn everything down. This device only.",
+      note: s?.leveling === "off" ? "Turn on Level loudness between songs to use this." : undefined,
+      control: (ids) => select(s, (x) => x.loudnessLevel ?? "normal", LOUDNESS, ids, (v) => updateSettings({ loudnessLevel: v })),
+    },
+    {
       key: "preampDb",
       section: "Playback and sound",
       group: "Sound",
@@ -3469,7 +3484,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             page: "lidarr",
             title: "New albums from artists you follow",
             description: "Get them, or just show them on Release radar.",
-            more: "When an artist you follow puts out a new official album, EP or single, Lidarr gets it with the same checks as any request, and you hear when it's here. This works with Release radar hidden too. Releases they lead with a guest count; songs they only feature on don't. Only releases that come out after you follow, never their older albums. Bootlegs, promos, live albums and anything sharing a title with an album in your library, unreleased ones included, are never asked for. An artist's menu can just show theirs.",
+            more: "When an artist you follow puts out a new official album, EP or single, Lidarr gets it with the same checks as any request, and you hear when it's here. This works with Release radar hidden too. Releases they lead with a guest count; songs they only feature on don't. Releases from the two months before you follow come in too (you can turn that off), never their older albums. Bootlegs, promos, live albums and anything sharing a title with an album in your library, unreleased ones included, are never asked for. An artist's menu can just show theirs.",
             control: (ids) =>
               select(s, (x) => (x.followGet === false ? "show" : "get"), FOLLOW_GET_OPTIONS, ids, (v) => updateSettings({ followGet: v === "get" })),
           },
@@ -3481,6 +3496,15 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             description: "Singles from artists you follow are got as well as albums and EPs.",
             shown: s?.followGet !== false,
             control: (ids) => toggle(s, "followSingles", ids),
+          },
+          {
+            key: "followRecent",
+            section: "Accounts and services",
+            page: "lidarr",
+            title: "Get what came out just before",
+            description: "When you follow someone, their releases from the last two months come in too.",
+            shown: s?.followGet !== false,
+            control: (ids) => toggle(s, "followRecent", ids),
           },
           {
             key: "autoRequestCap",

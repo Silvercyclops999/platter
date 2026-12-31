@@ -49,7 +49,7 @@ export function mockSignalPath(i: MockSignalInput): SignalPath {
   const crossfade = bitPerfect ? "off" : s.crossfade === "off" ? "off" : s.crossfade === "fixed" ? "fixed" : "smart";
   const base = {
     loudness: { on: leveling !== "off", mode: leveling, gainDb: i.track && leveling !== "off" ? -6.2 : null },
-    eq: { eq: eqOn, correction: !!corr, correctionPreampDb: corr?.preampDb ?? null, preampDb, limiter: !bitPerfect && s.limiter },
+    eq: { eq: eqOn, correction: !!corr, correctionPreampDb: null, preampDb, limiter: !bitPerfect && s.limiter },
     // Where Automix plays isn't modelled here; the core decides per song.
     blend: { automix: false, crossfade, crossfadeMs: crossfade === "fixed" ? s.crossfadeSeconds * 1000 : null },
     output,

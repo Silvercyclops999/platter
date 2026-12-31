@@ -104,6 +104,7 @@ function CorrectionBlock() {
   const [bypass, setBypass] = useState(false);
   const bypassRef = useRef(false);
   const [guess, setGuess] = useState<HeadphoneEntry[]>([]);
+  const [unmeasured, setUnmeasured] = useState<string | null>(null);
   const binding = bindingFor(s, device);
 
   useEffect(() => {
@@ -146,8 +147,16 @@ function CorrectionBlock() {
     if (!deviceId || !searching) return;
     let alive = true;
     backend.headphoneDetect().then(
-      (g) => alive && setGuess(g.matches),
-      () => alive && setGuess([]),
+      (g) => {
+        if (!alive) return;
+        setGuess(g.matches);
+        setUnmeasured(g.unmeasured ?? null);
+      },
+      () => {
+        if (!alive) return;
+        setGuess([]);
+        setUnmeasured(null);
+      },
     );
     return () => {
       alive = false;
@@ -221,7 +230,18 @@ function CorrectionBlock() {
               ))}
             </ul>
           )}
-          {results && results.length === 0 && <p className="hifi-note">No headphones match "{query.trim()}".</p>}
+          {!query.trim() && unmeasured && (
+            <p className="hifi-note">
+              {`Got ${unmeasured}? Nobody has published a measurement of them yet, so there's no correction for them, and one made for another model would make them sound wrong. Leave this off: they already adjust their sound to your ears as they play.`}
+            </p>
+          )}
+          {results && results.length === 0 && (
+            <p className="hifi-note">
+              {/\d$/.test(query.trim())
+                ? `No headphones match "${query.trim()}". If that's a new model, nobody has published a measurement of it yet, so there's no correction to use.`
+                : `No headphones match "${query.trim()}".`}
+            </p>
+          )}
           {binding && picking && (
             <Button size="sm" variant="ghost" onClick={() => usePicking.getState().set(false)}>
               Cancel

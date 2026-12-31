@@ -920,6 +920,7 @@ pub fn run() {
                     db: db.clone(),
                     clock: Arc::new(db::queries::now_s),
                     ttl: lidarr::mbpick::CACHE_TTL,
+                    waited_on: false,
                 }),
                 artist_mbid: Arc::new(lidarr::InfoMbid(artist_info.clone())),
                 album_wait: std::time::Duration::from_secs(2),
@@ -1335,22 +1336,23 @@ pub fn run() {
 
             // Release radar: new releases on MusicBrainz, about once a day.
             {
-                let mb = |ttl: i64| -> Arc<dyn lidarr::mbpick::MbGet> {
+                let mb = |ttl: i64, waited_on: bool| -> Arc<dyn lidarr::mbpick::MbGet> {
                     Arc::new(lidarr::mbpick::MbCached {
                         http: artist_info.http(),
                         limiter: artist_info.musicbrainz_limiter(),
                         db: db.clone(),
                         clock: Arc::new(db::queries::now_s),
                         ttl,
+                        waited_on,
                     })
                 };
                 let info = artist_info.clone();
                 let radar = radar::Radar::new(radar::RadarDeps {
                     db: db.clone(),
-                    mb: mb(radar::MB_TTL),
+                    mb: mb(radar::MB_TTL, false),
                     mbids: Arc::new(radar::commands::RadarMbids {
                         info: Arc::new(lidarr::InfoMbid(artist_info.clone())),
-                        picker: lidarr::mbpick::Picker { mb: mb(lidarr::mbpick::CACHE_TTL) },
+                        picker: lidarr::mbpick::Picker { mb: mb(lidarr::mbpick::CACHE_TTL, false) },
                     }),
                     follows: Arc::new(sync::follows::SyncFollows { store: sync_store.clone() }),
                     top: Arc::new(radar::StatsTop(db.clone())),
@@ -1370,7 +1372,7 @@ pub fn run() {
                 // pages, Fans also like, New to you).
                 let discover = discover::Discover::new(discover::DiscoverDeps {
                     db: db.clone(),
-                    mb: mb(lidarr::mbpick::CACHE_TTL),
+                    mb: mb(lidarr::mbpick::CACHE_TTL, true),
                     similar: Arc::new(discover::lb::LbCached {
                         http: artist_info.http(),
                         limiter: Arc::new(artistinfo::limit::Limiter::per_second(1.0)),
@@ -1379,7 +1381,7 @@ pub fn run() {
                     }),
                     mbids: Arc::new(radar::commands::RadarMbids {
                         info: Arc::new(lidarr::InfoMbid(artist_info.clone())),
-                        picker: lidarr::mbpick::Picker { mb: mb(lidarr::mbpick::CACHE_TTL) },
+                        picker: lidarr::mbpick::Picker { mb: mb(lidarr::mbpick::CACHE_TTL, false) },
                     }),
                     top: Arc::new(radar::StatsTop(db.clone())),
                     info: Arc::new(artist_info.clone()),
