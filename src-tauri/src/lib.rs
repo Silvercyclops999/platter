@@ -72,6 +72,8 @@ pub mod web;
 
 #[cfg(test)]
 mod plex_requests_tests;
+#[cfg(test)]
+pub(crate) mod test_ports;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -1836,6 +1838,7 @@ pub fn run() {
             plex::commands::auth_sign_out,
             plex::commands::servers_list,
             plex::commands::server_select,
+            plex::commands::server_check_now,
             plex::commands::health,
             plex::commands::open_local_network_settings,
             plex::commands::home_users,

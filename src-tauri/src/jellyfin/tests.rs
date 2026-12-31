@@ -376,10 +376,7 @@ async fn wrong_address_not_jellyfin_and_too_old() {
     let d = tempfile::tempdir().unwrap();
     let (jf, _) = manager(d.path(), Arc::new(MemoryStore::new()));
     // Nothing listening there.
-    let url = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
-    };
+    let url = crate::test_ports::dead_uri();
     assert_eq!(jf.check(&url).await.unwrap_err().to_string(), format!("invalid: {WRONG_URL}"));
     assert!(jf.check("").await.is_err());
 

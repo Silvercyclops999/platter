@@ -172,6 +172,7 @@ describe("swipe a song row right to queue it", () => {
     // An early sideways move, well inside the 10 px the row waits for: the page is held.
     expect(move(105, 301)).toBe(false);
     fireEvent.pointerUp(li, { pointerId: 7, clientX: 105, clientY: 301, pointerType: "touch" });
+    fireEvent.touchEnd(list, { touches: [] });
     // After letting go nothing is held any more.
     expect(move(140, 300)).toBe(true);
     // A press that heads down scrolls as usual.
@@ -180,6 +181,58 @@ describe("swipe a song row right to queue it", () => {
     fireEvent.pointerMove(li, { pointerId: 8, clientX: 102, clientY: 330, pointerType: "touch" });
     expect(move(110, 340)).toBe(true);
     fireEvent.pointerUp(li, { pointerId: 8, clientX: 110, clientY: 340, pointerType: "touch" });
+  });
+
+  it("a scroll that started with a sideways wobble still scrolls the page, by hand", () => {
+    const t = tracks()[2];
+    const { container } = render(
+      <div className="phone">
+        <div className="page" style={{ overflowY: "auto" }}>
+          <ul>
+            <SongRow track={t} onPlay={() => undefined} />
+          </ul>
+        </div>
+      </div>,
+    );
+    const page = container.querySelector<HTMLElement>(".page")!;
+    Object.defineProperty(page, "scrollHeight", { configurable: true, value: 3000 });
+    Object.defineProperty(page, "clientHeight", { configurable: true, value: 800 });
+    const li = container.querySelector<HTMLLIElement>("li.ph-song")!;
+    const list = li.parentElement!;
+    const add = vi.spyOn(player, "addToQueue");
+    fireEvent.touchStart(list, { touches: [{ clientX: 100, clientY: 500 }] });
+    fireEvent.pointerDown(li, { pointerId: 9, clientX: 100, clientY: 500, button: 0, pointerType: "touch" });
+    // The wobble: 5 px right, 2 up. The page is held, so WebKit won't scroll it for this touch.
+    expect(touchMove(list, 105, 498)).toBe(false);
+    // Then straight up: the row lets go, and the page follows the finger.
+    fireEvent.pointerMove(li, { pointerId: 9, clientX: 106, clientY: 460, pointerType: "touch" });
+    expect(touchMove(list, 106, 460)).toBe(false);
+    expect(page.scrollTop).toBe(38);
+    expect(touchMove(list, 106, 300)).toBe(false);
+    expect(page.scrollTop).toBe(198);
+    fireEvent.pointerUp(li, { pointerId: 9, clientX: 106, clientY: 300, pointerType: "touch" });
+    fireEvent.touchEnd(list, { touches: [] });
+    expect(add).not.toHaveBeenCalled();
+    expect(li).not.toHaveClass("is-swiping");
+    // The next touch starts clean: a straight scroll is the page's own.
+    fireEvent.touchStart(list, { touches: [{ clientX: 100, clientY: 500 }] });
+    expect(touchMove(list, 100, 450)).toBe(true);
+  });
+
+  it("a wobble and then a swipe right still queues the song", () => {
+    const t = tracks()[2];
+    const add = vi.spyOn(backend, "queueAdd");
+    const li = row(t);
+    const list = li.parentElement!;
+    fireEvent.touchStart(list, { touches: [{ clientX: 100, clientY: 300 }] });
+    fireEvent.pointerDown(li, { pointerId: 9, clientX: 100, clientY: 300, button: 0, pointerType: "touch" });
+    expect(touchMove(list, 105, 299)).toBe(false);
+    fireEvent.pointerMove(li, { pointerId: 9, clientX: 140, clientY: 302, pointerType: "touch" });
+    expect(touchMove(list, 140, 302)).toBe(false);
+    fireEvent.pointerMove(li, { pointerId: 9, clientX: 200, clientY: 304, pointerType: "touch" });
+    fireEvent.pointerUp(li, { pointerId: 9, clientX: 200, clientY: 304, pointerType: "touch" });
+    fireEvent.touchEnd(list, { touches: [] });
+    expect(add).toHaveBeenCalledWith([t.id], "end");
   });
 
   it("if the system takes the touch anyway, the row goes back and nothing is held or queued", () => {

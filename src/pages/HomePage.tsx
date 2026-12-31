@@ -40,6 +40,7 @@ import "./home.css";
 import { LoadError } from "../components/LoadError";
 import { openSetting } from "./SoundMapPage";
 import { HomeExplore } from "./HomeExplore";
+import { FirstRun, useFirstRunNote } from "./FirstRun";
 import { CratesLink, RecordHero, RecordShelves, hasRecords, useRecordHome, useRecordsLead } from "./RecordHome";
 
 /**
@@ -169,6 +170,7 @@ export function HomePage() {
     root.current?.closest(".main__scroll")?.scrollTo({ top: 0 });
   };
 
+  const firstRun = useFirstRunNote();
   const libraryEmpty =
     data && data.shortcuts.length === 0 && visibleShelves(data, "all").length === 0 && offlineAlbums.length === 0;
   const showOfflineShelf = offlineAlbums.length > 0 && (filter === "all" || filter === "albums");
@@ -189,6 +191,8 @@ export function HomePage() {
         <LoadError what="Home" error={error} onRetry={retry} inline />
       ) : libFailed && !data ? (
         <LoadError what="what's on this computer" onRetry={retryLib} inline />
+      ) : libraryEmpty && firstRun ? (
+        <FirstRun note={firstRun} />
       ) : libraryEmpty && cachedOnly ? (
         <div className="empty-state" role="status">
           <WifiOff size={40} strokeWidth={1.5} aria-hidden="true" />

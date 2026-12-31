@@ -166,10 +166,7 @@ mod tests {
         let http = reqwest::Client::new();
         let e = translate(&http, "", "en", &lines(&["x"])).await.unwrap_err();
         assert_eq!(e.to_string(), format!("invalid: {NOT_SET}"));
-        let gone = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
-        };
+        let gone = crate::test_ports::dead_uri();
         assert!(matches!(translate(&http, &gone, "en", &lines(&["x"])).await, Err(AppError::Network(_))));
         let s = MockServer::start().await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(403)).mount(&s).await;

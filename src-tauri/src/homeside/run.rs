@@ -1547,6 +1547,8 @@ pub fn build(env: Env) -> AppResult<Parts> {
     };
     let store = SyncStore::new(db.clone(), device);
     let plex = PlexState::with_parts(env.data.join("plex"), keys.clone(), crate::plex::auth::PLEX_TV, Default::default())?;
+    // With several servers it waits for a computer's choice, as before.
+    plex.set_choose_by_music(false);
     let web: Arc<dyn crate::web::Web> = Arc::new(crate::web::ReqwestWeb::new()?);
     let name = env.name.clone();
     let shared = crate::lidarr::shared::Shared::new(store.clone(), Arc::new(move || name.clone()));

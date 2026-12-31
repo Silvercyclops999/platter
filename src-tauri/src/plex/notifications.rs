@@ -471,9 +471,7 @@ mod tests {
         use crate::plex::identity::ClientIdentity;
         use crate::plex::token::Token;
         use std::sync::Arc;
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        drop(l);
+        let addr = crate::test_ports::dead_addr();
         let c = PlexClient::new(
             &format!("http://{addr}"),
             Token::new("t").unwrap(),

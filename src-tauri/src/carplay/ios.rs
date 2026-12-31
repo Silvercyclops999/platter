@@ -298,6 +298,8 @@ extern "C-unwind" fn set_delegate_class(this: *mut AnyObject, cmd: Sel, class: *
         let car = !role.is_null() && (*role).isEqualToString(CPTemplateApplicationSceneSessionRoleApplication);
         if car { CarDelegate::class() as *const AnyClass } else { class }
     };
+    // The phone's own screen: links that launch the app reach it too.
+    crate::platform::ios_launch_link::on_scene_delegate_class(class);
     if let Some(original) = SET_DELEGATE_CLASS.get() {
         // SAFETY: the original has this exact signature.
         unsafe {

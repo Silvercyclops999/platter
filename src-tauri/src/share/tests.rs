@@ -379,6 +379,7 @@ async fn opening_links_resolves_against_the_library() {
             circle: None,
             share_ask: None,
             relay: None,
+            search: None,
         }
     );
     // A listening session invite is handed over to join.
@@ -454,4 +455,45 @@ async fn links_name_the_server_that_has_the_item() {
     // A server whose music isn't here.
     let gone = link::server_tag("machine-c");
     assert_eq!(f.share.resolve(&format!("platter://album/60?s={gone}")).await.status, DeepLinkStatus::NotInLibrary);
+}
+
+#[tokio::test]
+async fn an_open_link_carries_another_apps_music_link_to_search() {
+    let f = fx();
+    let sent = "https://music.example.com/us/album/night/123?i=456&l=en";
+    let encoded = format!("platter://open?url={}", percent_encoding::utf8_percent_encode(sent, percent_encoding::NON_ALPHANUMERIC));
+    for raw in [encoded.as_str(), &format!("platter://open?url={sent}"), &format!("platter:open?url={sent}"), &format!("platter:///open?url={sent}")] {
+        let o = f.share.resolve(raw).await;
+        assert_eq!((o.status, o.search.as_deref(), o.kind), (DeepLinkStatus::Open, Some(sent), None), "{raw}");
+    }
+    // It isn't a remote-control link, so it reaches the screen.
+    assert!(crate::feed::deck::automation::parse_link(&encoded).is_none());
+    // Words work too, and the link may come after other parts.
+    let o = f.share.resolve("platter://open?text=Night+Drive%20Artist").await;
+    assert_eq!(o.search.as_deref(), Some("Night Drive Artist"));
+    let o = f.share.resolve("platter://open?url=Listen%20to%20this%0Ahttps%3A%2F%2Fx.example%2Ftrack%2F1%0A").await;
+    assert_eq!(o.search.as_deref(), Some("Listen to this https://x.example/track/1"), "lines become spaces");
+    let o = f.share.resolve("platter://open?url=https://x.example/a?b=1#t=30").await;
+    assert_eq!(o.search.as_deref(), Some("https://x.example/a?b=1#t=30"), "a # stays part of the link");
+    let o = f.share.resolve(&format!("platter://open?text={}", "é".repeat(link::MAX_OPEN_TEXT))).await;
+    assert_eq!(o.status, DeepLinkStatus::Open, "the limit counts characters, not bytes");
+    let o = f.share.resolve(&format!("platter://open?from=shortcut&url={sent}")).await;
+    assert_eq!(o.search.as_deref(), Some(sent));
+    // Nothing to look up, too much, or a broken link.
+    for bad in [
+        "platter://open".to_string(),
+        "platter://open?url=".to_string(),
+        "platter://open?url=%20%20".to_string(),
+        "platter://open/extra?url=https://x.example".to_string(),
+        format!("platter://open?url={}", "a".repeat(link::MAX_OPEN_TEXT + 1)),
+        "https://open?url=https://x.example".to_string(),
+    ] {
+        let o = f.share.resolve(&bad).await;
+        assert_eq!((o.status, o.search), (DeepLinkStatus::Invalid, None), "{bad}");
+    }
+    // It waits for the screen like any other link.
+    let ev = Arc::new(Events::default());
+    f.share.set_events(ev.clone());
+    f.share.open(&encoded).await;
+    assert_eq!(f.share.take().and_then(|t| t.search).as_deref(), Some(sent));
 }
