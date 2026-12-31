@@ -16,7 +16,7 @@ import { backend } from "../lib/backend";
 import { formatDuration, trackArtistLine } from "../lib/format";
 import { LYRIC_LINES_MAX } from "../lib/shareCard";
 import type { LyricLine, Lyrics, LyricsCandidate, LyricsCandidates, LyricsCheck, LyricsVerdict, Track } from "../lib/types";
-import { openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
+import { FIND_WORDS, findWordsOnline, openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
 import { openShareCard, useLyricPick } from "../stores/shareCard";
 import { useSettings, updateSettings } from "../stores/settings";
 import { toast } from "../stores/toasts";
@@ -328,6 +328,11 @@ export function LyricsFooter({ lyrics, track, synced, texts, extras }: FooterPro
       ) : (
         <div className="lyrics-trust__bar">
           <span className="lyrics-trust__from">{label}</span>
+          {heardNote(lyrics) && (
+            <button type="button" className="lyrics-trust__btn" onClick={() => void findWordsOnline(track)}>
+              {FIND_WORDS}
+            </button>
+          )}
           <button type="button" className="lyrics-trust__btn lyrics-trust__more" aria-label={OPTIONS_LABEL} aria-haspopup="menu" title={OPTIONS_LABEL} onClick={menu}>
             <MoreHorizontal size={18} aria-hidden="true" />
           </button>

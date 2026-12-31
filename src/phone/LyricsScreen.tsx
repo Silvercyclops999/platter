@@ -7,7 +7,7 @@
  * computer; otherwise the whole line lights.
  */
 import { usePullToClose } from "./pullToClose";
-import { AlertTriangle, ChevronDown, Clock, Languages, LocateFixed, Maximize2, Minus, MoreHorizontal, Pause, PenLine, Play, Plus, RotateCw } from "lucide-react";
+import { AlertTriangle, ChevronDown, Clock, Languages, LocateFixed, Maximize2, Minus, MoreHorizontal, Pause, PenLine, Play, Plus, RotateCw, Search } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { backend } from "../lib/backend";
 import { trackArtistLine } from "../lib/format";
@@ -18,7 +18,7 @@ import { HOME_WRITING_TEXT, WRITING_TEXT } from "../shell/TranscribeOffer";
 import { LyricWords, usePlayhead } from "../shell/lyricWords";
 import { useLyricExtras, type Extras } from "../shell/lyricExtras";
 import { OPTIONS_LABEL, heardNote, TIMING_HELD, TIMING_ITEM, offsetText, useTimingHeld } from "../shell/LyricsTrust";
-import { openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
+import { FIND_WORDS, findWordsOnline, openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
 import { NUDGE_MS, nudgeLyricsOffset, offsetArrived, openWrongLyrics, setLyricsOffset, useWrongLyrics } from "../stores/wrongLyrics";
 import { useTheme } from "../stores/theme";
 import { toast } from "../stores/toasts";
@@ -181,7 +181,14 @@ function LyricsFull({ track }: { track: Track }) {
         onTouchMove={timed ? pause : undefined}
         onWheel={timed ? pause : undefined}
       >
-        {lyrics && heardNote(lyrics) && <p className="ph-lyrics__note">{heardNote(lyrics)}</p>}
+        {lyrics && heardNote(lyrics) && (
+          <div className="ph-lyrics__heard">
+            <p className="ph-lyrics__note">{heardNote(lyrics)}</p>
+            <button type="button" className="ph-pill" onClick={() => findWords(track)}>
+              <Search size={16} aria-hidden="true" /> {FIND_WORDS}
+            </button>
+          </div>
+        )}
         {timed ? (
           <TimedLines lines={timed} current={current} word={word} onSeek={seekTo} extras={extras} />
         ) : lyrics ? (
@@ -348,6 +355,12 @@ export function TimingBar({ lyrics, track, onDone }: { lyrics: Lyrics; track: Tr
   );
 }
 
+/** The editor opens over the player, so the lyrics make room for it. */
+function findWords(track: Track) {
+  phone.closeLyrics();
+  void findWordsOnline(track);
+}
+
 /**
  * A song with no lyrics: say so plainly, and offer to look again (the
  * sources may have it now) or to write them.
@@ -382,6 +395,13 @@ export function NoLyrics({ track }: { track: Track }) {
         <button
           type="button"
           className="ph-pill is-primary"
+          onClick={() => findWords(track)}
+        >
+          <Search size={16} aria-hidden="true" /> {FIND_WORDS}
+        </button>
+        <button
+          type="button"
+          className="ph-pill"
           onClick={() => {
             phone.closeLyrics();
             openLyricsEditor(track);

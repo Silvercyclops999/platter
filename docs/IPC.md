@@ -1568,6 +1568,7 @@ the call: when the artist or lyrics request fails, that part is just left out.
 | `lyrics_choose` | `{ trackId, pick }` | – |
 | `lyrics_look_again` | `{ trackId }` | – |
 | `lyrics_search_web` | `{ trackId }` | – |
+| `lyrics_paste` | – | `string \| null` |
 | `lyrics_asked` | `{ trackId }` | `bool` |
 | `lyrics_offset` | `{ trackId, offsetMs }` | – |
 | `lyrics_choices_count` | – | `number` |
@@ -1711,7 +1712,10 @@ theirs without timing are lined up to it when shown (`timedHere`), so words
 pasted from a website and small corrections stay in time, with section labels
 such as `[Chorus]` left out. The text itself is stored as it was typed.
 `lyrics_search_web` opens a web search for the title, artist
-and "lyrics" in the browser. Nothing is read back from it.
+and "lyrics" in the browser. Nothing is read back from it. `lyrics_paste`
+returns the text on the clipboard when the user presses Paste in the lyrics
+editor, or `null` when there is none or it is over 64 KB. It is never read
+at any other time.
 
 `lyrics_export` opens a save dialog (suggested name `fileName` made safe for
 file systems, ending in `.lrc`) and writes `text` where the user picks.

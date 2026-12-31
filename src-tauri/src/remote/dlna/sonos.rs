@@ -68,6 +68,8 @@ pub struct Set {
     pub sub: bool,
     /// The other speakers of the set.
     pub members: Vec<Member>,
+    /// Without the layout: speakers in the room other than the lead and subs.
+    pub others: usize,
 }
 
 impl Set {
@@ -119,7 +121,8 @@ pub fn parse_groups(state: &str) -> Vec<Group> {
 /// The layout of every Sonos system among `devices` (usually one): asked
 /// of one speaker, then of a speaker that layout doesn't cover, if any.
 /// Three asks at most.
-pub async fn groups(soap: &Soap, devices: &[DlnaDevice]) -> Vec<Group> {
+pub async fn groups(soap: &Soap, devices: &[DlnaDevice], wait: std::time::Duration) -> Vec<Group> {
+    let until = tokio::time::Instant::now() + wait;
     let mut out: Vec<Group> = Vec::new();
     let mut asked: Vec<&str> = Vec::new();
     for _ in 0..3 {
@@ -127,7 +130,8 @@ pub async fn groups(soap: &Soap, devices: &[DlnaDevice]) -> Vec<Group> {
         let Some(d) = devices.iter().find(|d| d.topology.is_some() && !covered(d.udn()) && !asked.contains(&d.udn())) else { break };
         asked.push(d.udn());
         let Some(svc) = &d.topology else { continue };
-        if let Ok(r) = soap.call(svc, "GetZoneGroupState", &[]).await
+        // What was read before the time ran out is kept.
+        if let Ok(Ok(r)) = tokio::time::timeout_at(until, soap.call(svc, "GetZoneGroupState", &[])).await
             && let Some(state) = super::text(&r, "ZoneGroupState")
         {
             for g in parse_groups(&state) {
@@ -137,6 +141,18 @@ pub async fn groups(soap: &Soap, devices: &[DlnaDevice]) -> Vec<Group> {
             }
         }
     }
+    out
+}
+
+/// A fresh layout, plus the groups of the last one whose speakers it
+/// doesn't cover (another Sonos system that didn't answer this time).
+/// Each group comes with when it was read, which is kept as it is.
+pub fn merge_layouts<T>(fresh: Vec<(T, Group)>, cached: Vec<(T, Group)>) -> Vec<(T, Group)> {
+    let covered =
+        |g: &Group| g.zones.iter().any(|z| fresh.iter().any(|(_, f)| f.zones.iter().any(|y| y.uuid == z.uuid)));
+    let keep: Vec<(T, Group)> = cached.into_iter().filter(|(_, g)| !covered(g)).collect();
+    let mut out = fresh;
+    out.extend(keep);
     out
 }
 
@@ -191,9 +207,11 @@ pub fn arrange(devices: Vec<DlnaDevice>, groups: &[Group]) -> Vec<DlnaDevice> {
             rooms: rooms.len().max(1),
             // Left and right on two speakers.
             pair: map.split(';').filter_map(|p| p.split_once(':')).any(|(_, c)| c == "LF,LF") && has("RF"),
-            surround: g.zones.iter().any(|z| z.satellite) || has("LR") || has("RR"),
+            // A sub on its own is a satellite too: the channels tell them apart.
+            surround: if map.is_empty() { g.zones.iter().any(|z| z.satellite) } else { has("LR") || has("RR") },
             sub: has("SW"),
             members: g.zones.iter().filter(|z| z.uuid != g.coordinator).map(|z| member(&by_udn, &z.uuid)).collect(),
+            others: 0,
         };
         let mut row = lead;
         if !rooms.is_empty() {
@@ -218,11 +236,18 @@ pub fn arrange(devices: Vec<DlnaDevice>, groups: &[Group]) -> Vec<DlnaDevice> {
                 let is_sub = model_has(&d, "sub");
                 let set = o.set.get_or_insert_with(|| Set { rooms: 1, ..Set::default() });
                 set.members.push(m);
-                set.sub |= is_sub;
-                // Two of the same speaker: a pair. Anything else but a sub:
-                // a set with surrounds.
-                set.pair = set.members.len() == 1 && same_model;
-                set.surround |= !same_model && !is_sub;
+                if is_sub {
+                    set.sub = true;
+                } else {
+                    // Two of the same speaker: a pair. Anything else: a set
+                    // with surrounds.
+                    set.others += 1;
+                    set.pair = set.others == 1 && same_model;
+                    set.surround |= !same_model || set.others > 1;
+                    if set.surround {
+                        set.pair = false;
+                    }
+                }
             }
             None => by_room.push(d),
         }

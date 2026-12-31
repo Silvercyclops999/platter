@@ -376,6 +376,21 @@ async fn the_last_layout_is_used_when_no_speaker_answers_for_it() {
 }
 
 #[tokio::test]
+async fn a_kept_layout_still_goes_stale_while_the_list_refreshes() {
+    let fakes = sonos_system(Some(LAYOUT)).await;
+    let src = source(&fakes).with_layout_ttl(Duration::from_millis(700));
+    let first = rows(&src.renderers().await);
+    for f in &fakes {
+        f.state.lock().zone_state = None;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rows(&src.renderers().await), first);
+    // Refreshing didn't renew it: past its time, the rooms show one by one.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(rows(&src.renderers().await).len() > first.len());
+}
+
+#[tokio::test]
 async fn two_sonos_systems_on_one_network_both_get_their_layout() {
     let one = r#"<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_0000000000A101400" ID="a:1"><ZoneGroupMember UUID="RINCON_0000000000A101400" ZoneName="Kitchen"/></ZoneGroup></ZoneGroups></ZoneGroupState>"#;
     let two = r#"<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_0000000000B101400" ID="b:1"><ZoneGroupMember UUID="RINCON_0000000000B101400" ZoneName="Den" ChannelMapSet="RINCON_0000000000B101400:LF,LF;RINCON_0000000000B201400:RF,RF"/><ZoneGroupMember UUID="RINCON_0000000000B201400" ZoneName="Den" Invisible="1"/></ZoneGroup></ZoneGroups></ZoneGroupState>"#;
@@ -474,4 +489,57 @@ fn hinted_speakers_the_search_already_found_are_read_once() {
             "http://[fe80::1]:1400/xml/device_description.xml"
         ]
     );
+}
+
+#[test]
+fn a_soundbar_with_only_a_sub_says_so() {
+    let loc = Url::parse("http://127.0.0.1:1400/xml/device_description.xml").unwrap();
+    let dev = |udn: &str, model: &str| parse_description(&super::fake::sonos_description(udn, "Lounge", model), &loc).unwrap();
+    let layout = r#"<ZoneGroups><ZoneGroup Coordinator="RINCON_0000000000C101400" ID="c:1">
+      <ZoneGroupMember UUID="RINCON_0000000000C101400" ZoneName="Lounge" HTSatChanMapSet="RINCON_0000000000C101400:LF,RF;RINCON_0000000000C201400:SW">
+        <Satellite UUID="RINCON_0000000000C201400" ZoneName="Lounge" Invisible="1"/>
+      </ZoneGroupMember></ZoneGroup></ZoneGroups>"#;
+    let devs = sonos::arrange(vec![dev("RINCON_0000000000C101400", "Sonos Beam"), dev("RINCON_0000000000C201400", "Sonos Sub Mini")], &sonos::parse_groups(layout));
+    assert_eq!(devs.len(), 1);
+    assert_eq!(devs[0].player().product, "Sonos Beam with Sub");
+}
+
+#[test]
+fn a_partial_layout_keeps_the_other_systems_last_groups() {
+    let g = sonos::parse_groups(LAYOUT);
+    let old: Vec<(u8, sonos::Group)> = g.iter().cloned().map(|x| (0, x)).collect();
+    let merged = sonos::merge_layouts(vec![(1, g[0].clone())], old.clone());
+    assert_eq!(merged.len(), g.len());
+    assert_eq!(merged[0], (1, g[0].clone()));
+    // The groups kept from before keep their old time.
+    assert!(merged[1..].iter().all(|(at, _)| *at == 0));
+    // A fresh answer wins over the cached groups it covers.
+    let mut moved = g[1].clone();
+    moved.zones.push(g[0].zones[0].clone());
+    let merged: Vec<sonos::Group> =
+        sonos::merge_layouts(vec![(1, moved.clone())], old).into_iter().map(|(_, x)| x).collect();
+    assert!(merged.contains(&moved) && !merged.contains(&g[0]) && !merged.contains(&g[1]));
+}
+
+#[test]
+fn hints_only_point_at_this_network() {
+    // 10.x, 172.16-31.x and the 192 private range all count.
+    let private_c = std::net::Ipv4Addr::new(192, 168, 1, 20).to_string();
+    for ok in ["10.0.0.11", "172.16.4.2", private_c.as_str(), "169.254.3.4"] {
+        assert!(hint_allowed(&ok.parse().unwrap()), "{ok}");
+    }
+    for bad in ["8.8.8.8", "127.0.0.1", "fe80::1", "2001:db8::1"] {
+        assert!(!hint_allowed(&bad.parse().unwrap()), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn without_the_layout_a_pair_with_a_sub_is_still_a_pair() {
+    let mut fakes = Vec::new();
+    for (udn, model) in [("RINCON_00000000000101400", "Sonos Sub"), ("RINCON_00000000000201400", "Sonos Five"), ("RINCON_00000000000301400", "Sonos Five")] {
+        fakes.push(FakeRenderer::sonos(udn, "Study", model, None).await);
+    }
+    let devs = source(&fakes).renderers().await;
+    assert_eq!(devs.len(), 1);
+    assert_eq!(devs[0].player().product, "Sonos Five stereo pair");
 }

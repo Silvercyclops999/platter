@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trackMenuItems } from "../components/TrackRow";
 import { backend } from "../lib/backend";
-import { clockTenths, isSynced, linesFromText, lrcTag, lyricsFromText, parseLrc, textFromLines, toLrc, unsyncedCount, type EditLine } from "../lib/lrc";
+import { clockTenths, isSynced, linesFromPaste, linesFromText, lrcTag, lyricsFromText, parseLrc, textFromLines, toLrc, unsyncedCount, type EditLine } from "../lib/lrc";
 import type { MockBackend } from "../lib/mock";
 import { mockLyricsKind } from "../lib/mock/details";
 import { DEFAULT_SETTINGS, type PlayerState, type Track } from "../lib/types";
@@ -22,11 +22,11 @@ import { chooseLyricsOption } from "./lyricsOptions";
 import { LyricsEditorHost } from "../shell/LyricsEditor";
 import { clearTimes, moveTo, nextStampable, nudge, prevStampable, reconcile, stamp, timelineWindow } from "../shell/lyricsSync";
 import { fullWindow } from "../stores/fullWindow";
-import { closeLyricsEditor, loadOwnLyricsIds, lyricsEditLabel, openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
+import { closeLyricsEditor, findWordsOnline, loadOwnLyricsIds, lyricsEditLabel, openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
 import { player, usePlayer } from "../stores/player";
 import { useRouter } from "../stores/router";
 import { loadSettings, useSettings } from "../stores/settings";
-import { useToasts } from "../stores/toasts";
+import { toast, useToasts } from "../stores/toasts";
 import { useUi } from "../stores/ui";
 
 const mock = backend as MockBackend;
@@ -337,6 +337,93 @@ describe("lyrics editor", () => {
     fireEvent.change(box, { target: { value: "One two\nThree four" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith(none.id, "One two\nThree four", false));
+  });
+
+  it("finds the words online, pastes them over what was heard, and can undo it", async () => {
+    vi.spyOn(backend, "ownLyrics").mockResolvedValue({ trackId: none.id, text: "[00:10.00]One two\n[00:15.00]Three fore", prefer: false, updatedAt: 1, auto: "small", fromHeard: true });
+    const save = vi.spyOn(backend, "ownLyricsSave").mockResolvedValue(undefined);
+    mock.clipboard = "3 Contributors\n[Verse]\nOne two\nThree four\nYou might also like\n12Embed";
+    render(<LyricsEditorHost />);
+    // From the lyrics: the browser opens with the editor waiting behind it.
+    await act(() => findWordsOnline(none));
+    expect(mock.searchedWeb).toContain(none.id);
+    const box = await screen.findByRole("textbox", { name: "Lyrics" });
+    await waitFor(() => expect(box).toHaveValue("One two\nThree fore"));
+    expect(screen.getByText(/come back and press Paste/)).toBeInTheDocument();
+    // No keyboard over the page on the way back.
+    expect(box).not.toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await waitFor(() => expect(box).toHaveValue("[Verse]\nOne two\nThree four"));
+    // Pressed twice: still pasted once, and Undo goes back to the start.
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await waitFor(() => expect(mock.pastes).toBe(2));
+    fireEvent.click(screen.getByRole("button", { name: "Undo paste" }));
+    expect(box).toHaveValue("One two\nThree fore");
+    expect(screen.queryByRole("button", { name: "Undo paste" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await waitFor(() => expect(box).toHaveValue("[Verse]\nOne two\nThree four"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(none.id, "[Verse]\nOne two\nThree four", false));
+  });
+
+  it("says so when there is nothing to paste or the browser won't open, and keeps the words", async () => {
+    const info = vi.spyOn(toast, "info");
+    const error = vi.spyOn(toast, "error");
+    vi.spyOn(backend, "lyricsSearchWeb").mockRejectedValueOnce(new Error("no browser"));
+    render(<LyricsEditorHost />);
+    await act(() => findWordsOnline(none));
+    expect(error).toHaveBeenCalledWith("Couldn't open the browser");
+    const box = await screen.findByRole("textbox", { name: "Lyrics" });
+    await waitFor(() => expect(box).toBeEnabled());
+    fireEvent.change(box, { target: { value: "My own line" } });
+    for (const nothing of [null, "  \n "]) {
+      mock.clipboard = nothing;
+      info.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+      await waitFor(() => expect(info).toHaveBeenCalledWith("Nothing to paste. Copy the words first."));
+      expect(box).toHaveValue("My own line");
+    }
+  });
+
+  it("pastes over synced lyrics without leaving Save blocked, and undoes it with the times", async () => {
+    const own = "[00:10.00]One two\n[00:15.00]Three four";
+    vi.spyOn(backend, "ownLyrics").mockResolvedValue({ trackId: none.id, text: own, prefer: false, updatedAt: 1 });
+    const save = vi.spyOn(backend, "ownLyricsSave").mockResolvedValue(undefined);
+    render(<LyricsEditorHost />);
+    act(() => openLyricsEditor(none));
+    const box = await screen.findByRole("textbox", { name: "Lyrics" });
+    await waitFor(() => expect(box).toHaveValue("One two\nThree four"));
+    mock.clipboard = "One two\nThree five";
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await waitFor(() => expect(box).toHaveValue("One two\nThree five"));
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    // Pasted over with the right words: every time is still known.
+    mock.clipboard = "One two\nThree four\n";
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await waitFor(() => expect(box).toHaveValue("One two\nThree four"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(none.id, own, false));
+  });
+
+  it("a timed copy over a transcription keeps its own times, without the line that has none", async () => {
+    const save = vi.spyOn(backend, "ownLyricsSave").mockResolvedValue(undefined);
+    vi.spyOn(backend, "ownLyrics").mockResolvedValue({ trackId: none.id, text: "[00:10.00]One two\n[00:15.00]Three fore", prefer: false, updatedAt: 1, auto: "small", fromHeard: true });
+    render(<LyricsEditorHost />);
+    act(() => openLyricsEditor(none));
+    const box = await screen.findByRole("textbox", { name: "Lyrics" });
+    await waitFor(() => expect(box).toHaveValue("One two\nThree fore"));
+    mock.clipboard = "Timed by someone\n[00:11.00]One two\n[00:16.00]Three four";
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await waitFor(() => expect(box).toHaveValue("One two\nThree four"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(none.id, "[00:11.00]One two\n[00:16.00]Three four", false));
+  });
+
+  it("pastes timed lyrics with their times", () => {
+    expect(linesFromPaste("[ar:Someone]\n[00:01.00]One\n[00:02.50]Two")).toEqual([
+      { text: "One", startMs: 1000 },
+      { text: "Two", startMs: 2500 },
+    ]);
   });
 
   it("exports an .lrc through the save dialog, and says nothing when cancelled", async () => {
