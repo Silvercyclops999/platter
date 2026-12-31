@@ -29,7 +29,7 @@ export function PhoneHomeShelf({ shelf }: { shelf: HomeShelfId }) {
         <TileGrid label={title} round={shelf === "topArtists"}>
           {data.map((i) => {
             const info = itemInfo(i);
-            return <Tile key={info.key} title={info.title} sub={info.sub || undefined} thumb={info.thumb} round={info.round} kind={info.kind} onOpen={() => nav.go(info.route)} onHold={holdForRoute(info.route)} />;
+            return <Tile key={info.key} title={info.title} sub={info.sub || undefined} thumb={info.thumb} round={info.round} kind={info.kind} onOpen={() => nav.go(info.route)} onHold={holdForRoute(info.route, info)} />;
           })}
         </TileGrid>
       )}

@@ -1,6 +1,6 @@
 /**
  * Back to the playing song: open the list that is playing (its album when
- * the list has no page of its own, or is an artist's), scroll the playing row into view and
+ * the list has no page of its own, or is an artist's, a mix or a radio), scroll the playing row into view and
  * pulse it once. Ctrl/Cmd+Shift+J and the command palette.
  */
 import { usePlayer } from "../stores/player";
@@ -24,9 +24,9 @@ export function goToPlaying(): void {
     toast.info("Nothing is playing.");
     return;
   }
-  // An artist's page shows only the popular songs, so their album it is.
+  // An artist's page shows only the popular songs, and a mix or radio may have been made anew since: their album it is.
   const ctx = s.queue.context;
-  nav.go((ctx?.kind === "artist" ? null : contextRoute(ctx)) ?? { name: "album", id: track.albumId });
+  nav.go((ctx && ["artist", "mix", "radio"].includes(ctx.kind) ? null : contextRoute(ctx)) ?? { name: "album", id: track.albumId });
   revealRow(track.id);
 }
 

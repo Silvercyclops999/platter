@@ -262,7 +262,7 @@ const LIKE_ROWS = [
   { value: "off", label: "Off" },
 ] as const satisfies SelectOption<Settings["likeControlRows"]>[];
 const LYRICS_MODE = [
-  { value: "autoShow", label: "Auto-show when available" },
+  { value: "autoShow", label: "When available" },
   { value: "off", label: "Off" },
 ] as const satisfies SelectOption<Settings["lyricsMode"]>[];
 /** Languages lyrics can be translated into (language codes the service takes). */
@@ -1695,8 +1695,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             description: safeLine.alert ? `${safeLine.title}. They stay listed for 30 days.` : `${safeLine.title}. ${safeLine.sub}.`,
             more: "Every sync checks what your server still has. Songs and playlists that leave it, deleted in another app or lost with a drive, are listed for 30 days so nothing goes missing quietly. A song that comes back, or is replaced by a better copy, drops off the list.",
             control: () => (
-              <Button size="sm" variant={safeLine.alert ? "primary" : "ghost"} onClick={() => nav.go({ name: "gone" })}>
-                {safeLine.alert ? "See which" : "What left"}
+              <Button size="sm" variant={safeLine.alert ? "primary" : "secondary"} onClick={() => nav.go({ name: "gone" })}>
+                {safeLine.alert ? "See which" : "See what left"}
               </Button>
             ),
           },
@@ -2830,7 +2830,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       key: "shareMyMusic",
       section: "Sharing and friends",
       group: "Share my music",
-      title: "Share my music",
+      title: "Invite someone",
       description: "Invite someone to your Plex server and pick which music libraries.",
       more: "Invite someone to your Plex server by Plex username or email, or send a link or QR code their Platter opens. You pick which music libraries; your other libraries are never shared. Platter tells you how many unreleased albums they hold first.",
       control: (ids) => <ShareMyMusic ids={ids} />,
@@ -3663,7 +3663,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       group: "Lyrics",
       title: "Show synced lyrics automatically",
       description: "Opens the expanded view on lyrics while now playing is open.",
-      more: "Auto-show opens the expanded view on lyrics when a song with synced lyrics starts while now playing is open. Off shows lyrics only from the lyrics button.",
+      more: "When available opens the expanded view on lyrics when a song with synced lyrics starts while now playing is open. Off shows lyrics only from the lyrics button.",
       control: (ids) => select(s, (x) => x.lyricsMode, LYRICS_MODE, ids, (v) => updateSettings({ lyricsMode: v })),
     },
     {

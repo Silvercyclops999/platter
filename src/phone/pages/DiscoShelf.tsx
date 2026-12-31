@@ -11,6 +11,8 @@ import { CatalogueAction, openAlbum } from "../../pages/catalogue";
 import { catalogueKind } from "../../lib/format";
 import { nav } from "../../stores/router";
 import { updateSettings, useSettings } from "../../stores/settings";
+import { holdRef } from "../gestures";
+import { phone } from "../phoneUi";
 import { Pills } from "./kit";
 import { editionsNote, groupEditions } from "../editions";
 import { useFileTags } from "../../stores/fileTags";
@@ -72,7 +74,7 @@ export function DiscoShelf({
             const a = e.album;
             return (
               <div key={e.key} role="listitem" className="ph-disco__tile">
-                <button type="button" className="ph-card-tile" onClick={() => nav.go({ name: "album", id: a.id })}>
+                <button type="button" ref={holdRef(() => phone.push({ kind: "album", album: a }))} className="ph-card-tile" onClick={() => nav.go({ name: "album", id: a.id })}>
                   <Art path={a.thumb} size={136} sleeve={{ title: a.title, artist: a.artistTitle }} />
                   <span className="ph-card-tile__title">{a.title}</span>
                   <span className="ph-card-tile__sub">

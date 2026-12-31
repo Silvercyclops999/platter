@@ -175,6 +175,7 @@ export function Row({
   title,
   sub,
   onOpen,
+  onHold,
   end,
   label,
   className = "",
@@ -183,6 +184,8 @@ export function Row({
   title: ReactNode;
   sub?: ReactNode;
   onOpen?: () => void;
+  /** A long press: the sheet of the record or artist it stands for. */
+  onHold?: () => void;
   end?: ReactNode;
   label?: string;
   className?: string;
@@ -199,7 +202,7 @@ export function Row({
   return (
     <li className={`ph-x__row ${className}`} aria-label={label}>
       {onOpen ? (
-        <button type="button" className="ph-row" onClick={onOpen}>
+        <button type="button" ref={holdRef(onHold)} className="ph-row" onClick={onOpen}>
           {body}
         </button>
       ) : (

@@ -3015,9 +3015,18 @@ export class MockBackend implements Backend {
       const artists = new Set([...have].map((t) => this.trackById(t)?.artistId));
       const pool = this.fx.tracks.filter((t) => !skip.has(t.id));
       const ranked = [...pool.filter((t) => artists.has(t.artistId)), ...pool.filter((t) => !artists.has(t.artistId))];
-      // One song once, whatever versions there are.
+      // One song once, whatever versions there are, and two of an artist.
       const seen = new Set<string>();
-      return ranked.filter((t) => !seen.has(t.title) && !!seen.add(t.title)).slice(0, n);
+      const of = new Map<string, number>();
+      return ranked
+        .filter((t) => {
+          const k = of.get(t.artistId) ?? 0;
+          if (k >= 2 || seen.has(t.title)) return false;
+          seen.add(t.title);
+          of.set(t.artistId, k + 1);
+          return true;
+        })
+        .slice(0, n);
     });
   }
   /**
