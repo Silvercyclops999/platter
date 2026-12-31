@@ -302,6 +302,9 @@ export function holdRef(run: (() => void) | undefined): (el: HTMLElement | null)
   };
 }
 
+/** Sent on the document when a long press opens a menu: swipes under the finger let go. */
+export const HELD_EVENT = "platter-held";
+
 /** What a long press at `target` would do inside `root`, if anything. */
 export function holdAction(target: EventTarget | null, root: HTMLElement): (() => void) | null {
   for (let el = target instanceof Element ? target : null; el && el !== root; el = el.parentElement) {
@@ -344,11 +347,17 @@ export function installLongPress(root: HTMLElement): () => void {
     press = {
       ...at,
       timer: setTimeout(() => {
+        const was = press;
         press = null;
+        // What it landed on went away mid-press (a cover that finished
+        // loading): its lift went there too, so whether it's still held
+        // can't be told. Better no menu than one after a plain tap.
+        if (was?.target && !was.target.isConnected) return;
         // The press light goes out: the row isn't being tapped.
         root.querySelectorAll(`.${PRESSED}`).forEach((el) => el.classList.remove(PRESSED));
         tap("medium", true);
         run();
+        document.dispatchEvent(new Event(HELD_EVENT));
         // Only now: the More button's own click (run) has to get through.
         held = true;
       }, HOLD_MS),
