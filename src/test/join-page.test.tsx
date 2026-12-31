@@ -122,6 +122,12 @@ describe("a phone that slept", () => {
     const firstId = host.guests[0].id;
     // Nine minutes with no timers running, then the page wakes.
     ahead = 9 * 60_000;
+    // Still offline: it waits and keeps the session.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(host.guests[0].id).toBe(firstId);
+    expect(s.snapshot.phase).not.toBe("ready");
+    // The stream is back and the host is heard.
+    await host.state();
     // It says goodbye as the old guest first, then joins as a new one.
     await waitFor(() => expect(host.guests.map((g) => g.name)).toEqual(["Robin"]), { timeout: 3000 });
     await waitFor(() => expect(host.guests[0].id).not.toBe(firstId), { timeout: 3000 });
@@ -130,7 +136,7 @@ describe("a phone that slept", () => {
     spy.mockRestore();
   });
 
-  it("a link that ran out while the phone slept says so, and keeps the name for one tap", async () => {
+  it("a link that ran out while the phone slept keeps the session instead of leaving", async () => {
     const relay = new FakeRelay();
     const host = new FakeHost(relay);
     const real = Date.now.bind(Date);
@@ -140,8 +146,18 @@ describe("a phone that slept", () => {
       const s = new JoinSession(P.parseToken(host.link)!, relay, { ...FAST, awayMs: 8 * 60_000 }, memoryStore());
       await s.join("Robin");
       await waitFor(() => expect(s.snapshot.phase).toBe("live"));
+      const firstId = host.guests[0].id;
       ahead = 2 * 3600_000;
-      await waitFor(() => expect(s.snapshot.phase).toBe("ready"), { timeout: 3000 });
+      await host.state();
+      await new Promise((r) => setTimeout(r, 300));
+      // It can't join again on a link that ran out, so it doesn't say goodbye.
+      expect(host.guests.map((g) => g.id)).toEqual([firstId]);
+      expect(s.snapshot.phase).toBe("live");
+      expect(s.keptName).toBe("Robin");
+      await s.leave();
+      // Joining fresh on it says so, and keeps the name for one tap.
+      await s.join("Robin");
+      expect(s.snapshot.phase).toBe("ready");
       expect(s.snapshot.error).toBe("This invite has run out. Ask for a new link.");
       expect(s.keptName).toBe("Robin");
     } finally {
@@ -161,8 +177,11 @@ describe("a phone that slept", () => {
     const k = JSON.parse(kept[1]) as { at: number };
     store.m.set(kept[0], JSON.stringify({ ...k, at: k.at - 9 * 60_000 }));
     const again = new JoinSession(P.parseToken(host.link)!, relay, { ...FAST, awayMs: 8 * 60_000 }, store);
+    const firstId = host.guests[0].id;
     expect(again.resume()).toBe(true);
-    await waitFor(() => expect(host.guests.filter((g) => g.name === "Robin")).toHaveLength(2));
+    await host.state();
+    await waitFor(() => expect(host.guests.map((g) => g.name)).toEqual(["Robin"]));
+    await waitFor(() => expect(host.guests[0].id).not.toBe(firstId));
     await waitFor(() => expect(again.snapshot.phase).toBe("live"));
     await again.leave();
     await first.leave();

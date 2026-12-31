@@ -1384,8 +1384,8 @@ impl ListenAlong {
                 Msg::Hello { name, rm } => {
                     let name = clean_name(&name);
                     // A new name is told to everyone, so it costs like a
-                    // request. Where they are always counts: their player
-                    // already changed.
+                    // request. Where they are is always kept, since their
+                    // player already changed.
                     let rename = !name.is_empty() && name != h.guests[i].name;
                     let name = if rename && !self.guest_op_allowed(&gid) { String::new() } else { name };
                     if !name.is_empty() && name != h.guests[i].name {
@@ -1398,7 +1398,11 @@ impl ListenAlong {
                         if rm {
                             h.guests[i].cant = None;
                         }
-                        renamed = true;
+                        // Telling everyone costs like a request; too often
+                        // and it rides along with the next change instead.
+                        if self.guest_op_allowed(&gid) {
+                            renamed = true;
+                        }
                     }
                     let g = &mut h.guests[i];
                     if g.hello_at.is_none_or(|t| t.elapsed() >= self.cfg().hello_every) {

@@ -87,6 +87,10 @@ export class JoinSession {
   private timer: ReturnType<typeof setInterval> | null = null;
   private pinged = 0;
   private sent = 0;
+  /** When a message from the host last arrived, not when we started waiting. */
+  private hostSeen = 0;
+  /** A reloaded tab the host hadn't heard from in a long while. */
+  private stale = false;
   /** The name last joined with, kept for a one-tap join after a rejoin fails. */
   private lastName: string | null = null;
   private state: P.SessionState | null = null;
@@ -141,10 +145,8 @@ export class JoinSession {
     // A tab the phone threw away and reloaded: when the host last heard it.
     this.sent = this.kept.at ?? 0;
     const away = this.t.awayMs;
-    if (away && this.sent && this.now() - this.sent > away) {
-      void this.rejoin();
-      return true;
-    }
+    // Decided now, since the hello on reconnect counts as contact.
+    this.stale = !!away && !!this.sent && this.now() - this.sent > away;
     this.enter(this.kept);
     return true;
   }
@@ -235,7 +237,11 @@ export class JoinSession {
 
   private tick() {
     const away = this.t.awayMs;
-    if (away && this.kept && this.sent && this.now() - this.sent > away && (this.view.phase === "live" || this.view.phase === "hostGone")) {
+    // Only once the host is heard again: offline, a new join would fail and
+    // lose the session, while waiting keeps it. A link that ran out can't
+    // join again, so it stays as it is.
+    const back = this.now() - this.hostSeen < this.t.hostGoneMs;
+    if (away && this.kept && this.sent && back && !this.expired && (this.stale || this.now() - this.sent > away) && (this.view.phase === "live" || this.view.phase === "hostGone")) {
       void this.rejoin();
       return;
     }
@@ -258,6 +264,7 @@ export class JoinSession {
     if (env.c <= (this.last.get(lane) ?? 0)) return;
     this.last.set(lane, env.c);
     this.heard = this.now();
+    this.hostSeen = this.heard;
     const m = env.m;
     if (m.k === "state") {
       this.state = m as P.SessionState;
@@ -377,6 +384,8 @@ export class JoinSession {
     this.chans = null;
     this.since = null;
     this.sent = 0;
+    this.hostSeen = 0;
+    this.stale = false;
     await this.join(name);
   }
 
