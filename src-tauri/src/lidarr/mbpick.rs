@@ -544,6 +544,16 @@ pub fn library_albums(c: &Connection, artist_id: Option<&str>, artist_name: &str
 
 // ---------------------------------------------------------------- MusicBrainz
 
+/// How long a search waits for a busy MusicBrainz before it says so.
+pub const SEARCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(8);
+/// The wait before asking again when MusicBrainz didn't answer at all.
+const SEARCH_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A search (`?query=`) rather than a lookup of one thing by id.
+fn is_search(url: &str) -> bool {
+    url.contains("?query=")
+}
+
 /// A GET to MusicBrainz's web service: `Ok(None)` when it has no such thing.
 #[async_trait]
 pub trait MbGet: Send + Sync {
@@ -559,6 +569,10 @@ pub struct MbCached {
     /// How long an answer is kept (seconds): [`CACHE_TTL`] for requests,
     /// shorter for the release radar's daily look.
     pub ttl: i64,
+    /// Someone is waiting on its searches (the Search page): a busy answer
+    /// is worth one more ask after a short wait. Background work (requests,
+    /// the radar) tries again later on its own and never holds things up.
+    pub waited_on: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -579,11 +593,31 @@ impl MbGet for MbCached {
         {
             return Ok(h.body.clone());
         }
-        let fresh = match self.limiter.get(self.http.as_ref(), url, &[]).await {
-            Ok(r) if r.ok() => Some(r.json::<Value>().map_err(|_| AppError::Network(MB_DOWN.into()))?),
-            Ok(r) if r.status == 404 || r.status == 400 => None,
+        let mut tried_again = false;
+        let fresh = loop {
+            let why = match self.limiter.get(self.http.as_ref(), url, &[]).await {
+                Ok(r) if r.ok() => break Some(r.json::<Value>().map_err(|_| AppError::Network(MB_DOWN.into()))?),
+                Ok(r) if r.status == 404 || r.status == 400 => break None,
+                Ok(r) => format!("answered {}", r.status),
+                Err(e) => e.to_string(),
+            };
             // Busy or unreachable: an old answer is better than none.
-            _ => return hit.map(|h| h.body).ok_or_else(|| AppError::Network(MB_DOWN.into())),
+            if let Some(h) = hit {
+                tracing::debug!("musicbrainz {why}; using the answer kept from before");
+                return Ok(h.body);
+            }
+            // Someone is waiting on a search, and MusicBrainz's search
+            // servers are often busy for a moment: wait out a short pause
+            // and ask once more.
+            let wait = self.limiter.paused_for().unwrap_or(SEARCH_RETRY_GAP);
+            if self.waited_on && is_search(url) && !tried_again && wait <= SEARCH_PATIENCE {
+                tracing::info!(ms = wait.as_millis() as u64, "musicbrainz search {why}; asking again");
+                tried_again = true;
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            tracing::warn!(search = is_search(url), "musicbrainz {why}");
+            return Err(AppError::Network(MB_DOWN.into()));
         };
         let json = serde_json::to_string(&Cached { at: now, body: fresh.clone() }).unwrap_or_default();
         let _ = self.db.write_async(move |c| kv_set(c, &key, &json)).await;

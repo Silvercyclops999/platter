@@ -148,6 +148,9 @@
   aspect-ratio: 1 / 1;
 }
 .art--round { border-radius: 50%; }
+/* A touch lands on the cover itself, never on what stands in while it loads
+   (that goes away mid-press, and takes the touch's end with it). */
+.art > * { pointer-events: none; }
 .art img {
   position: absolute;
   inset: 0;

@@ -276,7 +276,7 @@ async fn searches_are_paced_and_cached() {
     http.route("musicbrainz.org/ws/2/artist?", 200, &json!({"artists": [{"id": ARTIST, "name": "Northlight", "score": 100}]}).to_string());
     http.route("musicbrainz.org/ws/2/release-group?", 200, r#"{"release-groups": []}"#);
     http.route("musicbrainz.org/ws/2/recording?", 200, r#"{"recordings": []}"#);
-    let mb = Arc::new(MbCached { http: http.clone(), limiter: Arc::new(Limiter::per_second(1.0)), db: db.clone(), clock: Arc::new(|| NOW), ttl: 3600 });
+    let mb = Arc::new(MbCached { http: http.clone(), limiter: Arc::new(Limiter::per_second(1.0)), db: db.clone(), clock: Arc::new(|| NOW), ttl: 3600, waited_on: true });
     let d = Discover::new(DiscoverDeps {
         db: db.clone(),
         mb,
@@ -902,7 +902,7 @@ async fn first_catalogue_results_arrive_sooner_through_lidarr() {
     let prefs = Arc::new(FakePrefs(Mutex::new(Prefs { search: true, fans: true, new_to_you: true, dismissed: HashSet::new(), lidarr_source: true, get_kinds: every_kind() })));
     let d = Discover::new(DiscoverDeps {
         db: db.clone(),
-        mb: Arc::new(MbCached { http: Arc::new(Slow(http.clone())), limiter: Arc::new(Limiter::per_second(1.0)), db: db.clone(), clock: Arc::new(|| NOW), ttl: 3600 }),
+        mb: Arc::new(MbCached { http: Arc::new(Slow(http.clone())), limiter: Arc::new(Limiter::per_second(1.0)), db: db.clone(), clock: Arc::new(|| NOW), ttl: 3600, waited_on: true }),
         similar: Arc::new(FakeSimilar::default()),
         mbids: Arc::new(Mbids),
         top: Arc::new(Top::default()),

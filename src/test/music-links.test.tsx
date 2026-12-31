@@ -61,6 +61,17 @@ describe("on the computer", () => {
     expect(screen.getByRole("heading", { name: `Results for “${want.query}”` })).toBeInTheDocument();
   });
 
+  it("Enter right after pasting a long link keeps the link whole", () => {
+    render(<SearchBox />);
+    const long = `${SONG_LINK}&${"utm_source=a".repeat(25)}`;
+    expect(long.length).toBeGreaterThan(200);
+    const box = screen.getByRole("combobox", { name: "Search" });
+    fireEvent.change(box, { target: { value: long } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(route()).toEqual({ name: "search", query: long });
+    expect(useRouter.getState().entries.filter((e) => e.route.name === "search")).toHaveLength(1);
+  });
+
   it("a link nobody knows says so and searches nothing", async () => {
     const search = vi.spyOn(mock, "search");
     render(<SearchPage query="https://open.spotify.com/track/unknown" />);

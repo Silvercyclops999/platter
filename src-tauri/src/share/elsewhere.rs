@@ -106,10 +106,18 @@ fn lead_artist(credit: &str) -> &str {
 /// A title without featured artists or edition notes, which libraries tag
 /// in many ways: "Song (feat. X) - Remastered 2011" is "Song".
 fn plain_title(title: &str) -> String {
-    const NOTES: &[&str] = &["feat", "ft.", "with ", "remaster", "deluxe", "edition", "version", "bonus", "explicit", "clean"];
+    const NOTES: &[&str] = &["feat", "ft.", "with ", "remaster", "deluxe", "edition", "bonus", "explicit", "clean"];
+    // A video's own notes ("Official Music Video", "Lyric Video"), only when
+    // that is all the brackets say: "Official Remix" is another recording.
+    const VIDEO_WORDS: &[&str] = &["official", "music", "video", "audio", "lyric", "lyrics", "visualizer", "visualiser", "hd", "hq", "4k", "mv"];
+    // A version is another recording ("Mara's Version", "Live Version")
+    // unless it only says which release it's from.
+    const SAME_VERSIONS: &[&str] = &["album version", "single version", "original version", "lp version"];
     let is_note = |part: &str| {
         let p = part.trim().to_lowercase();
         NOTES.iter().any(|n| p.starts_with(n) || (n.len() > 4 && p.contains(n)))
+            || SAME_VERSIONS.contains(&p.as_str())
+            || p.split_whitespace().all(|w| VIDEO_WORDS.contains(&w))
     };
     let mut out = String::new();
     let mut rest = title;
@@ -292,16 +300,38 @@ pub async fn find(http: &dyn InfoHttp, text: &str) -> AppResult<LinkFind> {
     }
 }
 
-/// The entity a song.link answer is about.
+/// Stores whose entries carry the song's own name and artist. A video
+/// site's carries the video's title and the channel ("Song (Official
+/// Video)" by "ArtistVEVO"), which Search won't find.
+const CATALOGUES: &[&str] = &["appleMusic", "itunes", "spotify", "deezer", "tidal", "amazonMusic"];
+
+/// The entity a song.link answer is about, as a store lists it when one does.
 pub fn odesli_find(v: &Value) -> Option<LinkFind> {
-    let id = v.get("entityUniqueId").and_then(Value::as_str)?;
-    let e = v.get("entitiesByUniqueId")?.get(id)?;
+    let entities = v.get("entitiesByUniqueId")?;
+    let listed = CATALOGUES
+        .iter()
+        .filter_map(|p| v.get("linksByPlatform")?.get(*p)?.get("entityUniqueId")?.as_str())
+        .find(|id| entities.get(*id).is_some_and(|e| !str_at(e, "title").trim().is_empty()));
+    let id = listed.or_else(|| v.get("entityUniqueId").and_then(Value::as_str))?;
+    let e = entities.get(id)?;
     let kind = match str_at(e, "type") {
         "song" => LinkKind::Song,
         "album" => LinkKind::Album,
         _ => return None,
     };
-    LinkFind::new(kind, str_at(e, "title"), str_at(e, "artistName"))
+    if listed.is_some() {
+        return LinkFind::new(kind, str_at(e, "title"), str_at(e, "artistName"));
+    }
+    // Only the video: its channel's name less "- Topic" or "VEVO", and the
+    // title less the artist it often starts with.
+    let channel = str_at(e, "artistName").trim();
+    let artist = channel.strip_suffix(" - Topic").or_else(|| channel.strip_suffix("VEVO")).unwrap_or(channel).trim();
+    let title = str_at(e, "title").trim();
+    let title = [" - ", " – "]
+        .iter()
+        .find_map(|sep| title.split_once(sep).filter(|(a, t)| !artist.is_empty() && a.trim().eq_ignore_ascii_case(artist) && !t.trim().is_empty()).map(|(_, t)| t))
+        .unwrap_or(title);
+    LinkFind::new(kind, title, artist)
 }
 
 #[cfg(test)]
@@ -397,6 +427,23 @@ mod tests {
     }
 
     #[test]
+    fn a_video_link_is_searched_by_the_song_a_store_lists() {
+        let v: Value = serde_json::from_str(
+            r#"{"entityUniqueId":"YOUTUBE_VIDEO::x","linksByPlatform":{"youtube":{"entityUniqueId":"YOUTUBE_VIDEO::x"},"appleMusic":{"entityUniqueId":"ITUNES_SONG::1"}},
+                "entitiesByUniqueId":{"YOUTUBE_VIDEO::x":{"type":"song","title":"Mara Venn - Night Drive (Official Music Video)","artistName":"MaraVennVEVO"},
+                "ITUNES_SONG::1":{"type":"song","title":"Night Drive","artistName":"Mara Venn"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(odesli_find(&v).unwrap().query, "Mara Venn Night Drive");
+        // Only the video: the channel and the title are cleaned up.
+        let v: Value = serde_json::from_str(
+            r#"{"entityUniqueId":"Y::x","entitiesByUniqueId":{"Y::x":{"type":"song","title":"Mara Venn - Night Drive (Official Music Video)","artistName":"Mara Venn - Topic"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(odesli_find(&v).unwrap().query, "Mara Venn Night Drive");
+    }
+
+    #[test]
     fn the_words_searched_are_the_lead_artist_and_the_plain_title() {
         let q = |t: &str, a: &str| LinkFind::new(LinkKind::Song, t, a).unwrap().query;
         assert_eq!(q("Carnival", "Kanye West, Ty Dolla $ign & Rich The Kid"), "Kanye West Carnival");
@@ -404,6 +451,14 @@ mod tests {
         assert_eq!(q("Bound 2 [Explicit]", "Kanye West feat. Charlie Wilson"), "Kanye West Bound 2");
         // Brackets that are part of the name stay.
         assert_eq!(q("Ghost Town (Live)", "Kanye West"), "Kanye West Ghost Town (Live)");
+        // Another recording keeps its name; a note on which release doesn't.
+        assert_eq!(q("Paper Hearts (Mara's Version)", "Mara Venn"), "Mara Venn Paper Hearts (Mara's Version)");
+        assert_eq!(q("Low Tide - Acoustic Version", "Mara Venn"), "Mara Venn Low Tide - Acoustic Version");
+        assert_eq!(q("Low Tide (Album Version)", "Mara Venn"), "Mara Venn Low Tide");
+        assert_eq!(q("Night Drive (Official Music Video)", "Mara Venn"), "Mara Venn Night Drive");
+        assert_eq!(q("Night Drive (Official Remix)", "Mara Venn"), "Mara Venn Night Drive (Official Remix)");
+        assert_eq!(q("Night Drive (Audiotree Live)", "Mara Venn"), "Mara Venn Night Drive (Audiotree Live)");
+        assert_eq!(q("Night Drive [Lyric Video]", "Mara Venn"), "Mara Venn Night Drive");
         assert_eq!(q("Simon & Garfunkel Song", "Simon & Garfunkel"), "Simon Simon & Garfunkel Song");
         assert_eq!(q("(feat. X)", "A"), "A (feat. X)");
         // Letters whose lower case is longer don't move the cut.

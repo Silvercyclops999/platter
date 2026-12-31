@@ -5,14 +5,14 @@
  * unreachable, player stopped by someone else).
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { backend } from "../lib/backend";
 import type { MockBackend } from "../lib/mock";
 import { mockPlatterDevices, mockPlatterPhone, mockPlayers } from "../lib/mock/remote";
 import { DEFAULT_SETTINGS } from "../lib/types";
 import { SettingsPage } from "../pages/SettingsPage";
 import { AppShell } from "../shell/AppShell";
-import { playerSub, WAITING_SUB } from "../shell/ListenOn";
+import { LOCAL_NETWORK_SUB, playerSub, WAITING_SUB } from "../shell/ListenOn";
 import { connectApp } from "../stores/app";
 import { connectPlayer, player, usePlayer, withRemote } from "../stores/player";
 import { cancelWaiting, useRemote } from "../stores/remote";
@@ -84,6 +84,27 @@ describe("the Listen on section", () => {
     render(<AppShell />);
     expect(await within(await findListenOn()).findByText(/No devices found/)).toBeInTheDocument();
     mock.remote.resetLan();
+  });
+
+  it("says when macOS keeps Platter off the network, with the way to allow it", async () => {
+    mock.remote.setPlayers([]);
+    mock.remote.setLanDevices([]);
+    mock.remote.setPlatterDevices([]);
+    const open = vi.spyOn(backend, "openLocalNetworkSettings").mockResolvedValue(undefined);
+    render(<AppShell />);
+    const section = await findListenOn();
+    await within(section).findByText(/No devices found/);
+    act(() => mock.setHealth("localNetwork"));
+    const note = await within(section).findByRole("note", { name: "Blocked by macOS" });
+    expect(note).toHaveTextContent(LOCAL_NETWORK_SUB);
+    expect(within(section).queryByText(/No devices found/)).toBeNull();
+    fireEvent.click(within(note).getByRole("button", { name: "Open Settings" }));
+    expect(open).toHaveBeenCalled();
+    // Allowed: devices are looked for again, and the usual line comes back.
+    act(() => mock.setHealth("local"));
+    expect(await within(section).findByText(/No devices found/)).toBeInTheDocument();
+    mock.remote.resetLan();
+    open.mockRestore();
   });
 
   it("is hidden when the setting is off", async () => {

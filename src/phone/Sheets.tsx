@@ -396,7 +396,7 @@ export function QueueSheet() {
       drag={drag}
       onPick={() => toggle(item.itemId)}
       handle={handle(i)}
-      moveTo={(to) => moveTo(i, to, false)}
+      moveTo={(to) => moveTo(i, to, i === userCount && to < userCount)}
     />
   );
 
