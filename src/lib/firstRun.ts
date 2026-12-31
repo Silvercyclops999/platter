@@ -15,6 +15,8 @@ export interface FirstRunNote {
   progress?: { done: number; total: number; what: string };
   /** Whether a Try again button helps. */
   retry: boolean;
+  /** Try again starts the library sync (it stopped before the music came) rather than looking for the server. */
+  resync?: boolean;
 }
 
 const WHAT: Partial<Record<SyncStatus["phase"], string>> = { artists: "artists", albums: "albums", tracks: "songs" };
@@ -42,7 +44,10 @@ export function firstRunNote(sync: SyncStatus | null, health: Health | null, dev
       text: `From ${server}. Albums show up here as they come in. A big library can take a few minutes the first time.`,
       steps: [],
       progress: what && sync.total > 0 ? { done: sync.done, total: sync.total, what } : undefined,
-      retry: false,
+      // Connected, nothing running and still nothing synced: the first look
+      // stopped (or hasn't started), so offer to start it.
+      retry: sync.phase === "idle",
+      resync: sync.phase === "idle",
     };
   }
   const kind = health.banner?.kind;

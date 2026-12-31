@@ -99,6 +99,7 @@ function MainApp() {
   }, [authKnown]);
   const servers = useApp((s) => s.servers);
   const signInOpen = useUi((s) => s.signInOpen);
+  const neverSynced = useApp((s) => s.sync !== null && s.sync.lastSyncAt == null);
   // A Jellyfin server is enough to use the app without a Plex account.
   const otherServer = !!servers?.some((s) => s.kind !== "plex");
   // First run: right after signing in for the first time, the music is just there.
@@ -128,7 +129,9 @@ function MainApp() {
   // Signed in with nothing to connect to (no server on the account, or
   // plex.tv not answering): say so instead of an empty library. Another
   // kind of server already carries the library, so it doesn't apply then.
-  else if (auth?.state === "signedIn" && auth.problem && !otherServer) page = isPhone ? <PhoneSetupProblem /> : <SetupProblemPage />;
+  // Only before anything has ever synced: a library that came before stays
+  // open with what's kept on this device, and a banner says what changed.
+  else if (auth?.state === "signedIn" && auth.problem && servers !== null && !otherServer && neverSynced) page = isPhone ? <PhoneSetupProblem /> : <SetupProblemPage />;
   else page = isPhone ? <PhoneShell /> : <AppShell />;
   return (
     <>

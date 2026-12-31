@@ -945,7 +945,7 @@ export class MockBackend implements Backend {
       this.opts.platterPhone,
     );
     const setup = this.opts.setup;
-    if (setup === "firstSync" || setup === "firstOffline") this.sync = { phase: "idle", done: 0, total: 0, lastSyncAt: null };
+    if (setup && setup !== "signInFailed") this.sync = { phase: "idle", done: 0, total: 0, lastSyncAt: null };
     this.auth = setup === "noServers" || setup === "noServerList"
       ? { state: "signedIn", username: "listener", avatar: AVATAR, needsServerPick: false, problem: setup }
       : setup === "signInFailed"

@@ -155,8 +155,7 @@ function PhoneFirstRun({ note }: { note: FirstRunNote }) {
           onClick={() => {
             tap();
             setTrying(true);
-            void backend
-              .serverCheckNow()
+            void (note.resync ? backend.syncNow(false) : backend.serverCheckNow())
               .catch(() => undefined)
               .finally(() => setTrying(false));
           }}

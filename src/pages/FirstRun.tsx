@@ -44,8 +44,7 @@ export function FirstRun({ note }: { note: FirstRunNote }) {
             disabled={trying}
             onClick={() => {
               setTrying(true);
-              void backend
-                .serverCheckNow()
+              void (note.resync ? backend.syncNow(false) : backend.serverCheckNow())
                 .catch(() => undefined)
                 .finally(() => setTrying(false));
             }}

@@ -163,6 +163,14 @@ struct Inner {
     /// The account's servers have been looked for since signing in (with
     /// or without an answer), so an empty list means something.
     servers_looked: std::sync::atomic::AtomicBool,
+    /// Looking at which servers have music right now: nothing to pick yet.
+    choosing: std::sync::atomic::AtomicBool,
+    /// Whether a first sign-in with several servers picks one by itself
+    /// (off on the Bridge, which waits for a computer's choice).
+    choose_by_music: std::sync::atomic::AtomicBool,
+    /// One look for the servers at a time (Try again, the timer and the
+    /// launch restore can overlap), so a slow one never undoes a choice.
+    pick_lock: tokio::sync::Mutex<()>,
 }
 
 /// What's known about the saved Plex sign-in, without waiting.
@@ -202,7 +210,12 @@ pub fn pick_server(servers: &[DiscoveredServer], music: &std::collections::HashM
     match with_music.len() {
         1 => only(with_music),
         n if n > 1 => only(with_music.into_iter().filter(|x| x.owned).collect()),
-        _ => only(online.iter().copied().filter(|x| x.owned).collect()).or_else(|| only(online.clone())),
+        _ => {
+            // Leave out the ones that said they have no music, unless that's all of them.
+            let maybe: Vec<&DiscoveredServer> = online.iter().copied().filter(|x| music.get(&x.machine_id) != Some(&false)).collect();
+            let from = if maybe.is_empty() { online } else { maybe };
+            only(from.iter().copied().filter(|x| x.owned).collect()).or_else(|| only(from.clone()))
+        }
     }
 }
 
@@ -296,8 +309,17 @@ impl PlexState {
                 no_list: std::sync::atomic::AtomicBool::new(false),
                 sign_in_error: Mutex::new(None),
                 servers_looked: std::sync::atomic::AtomicBool::new(false),
+                choosing: std::sync::atomic::AtomicBool::new(false),
+                choose_by_music: std::sync::atomic::AtomicBool::new(true),
+                pick_lock: tokio::sync::Mutex::new(()),
             }),
         })
+    }
+
+    /// Off: a first sign-in with several servers waits for a choice instead
+    /// of picking the one with music (the Bridge, which follows a computer).
+    pub fn set_choose_by_music(&self, on: bool) {
+        self.inner.choose_by_music.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
@@ -430,8 +452,10 @@ impl PlexState {
         // instead of an empty library.
         let looked = self.inner.servers_looked.load(std::sync::atomic::Ordering::SeqCst);
         let problem = (looked && s.current.is_none() && s.servers.is_empty() && !pending).then(|| {
-            if self.inner.no_list.load(std::sync::atomic::Ordering::SeqCst) { "noServerList" } else { "noServers" }.to_string()
+            // Go offline never asked plex.tv, so an empty saved list says nothing about the account.
+            if self.inner.no_list.load(std::sync::atomic::Ordering::SeqCst) || self.offline_by_choice() { "noServerList" } else { "noServers" }.to_string()
         });
+        let choosing = self.inner.choosing.load(std::sync::atomic::Ordering::SeqCst);
         AuthStatus {
             state: AuthState::SignedIn,
             username: s.username.clone(),
@@ -440,6 +464,7 @@ impl PlexState {
             // is connected to without asking; while that runs (seconds over
             // a remote connection) there's nothing to pick.
             needs_server_pick: server.is_none()
+                && !choosing
                 && !s.servers.is_empty()
                 && s.servers.len() > 1
                 && !s
@@ -1106,6 +1131,7 @@ impl PlexState {
     }
 
     async fn refresh_and_pick(&self, token: &Token) -> AppResult<()> {
+        let _one = self.inner.pick_lock.lock().await;
         let cache = self.inner.session.read().await.cache.clone();
         // Go offline: the saved server list, without asking plex.tv.
         let loaded = if self.offline_by_choice() {
@@ -1164,7 +1190,9 @@ impl PlexState {
             _ if servers.len() == 1 => Some(servers[0].machine_id.clone()),
             // Several and none chosen yet (a first sign-in): pick the one
             // with the music instead of asking, when that settles it.
-            None if !from_cache && !self.offline_by_choice() => self.choose_by_music(&servers, token).await,
+            None if !from_cache && !self.offline_by_choice() && self.inner.choose_by_music.load(std::sync::atomic::Ordering::SeqCst) => {
+                self.choose_by_music(&servers, token).await
+            }
             _ => None,
         };
         match pick {
@@ -1180,6 +1208,18 @@ impl PlexState {
     /// once, each for at most [`MUSIC_LOOK_LIMIT`]), keep the answers for the
     /// server list, and say which one to use, if the answers settle it.
     async fn choose_by_music(&self, servers: &[DiscoveredServer], account: &Token) -> Option<String> {
+        self.inner.choosing.store(true, std::sync::atomic::Ordering::SeqCst);
+        let pick = self.look_for_music(servers, account).await;
+        self.inner.choosing.store(false, std::sync::atomic::Ordering::SeqCst);
+        // Someone chose while it looked (the list can show meanwhile): theirs stands.
+        let s = self.inner.session.read().await;
+        if s.current.is_some() || s.cache.selected.is_some() {
+            return None;
+        }
+        pick
+    }
+
+    async fn look_for_music(&self, servers: &[DiscoveredServer], account: &Token) -> Option<String> {
         let looks = servers.iter().filter(|x| x.presence).map(|srv| async move {
             let found = tokio::time::timeout(MUSIC_LOOK_LIMIT, self.has_music(srv, account)).await.ok().flatten();
             (srv.machine_id.clone(), found)
@@ -2958,6 +2998,10 @@ mod tests {
         let off = discovered("off", true, false);
         assert_eq!(pick_server(&[off.clone(), friend.clone()], &music(&[])).as_deref(), Some("friend"));
         assert_eq!(pick_server(&[off, discovered("off2", false, false)], &music(&[])), None);
+        // Your own said no music and the friend's didn't answer in time: not yours.
+        assert_eq!(pick_server(&[mine.clone(), friend.clone()], &music(&[("mine", false)])).as_deref(), Some("friend"));
+        // Every one said no music: your own, which then says how to add a library.
+        assert_eq!(pick_server(&[mine, friend], &music(&[("mine", false), ("friend", false)])).as_deref(), Some("mine"));
     }
 
     #[test]

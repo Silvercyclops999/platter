@@ -47,10 +47,20 @@ describe("the first look at the library", () => {
     expect(firstRunNote({ phase: "tracks", done: 5, total: 9, lastSyncAt: null }, demoHealth("local", SERVER, NOW), "phone")!.progress!.what).toBe("songs");
   });
 
-  it("before the first count arrives, still says it's coming", () => {
+  it("before the first count arrives, still says it's coming, and Try again starts the sync if it stopped", () => {
     const n = firstRunNote(never, demoHealth("local", SERVER, NOW), "computer")!;
     expect(n.title).toBe("Getting your music");
     expect(n.progress).toBeUndefined();
+    expect(n.retry && n.resync).toBe(true);
+  });
+
+  it("a library that synced before never gets the setup screen, only a banner", async () => {
+    act(() => mock.setSync({ ...never, lastSyncAt: 1 }));
+    act(() => mock.setAuth(signedIn({ problem: "noServers" })));
+    render(<App />);
+    expect(await screen.findByRole("navigation")).toBeInTheDocument();
+    expect(screen.queryByTestId("setup-problem")).toBeNull();
+    act(() => mock.setAuth(signedIn({ server: { machineId: "mock-machine-01", name: "Basement Server", owned: true, online: true } })));
   });
 
   it("is gone once the library has synced once", () => {
@@ -180,6 +190,7 @@ describe("signed in with nothing to connect to", () => {
   });
 
   it("plex.tv not answering: Try again connects once it does", async () => {
+    act(() => mock.setSync(never));
     act(() => mock.setAuth(signedIn({ problem: "noServerList" })));
     const user = userEvent.setup();
     render(<App />);
