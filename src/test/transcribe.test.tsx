@@ -17,7 +17,7 @@ import { mockMatched, mockPlexMissed } from "../lib/mock/fixtures";
 import { DEFAULT_SETTINGS, type PlayerState, type Track } from "../lib/types";
 import { LyricsPane } from "../shell/LyricsView";
 import { FIRST_TIME_TEXT, NO_WORDS_TEXT, WRITING_TEXT, writingPercent } from "../shell/TranscribeOffer";
-import { lyricsFrom, OPTIONS_LABEL } from "../shell/LyricsTrust";
+import { OPTIONS_LABEL } from "../shell/LyricsTrust";
 import { mockFollow } from "../lib/mock/transcribe";
 import { useUi } from "../stores/ui";
 import { SettingsPage } from "../pages/SettingsPage";
@@ -302,7 +302,7 @@ describe("Lyrics view", () => {
       await screen.findByText(FIRST_TIME_TEXT);
       expect(screen.getByRole("progressbar", { name: FIRST_TIME_TEXT })).toBeInTheDocument();
       mock.transcribe.stepMs = 5;
-      await screen.findByText(lyricsFrom({ synced: true, lines: [], source: "auto" })!, undefined, { timeout: 5000 });
+      await screen.findByText(/^Written down by Platter/, undefined, { timeout: 5000 });
       expect(screen.getByText("I walk the long way back to you")).toBeInTheDocument();
       // No button asked for it.
       expect(screen.queryByRole("button", { name: /Transcribe|Write down the words/ })).toBeNull();
@@ -341,7 +341,7 @@ describe("Lyrics view", () => {
     page();
     await userEvent.click(await screen.findByRole("button", { name: "Write down the words" }));
     await screen.findByRole("progressbar");
-    await screen.findByText("Written down by Platter", undefined, { timeout: 5000 });
+    await screen.findByText(/^Written down by Platter/, undefined, { timeout: 5000 });
     expect(screen.getByText("I walk the long way back to you")).toBeInTheDocument();
     // Edit lyrics in the options opens the editor on the transcription.
     await userEvent.click(screen.getByRole("button", { name: OPTIONS_LABEL }));
@@ -397,7 +397,7 @@ describe("Lyrics view", () => {
     const alert = await screen.findByRole("alert", undefined, { timeout: 3000 });
     expect(alert).toHaveTextContent("Transcription failed for this song.");
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await screen.findByText("Written down by Platter", undefined, { timeout: 3000 });
+    await screen.findByText(/^Written down by Platter/, undefined, { timeout: 3000 });
   });
 
   it("says when no words were found", async () => {

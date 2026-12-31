@@ -26,8 +26,9 @@ export interface MockTranscribeHooks {
 const SIZES: Record<TranscribeModel, number> = { small: 190_098_681, medium: 539_225_533, turbo: 574_041_195 };
 const MODELS: readonly TranscribeModel[] = ["small", "medium", "turbo"];
 
-/** Invented words, the same for every song. */
+/** Invented words, the same for every song; one line it wasn't sure of. */
 export const CANNED_LRC = [
+  "[guesses:00:17.10]",
   "[00:08.00]Somewhere the night is still awake",
   "[00:12.40]I walk the long way back to you",
   "[00:17.10]Every light along the road",

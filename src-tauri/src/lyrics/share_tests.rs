@@ -56,6 +56,9 @@ fn enhanced_lrc_goes_out_as_line_lrc_and_plain_words() {
     let (synced, plain) = publish::lrc_for_lrclib(LRC);
     assert_eq!(synced, "[00:01.00]Hello there\n[00:06.00]\n[00:08.00]Second line");
     assert_eq!(plain, "Hello there\n\nSecond line");
+    // The note of which lines were guesses stays here.
+    let marked = format!("[guesses:00:08.00]\n{LRC}");
+    assert_eq!(publish::lrc_for_lrclib(&marked), (synced, plain));
 }
 
 #[test]

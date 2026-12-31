@@ -137,18 +137,25 @@ export function wordTimes(text: string): Map<number, LyricWord[]> {
   return out;
 }
 
+/** Starts of the lines a transcription wasn't sure of, from its `[guesses:mm:ss.xx ...]` header. */
+export function guessTimes(text: string): Set<number> {
+  const head = /^\[guesses:([^\]]*)\]/m.exec(text)?.[1] ?? "";
+  return new Set(head.split(" ").flatMap((t) => { const m = `[${t}]`.match(TIME); return m ? [tagMs(m)] : []; }));
+}
+
 /** Saved text as lyrics for the views (the mock backend's own-lyrics source), word times kept. */
 export function lyricsFromText(text: string): Lyrics | null {
   const lines = parseLrc(text);
   if (!lines.some(stampable)) return null;
   const synced = isSynced(lines);
   const words = synced ? wordTimes(text) : new Map<number, LyricWord[]>();
+  const guesses = guessTimes(text);
   const timed = synced
     ? lines
         .filter((l) => l.startMs !== null)
         .map((l) => {
           const w = words.get(l.startMs!);
-          return { startMs: l.startMs!, text: l.text, ...(w && w.map((x) => x.text).join("") === l.text ? { words: w } : {}) };
+          return { startMs: l.startMs!, text: l.text, ...(w && w.map((x) => x.text).join("") === l.text ? { words: w } : {}), ...(guesses.has(l.startMs!) ? { guess: true } : {}) };
         })
         .sort((a, b) => a.startMs - b.startMs)
     : undefined;
