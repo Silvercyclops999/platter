@@ -2130,6 +2130,8 @@ pub fn run() {
             social::commands::listen_start,
             social::commands::listen_invite,
             social::commands::listen_stop,
+            social::commands::listen_set_room,
+            social::commands::listen_find,
             social::commands::listen_join,
             social::commands::listen_add,
             social::commands::listen_control,

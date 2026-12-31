@@ -20,6 +20,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use crate::remote::peer::auth::hex;
 
 const VERSION: u8 = 1;
+/// The web page anyone can join from (the token goes after the #, so it never
+/// reaches the web host). It offers to open Platter for people who have it.
+pub const WEB_JOIN: &str = "https://silvercyclops999.github.io/platter/join/";
 const FIXED: usize = 1 + 16 + 16 + 4;
 const RELAY_MAX: usize = 200;
 
@@ -57,6 +60,15 @@ impl Token {
     /// The same token under another link word (`platter://<word>/<token>`):
     /// collaborative playlists and Blends use their own.
     pub fn link_as(&self, word: &str) -> String {
+        format!("platter://{word}/{}", self.encoded())
+    }
+
+    /// The invite as a web link: opens the join page in any browser.
+    pub fn web_link(&self) -> String {
+        format!("{WEB_JOIN}#{}", self.encoded())
+    }
+
+    fn encoded(&self) -> String {
         let mut b = Vec::with_capacity(FIXED + RELAY_MAX);
         b.push(VERSION);
         b.extend_from_slice(&self.session);
@@ -65,7 +77,7 @@ impl Token {
         if let Some(r) = &self.relay {
             b.extend_from_slice(r.as_bytes());
         }
-        format!("platter://{word}/{}", B64.encode(b))
+        B64.encode(b)
     }
 }
 
@@ -111,6 +123,11 @@ pub fn parse(raw: &str) -> Option<Token> {
 /// Read an invite link made with [`Token::link_as`] and this word.
 pub fn parse_as(raw: &str, want: &str) -> Option<Token> {
     let u = url::Url::parse(raw.trim()).ok()?;
+    if want == "join"
+        && let Some(token) = web_token(&u)
+    {
+        return decode(token);
+    }
     if !u.scheme().eq_ignore_ascii_case("platter") {
         return None;
     }
@@ -120,7 +137,24 @@ pub fn parse_as(raw: &str, want: &str) -> Option<Token> {
     }
     segs.extend(u.path().split('/').filter(|s| !s.is_empty()).map(str::to_string));
     let [word, token] = segs.as_slice() else { return None };
-    if word != want || token.len() > 400 || u.query().is_some() {
+    if word != want || u.query().is_some() {
+        return None;
+    }
+    decode(token)
+}
+
+/// The token of a [`WEB_JOIN`] link, after its #.
+fn web_token(u: &url::Url) -> Option<&str> {
+    let page = url::Url::parse(WEB_JOIN).ok()?;
+    let same = u.scheme() == "https" && u.host_str().map(str::to_ascii_lowercase) == page.host_str().map(str::to_string) && u.path().trim_end_matches('/') == page.path().trim_end_matches('/');
+    if !same || u.query().is_some() {
+        return None;
+    }
+    u.fragment().filter(|f| !f.is_empty())
+}
+
+fn decode(token: &str) -> Option<Token> {
+    if token.len() > 400 {
         return None;
     }
     let b = B64.decode(token).ok()?;

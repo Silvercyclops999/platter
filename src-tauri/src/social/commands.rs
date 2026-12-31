@@ -157,6 +157,25 @@ impl ListenLibrary for DbListenLibrary {
         let song = song.clone();
         self.0.read_async(move |c| matching::find(c, &song)).await.ok().flatten()
     }
+
+    async fn search(&self, q: &str, limit: usize) -> Vec<(String, Song)> {
+        let (db, q) = (self.0.clone(), q.to_string());
+        let found = tokio::task::spawn_blocking(move || {
+            let r = crate::db::search::search(&db, &q, crate::db::types::SearchFilter::Songs, Some(limit as u32))?;
+            let ids: Vec<String> = r.songs.into_iter().map(|t| t.id).take(limit).collect();
+            let described = db.read(|c| matching::describe(c, &ids))?;
+            Ok::<_, AppError>(ids.into_iter().filter_map(|id| described.get(&id).cloned().map(|s| (id, s))).collect::<Vec<_>>())
+        })
+        .await;
+        match found {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                tracing::debug!(kind = e.kind(), "listen along search failed");
+                Vec::new()
+            }
+            Err(_) => Vec::new(),
+        }
+    }
 }
 
 // ---- notifications ------------------------------------------------------------
@@ -285,10 +304,23 @@ pub async fn listen_stop(listen: State<'_, ListenAlong>) -> AppResult<()> {
     listen.stop().await
 }
 
+/// Join from a link. `room`: in the room with the host (nothing plays here).
 #[tauri::command]
-pub async fn listen_join(listen: State<'_, ListenAlong>, name: State<'_, ListenName>, plex: State<'_, PlexState>, link: String) -> AppResult<ListenView> {
+pub async fn listen_join(listen: State<'_, ListenAlong>, name: State<'_, ListenName>, plex: State<'_, PlexState>, link: String, room: Option<bool>) -> AppResult<ListenView> {
     name.refresh(&plex).await;
-    listen.join(&link).await
+    listen.join_as(&link, room.unwrap_or(false)).await
+}
+
+/// A guest: in the room with the host, or somewhere else (play along).
+#[tauri::command]
+pub async fn listen_set_room(listen: State<'_, ListenAlong>, room: bool) -> AppResult<ListenView> {
+    listen.set_room(room).await
+}
+
+/// Search the host's music for songs to add to the session.
+#[tauri::command]
+pub async fn listen_find(listen: State<'_, ListenAlong>, query: String) -> AppResult<Vec<crate::social::listen::FoundSong>> {
+    listen.find(&query).await
 }
 
 #[tauri::command]
