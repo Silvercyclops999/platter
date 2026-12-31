@@ -1658,7 +1658,7 @@ impl Transcriber {
         }
         let state = part(&self.inner);
         // Longer and longer between tries: each starts from the beginning.
-        let wait = VOICE_RETRY * (1 << state.failures.load(Ordering::SeqCst).clamp(1, 7) - 1);
+        let wait = VOICE_RETRY * (1 << (state.failures.load(Ordering::SeqCst).clamp(1, 7) - 1));
         let recent = state.failed_at.lock().is_some_and(|t| t.elapsed() < wait);
         if !recent && !state.fetching.swap(true, Ordering::SeqCst) {
             state.stop.store(false, Ordering::SeqCst);
@@ -2121,6 +2121,8 @@ impl Transcriber {
                 Ok((quiet::drop_made_up(second::agree(&hints.pieces, first, &told), &quiet), Second::Fine))
             }
             Err(second::SecondError::Cancelled) => Err(Outcome::Cancelled),
+            // Switched off meanwhile, and its model with it: not its fault.
+            Err(second::SecondError::Failed(_)) if self.inner.st.lock().second_off => Ok((first, Second::NoRoom)),
             Err(second::SecondError::Failed(m)) => {
                 tracing::warn!("the second listener didn't work, the first one's words are used: {m}");
                 self.second_went_wrong();
@@ -2170,6 +2172,8 @@ impl Transcriber {
             self.inner.second.stop.store(true, Ordering::SeqCst);
             if !was_off {
                 self.drop_better();
+                self.inner.wake.notify_one();
+                self.emit(true);
             }
             // Both sizes: which one it is here isn't known until the
             // graphics card is.
@@ -2183,6 +2187,8 @@ impl Transcriber {
                 }
             }
         } else if was_off {
+            // Turned on again, it gets another chance.
+            *self.inner.second.off.lock() = None;
             self.inner.wake.notify_one();
         }
     }
@@ -2341,9 +2347,12 @@ impl Transcriber {
                         // It keeps the words it has. At night it's noted as
                         // tried: else it would come first again and turn the
                         // voice off for every other song each time.
-                        if job.batch
-                            && let Some(r) = self.inner.st.lock().current.as_mut() {
-                            r.heard = Some(store::heard_now(r.job.model, true, self.setup().second.is_some()));
+                        if job.batch {
+                            let mut st = self.inner.st.lock();
+                            let twice = self.setup().second.is_some() && !st.second_off;
+                            if let Some(r) = st.current.as_mut() {
+                                r.heard = Some(store::heard_now(r.job.model, true, twice));
+                            }
                         }
                         return Err(Outcome::Skipped);
                     }

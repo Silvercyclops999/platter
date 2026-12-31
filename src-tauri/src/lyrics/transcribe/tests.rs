@@ -1752,6 +1752,22 @@ async fn turning_the_second_listener_off_drops_its_work_and_its_model() {
 }
 
 #[tokio::test]
+async fn switched_off_halfway_a_song_isnt_held_against_the_second_listener() {
+    let f = fx_twice().await;
+    old_transcription(&f, "801");
+    f.db.write(|c| store::set_heard(c, "801", store::HEARD_BOTH_PIECES)).unwrap();
+    f.ear.block.store(true, Ordering::SeqCst);
+    f.ear.fail.store(true, Ordering::SeqCst);
+    assert_eq!(f.t.redo_old().await, 1);
+    until_true("listening", || f.ear.runs.load(Ordering::SeqCst) == 1).await;
+    f.t.set_second(false);
+    f.ear.block.store(false, Ordering::SeqCst);
+    until(&f.t, "801", |s| idle(s) && f.events.done.lock().len() == 1).await;
+    assert_ne!(tried_as(&f, "801"), Some(store::HEARD_SECOND));
+    assert!(!f.t.off(&f.t.inner.second));
+}
+
+#[tokio::test]
 async fn with_listening_twice_off_the_second_listener_isnt_used_or_fetched() {
     let f = fx_bridge().await;
     f.ear.ready.store(true, Ordering::SeqCst);
