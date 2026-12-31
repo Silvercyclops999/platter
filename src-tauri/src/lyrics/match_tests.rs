@@ -813,3 +813,54 @@ async fn lines_that_were_heard_show_whatever_a_few_parts_said() {
     let s = put_together(|c| (c.origin != Origin::Auto).then_some(candidates::Stored { verdict: Verdict::NoMatch, score: 0.0, points: vec![] })).await;
     assert!(s.pieced, "{s:?}");
 }
+
+/// A computer that can listen to the song, before it has.
+struct NotYet;
+impl AudioCheck for NotYet {
+    fn available(&self) -> bool {
+        true
+    }
+    fn request(&self, _: CheckJob) {}
+}
+
+/// Every device shows the same words from the same finds and transcription,
+/// though only a computer checks them against the audio too. (Before another
+/// version was heard, a computer shows what was found while it checks, and a
+/// phone asks first.)
+#[tokio::test]
+async fn a_phone_and_a_computer_show_the_same_words() {
+    let own = [CHORUS, &VERSE[..4], OTHER_VERSE].concat();
+    let same: Vec<&str> = my_version();
+    let others = ["Nobody knows the harbour like the gulls do", "Rope and rust and diesel in the rain", "Tell the captain we are never leaving", "Every tide will bring us back again"].to_vec();
+    // (title, credit, what's listed, what was heard)
+    let songs: [(&str, &str, Vec<&str>, Option<Vec<&str>>); 6] = [
+        ("Paper Crown", "Ana West", same.clone(), None),
+        ("Paper Crown", "Ana West", same.clone(), Some(same.clone())),
+        ("Paper Crown", "Ana West", others.clone(), Some(same.clone())),
+        ("Paper Crown (Live)", "Ana West", [CHORUS, VERSE].concat(), Some(own.clone())),
+        ("Paper Crown (Live)", "Ana West", others.clone(), Some(own.clone())),
+        ("Paper Crown [V2]", "Ana West", vec![], Some(own.clone())),
+    ];
+    for (title, credit, listed, heard) in songs {
+        let mut seen = Vec::new();
+        for computer in [false, true] {
+            let f = phone();
+            f.called(title, credit, "Ana West");
+            if computer {
+                f.svc.set_checker(Arc::new(NotYet));
+            }
+            if listed.is_empty() {
+                f.nothing_else();
+            } else {
+                f.listed(&lrc(&listed, false, |t| t));
+            }
+            if let Some(h) = &heard {
+                let text = lrc(h, true, |t| t);
+                f.db.write(|c| user::put_auto(c, "901", &text, "small", crate::db::queries::now_s())).unwrap();
+            }
+            let s = f.svc.shown("901").await.unwrap();
+            seen.push(s.map(|s| (user::sung(&s.lyrics).lines, s.lyrics.timed.iter().map(|t| (t.text.clone(), t.guess)).collect::<Vec<_>>(), s.pieced, s.lyrics.source)));
+        }
+        assert_eq!(seen[0], seen[1], "{title}, heard: {heard:?}");
+    }
+}
