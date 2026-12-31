@@ -124,8 +124,10 @@ pub(super) struct State {
     pub(super) refuse_clear: bool,
     /// Releases sent to the download client (guids).
     pub(super) grabbed: Vec<String>,
-    /// What Lidarr sees in a folder (`GET /filesystem`).
+    /// What Lidarr sees in any folder it's asked about (`GET /filesystem`).
     pub(super) folders: Vec<String>,
+    /// The artist's folder isn't there yet: Lidarr lists the one above.
+    pub(super) no_folder: bool,
     /// Imported files (`GET /trackfile`).
     pub(super) track_files: Vec<Value>,
 }
@@ -185,7 +187,9 @@ impl FakeLidarr {
             (Method::Get, "/importlist") => (200, json!([])),
             (Method::Get, "/metadataprofile") => (200, json!([{"id": 3, "name": "Standard"}])),
             (Method::Get, "/filesystem") => {
-                (200, json!({"directories": st.folders.iter().map(|n| json!({"type": "folder", "name": n, "path": n})).collect::<Vec<_>>(), "files": []}))
+                let asked = q("path").unwrap_or_default();
+                let at = if st.no_folder { super::modes::parent_raw(&asked).unwrap_or_default() } else { asked.trim_end_matches('/').to_string() };
+                (200, json!({"directories": st.folders.iter().map(|n| json!({"type": "folder", "name": n, "path": format!("{at}/{n}/")})).collect::<Vec<_>>(), "files": []}))
             }
             (Method::Get, "/album/lookup") => {
                 if st.lookup_down {
