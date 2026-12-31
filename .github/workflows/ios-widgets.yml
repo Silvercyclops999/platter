@@ -1,8 +1,9 @@
 name: ios-widgets
 
-# Builds the iPhone widgets and the app's Swift side, and then the whole
-# app for the simulator with the widgets inside, so a break shows up here
-# instead of on the next phone build. Nothing is signed.
+# Builds the iPhone widgets, the Apple Watch app and the app's Swift side,
+# and then the whole app for the simulator with both inside, so a break
+# shows up here instead of on the next phone build. Nothing is signed. The
+# watch app's pictures (made-up songs) are kept as a build artifact.
 on:
   push:
     branches: [main, "check/**"]
@@ -11,6 +12,9 @@ on:
       - "scripts/ios-widgets.mjs"
       - "src-tauri/src/platform/widgets.rs"
       - "src-tauri/src/platform/ios_widgets.rs"
+      - "src-tauri/src/platform/apple_watch.rs"
+      - "src-tauri/src/platform/apple_watch_ios.rs"
+      - "scripts/ios-watch.mjs"
       - "src-tauri/Info.ios.plist"
       - ".github/workflows/ios-widgets.yml"
   pull_request:
@@ -20,6 +24,9 @@ on:
       - "scripts/ios-widgets.mjs"
       - "src-tauri/src/platform/widgets.rs"
       - "src-tauri/src/platform/ios_widgets.rs"
+      - "src-tauri/src/platform/apple_watch.rs"
+      - "src-tauri/src/platform/apple_watch_ios.rs"
+      - "scripts/ios-watch.mjs"
       - "src-tauri/Info.ios.plist"
       - ".github/workflows/ios-widgets.yml"
   workflow_dispatch:
@@ -59,17 +66,59 @@ jobs:
         run: npm run tauri icon src-tauri/app-icon.svg
       - name: Add the widgets
         run: node scripts/ios-widgets.mjs
-      - name: Running the script again changes nothing
+      - name: Add the watch app
+        run: node scripts/ios-watch.mjs
+      - name: Running the scripts again changes nothing
         run: |
           cp src-tauri/gen/apple/project.yml /tmp/project.yml
           cp src-tauri/gen/apple/platter-widgets.yml /tmp/platter-widgets.yml
+          cp src-tauri/gen/apple/platter-watch.yml /tmp/platter-watch.yml
           node scripts/ios-widgets.mjs --no-generate
+          node scripts/ios-watch.mjs --no-generate
           diff /tmp/project.yml src-tauri/gen/apple/project.yml
           diff /tmp/platter-widgets.yml src-tauri/gen/apple/platter-widgets.yml
+          diff /tmp/platter-watch.yml src-tauri/gen/apple/platter-watch.yml
       - name: Build the widgets
         run: >
           xcodebuild -project src-tauri/gen/apple/platter.xcodeproj -target PlatterWidgets
           -sdk iphonesimulator -configuration debug CODE_SIGNING_ALLOWED=NO build
+      - name: Build the watch app
+        run: >
+          xcodebuild -project src-tauri/gen/apple/platter.xcodeproj -target PlatterWatch
+          -sdk watchsimulator -configuration debug CODE_SIGNING_ALLOWED=NO build
+      - name: Pictures of the watch app
+        run: |
+          watch=$(find src-tauri/gen/apple/build -path "*watchsimulator*" -name "PlatterWatch.app" -type d | head -1)
+          echo "watch app: $watch"
+          test -n "$watch"
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          for runtime, devs in sorted(d.items(), reverse=True):
+              if "watchOS" not in runtime:
+                  continue
+              for dev in devs:
+                  if "46mm" in dev["name"] or "45mm" in dev["name"]:
+                      print(dev["udid"]); sys.exit()
+              if devs:
+                  print(devs[0]["udid"]); sys.exit()
+          ')
+          echo "watch simulator: $udid"
+          test -n "$udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$watch"
+          mkdir -p watch-pictures
+          for screen in playing paused queue library empty away signedOut; do
+            xcrun simctl launch --terminate-running-process "$udid" com.silvercyclops999.platter.watchkitapp -PlatterDemo "$screen"
+            sleep 5
+            xcrun simctl io "$udid" screenshot "watch-pictures/$screen.png"
+          done
+          ls -la watch-pictures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: watch-pictures
+          path: watch-pictures
       - name: Build the app for the simulator
         env:
           IPHONEOS_DEPLOYMENT_TARGET: "16.0"
@@ -91,3 +140,42 @@ jobs:
           nm "$app/Platter" 2>/dev/null | grep -q platter_widget_command || nm "$app/Platter.debug.dylib" | grep -q platter_widget_command
           # The bridge the Rust core looks up by name is there.
           strings "$app/Platter"* | grep -q PlatterWidgetsBridge
+      - name: The watch app is inside the app, with the app's version
+        run: |
+          app=$(find src-tauri/gen/apple/build -name "Platter.app" -type d | head -1)
+          watch="$app/Watch/PlatterWatch.app"
+          test -d "$watch"
+          plutil -p "$watch/Info.plist"
+          a=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Info.plist")
+          w=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$watch/Info.plist")
+          echo "app $a, watch $w"
+          test "$a" = "$w"
+          /usr/libexec/PlistBuddy -c "Print :WKCompanionAppBundleIdentifier" "$watch/Info.plist" | grep -qx com.silvercyclops999.platter
+          # The Rust core's entry for the watch and the session class are linked in.
+          nm "$app/Platter" 2>/dev/null | grep -q platter_watch_request || nm "$app/Platter.debug.dylib" | grep -q platter_watch_request
+          strings "$app/Platter"* | grep -q PlatterWatchLink
+
+  # Its own job, so only this short step holds a token that can write.
+  watch-pictures:
+    needs: widgets
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: watch-pictures
+          path: watch-pictures
+      - name: Keep the watch pictures on a branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd watch-pictures
+          git init -q
+          git checkout -q -b ci/watch-pictures
+          echo "Apple Watch screens from ${GITHUB_SHA} (${GITHUB_REF_NAME}), made-up demo songs." > README.md
+          git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Apple Watch screens"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:ci/watch-pictures
