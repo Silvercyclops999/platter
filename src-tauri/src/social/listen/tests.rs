@@ -1524,14 +1524,18 @@ fn one_link_answers_a_burst_of_joins_then_one_every_little_while() {
 #[test]
 fn sixteen_people_with_long_names_still_fit_in_one_message() {
     let mut s = st(Some("a"), 1, true);
-    let long = "Ω".repeat(40);
+    let long = "😀".repeat(39);
     s.ppl = std::iter::once(Person { id: HOST_ID.into(), name: long.clone(), av: None, rm: false })
         .chain((0..MAX_GUESTS).map(|i| Person { id: format!("{i:016x}"), name: format!("{long}{i}"), av: None, rm: i % 2 == 0 }))
         .collect();
+    let sealed = |s: &State| {
+        let plain = serde_json::to_vec(&Msg::State(s.clone())).unwrap().len() + 96;
+        2 + (12 + plain + 16).div_ceil(3) * 4 + 1 + (MAX_GUESTS * 16).div_ceil(3) * 4
+    };
+    assert!(sealed(&s) > seal::MAX_BODY, "the names alone are too long: {}", sealed(&s));
     fit(&mut s, MAX_GUESTS);
-    let plain = serde_json::to_vec(&Msg::State(s.clone())).unwrap().len() + 96;
-    let sealed = 2 + (12 + plain + 16).div_ceil(3) * 4 + 1 + (MAX_GUESTS * 16).div_ceil(3) * 4;
-    assert!(sealed <= seal::MAX_BODY, "{sealed}");
+    assert!(sealed(&s) <= seal::MAX_BODY, "{}", sealed(&s));
+    assert!(s.ppl.iter().all(|p| p.name.chars().count() <= 16));
     assert_eq!(s.ppl.len(), MAX_GUESTS + 1);
     assert!(s.ppl.iter().all(|p| !p.name.is_empty()));
 }

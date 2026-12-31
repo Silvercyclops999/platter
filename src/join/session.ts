@@ -37,6 +37,8 @@ interface Kept {
   c: number;
   name: string;
   host: string;
+  /** When the host last heard from this tab (unix ms), kept across reloads. */
+  at?: number;
 }
 
 export interface Timing {
@@ -85,6 +87,8 @@ export class JoinSession {
   private timer: ReturnType<typeof setInterval> | null = null;
   private pinged = 0;
   private sent = 0;
+  /** The name last joined with, kept for a one-tap join after a rejoin fails. */
+  private lastName: string | null = null;
   private state: P.SessionState | null = null;
   private arrived = 0;
   private readonly key: string;
@@ -113,7 +117,7 @@ export class JoinSession {
 
   /** The name typed last time in this tab, if it joined before. */
   get keptName(): string | null {
-    return this.kept?.name ?? null;
+    return this.kept?.name ?? this.lastName;
   }
 
   get expired(): boolean {
@@ -134,13 +138,21 @@ export class JoinSession {
   /** Pick up a session this tab was already in (after a reload). */
   resume(): boolean {
     if (!this.kept) return false;
+    // A tab the phone threw away and reloaded: when the host last heard it.
+    this.sent = this.kept.at ?? 0;
+    const away = this.t.awayMs;
+    if (away && this.sent && this.now() - this.sent > away) {
+      void this.rejoin();
+      return true;
+    }
     this.enter(this.kept);
     return true;
   }
 
   async join(name: string): Promise<void> {
     const clean = name.replace(/\p{Cc}/gu, "").trim().slice(0, 40) || "Guest";
-    if (this.expired) return this.set({ error: "This invite has run out. Ask for a new link." });
+    this.lastName = clean;
+    if (this.expired) return this.set({ phase: "ready", error: "This invite has run out. Ask for a new link." });
     this.set({ phase: "joining", error: null });
     const { up, down } = P.inviteChannels(this.token);
     const n = P.hex(P.random(8));
@@ -305,9 +317,14 @@ export class JoinSession {
     this.kept = { ...this.kept, c: this.kept.c + 1 };
     this.save();
     const env: P.Envelope = { r: "g", f: this.kept.me, c: this.kept.c, x: this.now() + P.TTL_MS, m };
-    this.sent = this.now();
     try {
       await this.relay.publish(c.up.topic, P.seal(c.up, env));
+      // Only what reached the relay counts as the host hearing from us.
+      this.sent = this.now();
+      if (this.kept) {
+        this.kept = { ...this.kept, at: this.sent };
+        this.save();
+      }
     } catch (e) {
       this.set({ error: e instanceof Error ? e.message : "Couldn't reach the relay." });
       throw e;
@@ -349,6 +366,8 @@ export class JoinSession {
   /** Join again as someone new after a long sleep; the host forgot the old one. */
   private async rejoin(): Promise<void> {
     const name = this.kept?.name ?? "Guest";
+    // In case the host still has the old one, so it doesn't count twice.
+    void this.send({ k: "leave" }).catch(() => {});
     this.listening?.close();
     this.listening = null;
     if (this.timer) clearInterval(this.timer);

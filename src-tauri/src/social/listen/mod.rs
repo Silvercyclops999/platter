@@ -1383,9 +1383,11 @@ impl ListenAlong {
             let then = match env.m {
                 Msg::Hello { name, rm } => {
                     let name = clean_name(&name);
-                    // A change is told to everyone, so it costs like a request.
-                    let changes = (!name.is_empty() && name != h.guests[i].name) || h.guests[i].room != rm;
-                    let (name, rm) = if changes && !self.guest_op_allowed(&gid) { (String::new(), h.guests[i].room) } else { (name, rm) };
+                    // A new name is told to everyone, so it costs like a
+                    // request. Where they are always counts: their player
+                    // already changed.
+                    let rename = !name.is_empty() && name != h.guests[i].name;
+                    let name = if rename && !self.guest_op_allowed(&gid) { String::new() } else { name };
                     if !name.is_empty() && name != h.guests[i].name {
                         h.guests[i].name = name;
                         renamed = true;

@@ -119,12 +119,52 @@ describe("a phone that slept", () => {
     await s.join("Robin");
     await waitFor(() => expect(s.snapshot.phase).toBe("live"));
     expect(host.guests).toHaveLength(1);
+    const firstId = host.guests[0].id;
     // Nine minutes with no timers running, then the page wakes.
     ahead = 9 * 60_000;
-    await waitFor(() => expect(host.guests).toHaveLength(2), { timeout: 3000 });
-    expect(host.guests[1].name).toBe("Robin");
+    // It says goodbye as the old guest first, then joins as a new one.
+    await waitFor(() => expect(host.guests.map((g) => g.name)).toEqual(["Robin"]), { timeout: 3000 });
+    await waitFor(() => expect(host.guests[0].id).not.toBe(firstId), { timeout: 3000 });
     await waitFor(() => expect(s.snapshot.phase).toBe("live"));
     await s.leave();
     spy.mockRestore();
+  });
+
+  it("a link that ran out while the phone slept says so, and keeps the name for one tap", async () => {
+    const relay = new FakeRelay();
+    const host = new FakeHost(relay);
+    const real = Date.now.bind(Date);
+    let ahead = 0;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
+    try {
+      const s = new JoinSession(P.parseToken(host.link)!, relay, { ...FAST, awayMs: 8 * 60_000 }, memoryStore());
+      await s.join("Robin");
+      await waitFor(() => expect(s.snapshot.phase).toBe("live"));
+      ahead = 2 * 3600_000;
+      await waitFor(() => expect(s.snapshot.phase).toBe("ready"), { timeout: 3000 });
+      expect(s.snapshot.error).toBe("This invite has run out. Ask for a new link.");
+      expect(s.keptName).toBe("Robin");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a tab the phone reloaded after a long while joins again instead of talking to no one", async () => {
+    const relay = new FakeRelay();
+    const host = new FakeHost(relay);
+    const store = memoryStore();
+    const first = new JoinSession(P.parseToken(host.link)!, relay, { ...FAST, awayMs: 8 * 60_000 }, store);
+    await first.join("Robin");
+    await waitFor(() => expect(first.snapshot.phase).toBe("live"));
+    // The tab is thrown away; nine minutes later the page loads again.
+    const kept = [...store.m.entries()][0];
+    const k = JSON.parse(kept[1]) as { at: number };
+    store.m.set(kept[0], JSON.stringify({ ...k, at: k.at - 9 * 60_000 }));
+    const again = new JoinSession(P.parseToken(host.link)!, relay, { ...FAST, awayMs: 8 * 60_000 }, store);
+    expect(again.resume()).toBe(true);
+    await waitFor(() => expect(host.guests.filter((g) => g.name === "Robin")).toHaveLength(2));
+    await waitFor(() => expect(again.snapshot.phase).toBe("live"));
+    await again.leave();
+    await first.leave();
   });
 });
