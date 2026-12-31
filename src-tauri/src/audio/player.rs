@@ -1595,6 +1595,9 @@ impl Actor {
         if self.corr_bypass {
             dsp.correction = None;
         }
+        // The room each song makes for the boosts, as the engine works it out.
+        let rate = self.engine.published_format().map_or(48_000, |f| f.sample_rate);
+        dsp.boost_db = crate::audio::dsp::boost_db(&dsp, rate);
         dsp
     }
 

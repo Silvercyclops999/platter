@@ -826,7 +826,7 @@ fn jf_http() -> reqwest::Client {
 impl TrackResolver for Core {
     async fn stream(&self, track: &Track) -> AppResult<StreamSource> {
         let conn = Some(connection_for(self.base()));
-        let cap = crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away());
+        let cap = crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away_for(track.codec.as_deref(), track.bitrate));
         match cap {
             Some(kbps) if self.may_transcode() => Ok(StreamSource { reduced: Some(kbps), ..self.universal(track, kbps)?.0 }),
             _ => self.static_stream(track),
@@ -835,7 +835,7 @@ impl TrackResolver for Core {
 
     async fn reduced_now(&self, track: &Track) -> Option<Option<u32>> {
         let conn = Some(connection_for(self.base()));
-        let cap = crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away());
+        let cap = crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away_for(track.codec.as_deref(), track.bitrate));
         Some(cap.filter(|_| self.may_transcode()))
     }
 

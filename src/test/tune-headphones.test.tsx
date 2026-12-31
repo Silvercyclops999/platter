@@ -180,3 +180,25 @@ function lastToast() {
   const list = useToasts.getState().toasts;
   return list[list.length - 1];
 }
+
+describe("a model nobody has measured", () => {
+  it("AirPods Pro get no other model's correction, and the note says why", async () => {
+    const user = userEvent.setup();
+    const pods = { id: "mock:pods", name: "Adam's AirPods Pro", isDefault: false };
+    mock.plugOutput(pods);
+    await playOn(pods.id);
+    // Nothing is picked by itself: the name doesn't say which generation.
+    expect(useSettings.getState().settings!.headphoneCorrection).toEqual([]);
+    render(<SettingsPage />);
+    await user.click(within(row("headphoneCorrection")).getByRole("switch"));
+    expect(await within(row("headphoneCorrection")).findByText(/Got AirPods Pro 3\? Nobody has published a measurement of them yet/)).toBeInTheDocument();
+  });
+
+  it("a search for a new model says there's no measurement yet", async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+    await user.click(within(row("headphoneCorrection")).getByRole("switch"));
+    await user.type(within(row("headphoneCorrection")).getByRole("searchbox"), "aurora studio 9");
+    expect(await within(row("headphoneCorrection")).findByText(/If that's a new model, nobody has published a measurement of it yet/)).toBeInTheDocument();
+  });
+});

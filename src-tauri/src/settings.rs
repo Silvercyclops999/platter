@@ -14,7 +14,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::audio::player::PlayerHandle;
-use crate::audio::dsp::{CrossfadeMode, EQ_BANDS, Leveling};
+use crate::audio::dsp::{CrossfadeMode, EQ_BANDS, Leveling, LoudLevel};
 use crate::audio::eqprofile::{self, EqChoice, EqOutput, EqProfile};
 use crate::audio::queue::ShuffleStyle;
 use crate::bridge::StreamPrefs;
@@ -518,6 +518,9 @@ pub struct Settings {
     pub automix_style: crate::audio::automix::Feel,
     /// Loudness leveling (synced once settings sync arrives).
     pub leveling: Leveling,
+    /// How loud leveled songs play: Quiet, Normal or Loud. This device only
+    /// (the car may want Loud while headphones stay Normal).
+    pub loudness_level: LoudLevel,
     /// dB added to every track, -12 to +12. This device only.
     pub preamp_db: f32,
     /// Soft limiter so boosts never clip. This device only.
@@ -1275,6 +1278,7 @@ impl Default for Settings {
             automix_where: crate::audio::automix::Reach::PlaylistsAndMixes,
             automix_style: crate::audio::automix::Feel::Smooth,
             leveling: Leveling::Smart,
+            loudness_level: LoudLevel::Normal,
             preamp_db: 0.0,
             limiter: true,
             eq_enabled: false,
@@ -1819,6 +1823,7 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "updateByItself",
     "notifyTrackChange",
     "actAsPlexPlayer",
+    "loudnessLevel",
     "preampDb",
     "limiter",
     "eqEnabled",
@@ -1978,6 +1983,7 @@ pub struct SettingsPatch {
     pub automix_where: Option<crate::audio::automix::Reach>,
     pub automix_style: Option<crate::audio::automix::Feel>,
     pub leveling: Option<Leveling>,
+    pub loudness_level: Option<LoudLevel>,
     pub preamp_db: Option<f32>,
     pub limiter: Option<bool>,
     pub eq_enabled: Option<bool>,
@@ -2267,6 +2273,7 @@ impl SettingsPatch {
             || self.crossfade_seconds.is_some()
             || self.crossfade_skip_albums.is_some()
             || self.leveling.is_some()
+            || self.loudness_level.is_some()
             || self.preamp_db.is_some()
             || self.limiter.is_some()
             || self.eq_enabled.is_some()
@@ -3339,6 +3346,8 @@ pub fn publish(s: &Settings, live: &Live, db: &DbHandle) {
         automation: s.allow_automation,
     });
     live.streams.set(s.quality_home.kbps(), s.quality_away.kbps());
+    // The phone's own choice for away from home (mostly mobile data).
+    live.streams.set_phone_away(cfg!(target_os = "ios").then_some(s.phone_mobile_quality));
     live.streams.set_eases(s.ease_on_weak_signal);
     live.notify_track_change.store(s.notify_track_change, Ordering::Relaxed);
     live.auto_update.store(s.update_by_itself, Ordering::Relaxed);
