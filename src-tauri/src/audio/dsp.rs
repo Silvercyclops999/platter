@@ -70,6 +70,39 @@ pub enum Leveling {
     Off,
 }
 
+/// How loud leveled songs play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoudLevel {
+    /// About -19 LUFS: lots of room for quiet passages.
+    Quiet,
+    /// About -14 LUFS, like most music apps. Songs are turned up only as
+    /// far as their peaks allow, never squashed.
+    #[default]
+    Normal,
+    /// About -11 LUFS. Quiet songs are turned up further and the limiter
+    /// holds their highest peaks back (at most [`LOUD_LIMIT_MAX_DB`]).
+    Loud,
+}
+
+impl LoudLevel {
+    /// The level (LUFS) leveled songs are brought to.
+    pub const fn target_lufs(self) -> f32 {
+        match self {
+            Self::Quiet => -19.0,
+            Self::Normal => -14.0,
+            Self::Loud => -11.0,
+        }
+    }
+}
+
+/// Leveling keeps a song's highest peak at or under -1 dBFS (a little under
+/// the limiter's ceiling, for the overshoot a lossy file can have between
+/// samples).
+pub const PEAK_ROOM: f32 = 0.891;
+/// On Loud, the most the limiter may hold a song's highest peak back.
+pub const LOUD_LIMIT_MAX_DB: f32 = 6.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Crossfade {
     Off,
@@ -85,12 +118,18 @@ pub struct DspSettings {
     /// Consecutive songs of one album, in album order, never crossfade.
     pub album_gapless: bool,
     pub leveling: Leveling,
+    /// How loud leveled songs play.
+    pub level: LoudLevel,
     pub preamp_db: f32,
     pub limiter: bool,
     /// Band gains in dB; None is EQ off.
     pub eq: Option<[f32; EQ_BANDS]>,
     /// Headphone correction for the output in use, run before the EQ.
     pub correction: Option<Correction>,
+    /// The most the correction's curve (without its preamp) and the EQ can
+    /// raise anything, in dB. The engine fills it in for its output rate;
+    /// each song's gain makes just the room it needs for it.
+    pub boost_db: f32,
 }
 
 impl Default for DspSettings {
@@ -99,10 +138,12 @@ impl Default for DspSettings {
             crossfade: Crossfade::Off,
             album_gapless: true,
             leveling: Leveling::Off,
+            level: LoudLevel::Normal,
             preamp_db: 0.0,
             limiter: false,
             eq: None,
             correction: None,
+            boost_db: 0.0,
         }
     }
 }
@@ -383,11 +424,27 @@ pub fn db_to_lin(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
+/// The most the correction's curve (preamp left out) and the EQ can raise
+/// anything at `rate`, in dB (0 when neither boosts).
+pub fn boost_db(s: &DspSettings, rate: u32) -> f32 {
+    let eq = s.eq.map_or(1.0, |b| eq_max_gain(&b, rate));
+    let corr = s.correction.map_or(1.0, |c| c.max_gain(rate) / db_to_lin(c.preamp_db));
+    let g = (eq * corr).max(1.0);
+    if g.is_finite() { 20.0 * g.log10() } else { 0.0 }
+}
+
 /// The leveling gain (linear) for a track and the peak it can reach after
 /// that gain. `album_in_order`: the track plays as part of its album, in
 /// album order. A song's own gain is the server's when it really is per
 /// song, else worked out from the song's loudness; album gain falls back
 /// the other way. With nothing known, the library's typical gain.
+///
+/// The server's gains bring songs to its own level; they are moved to the
+/// chosen [`LoudLevel`]. On Quiet and Normal a song is turned up only as far
+/// as its peak allows (turned down freely); on Loud the limiter may hold the
+/// peak back by up to [`LOUD_LIMIT_MAX_DB`]. The room the correction and EQ
+/// boosts need comes out of the same headroom, so the correction's own
+/// preamp (which the chain applies) is handed back where a song has room.
 pub fn level_gain(info: Option<&TrackAudio>, s: &DspSettings, album_in_order: bool) -> (f32, f32) {
     let use_album = match s.leveling {
         Leveling::Off => None,
@@ -413,9 +470,27 @@ pub fn level_gain(info: Option<&TrackAudio>, s: &DspSettings, album_in_order: bo
         (None, Some(i)) => (None, i.peak.or(i.album_peak).or(i.measured_peak)),
         (_, None) => (None, None),
     };
-    let db = gain.unwrap_or(0.0) + s.preamp_db;
-    let g = if db == 0.0 { 1.0 } else { db_to_lin(db) };
     let peak = peak.filter(|p| p.is_finite() && *p > 0.0).unwrap_or(UNKNOWN_PEAK);
+    let boost = s.boost_db.max(0.0);
+    // The most this song can be raised before its peak (after the boosts)
+    // passes the room left under full scale.
+    let room = 20.0 * (PEAK_ROOM / peak).log10() - boost;
+    let db = match use_album {
+        Some(_) => {
+            let server = info.and_then(|i| i.target_lufs).unwrap_or(DEFAULT_TARGET_LUFS);
+            let want = gain.unwrap_or(0.0) + s.level.target_lufs() - server;
+            let reach = if s.level == LoudLevel::Loud && s.limiter { room + LOUD_LIMIT_MAX_DB } else { room };
+            want.min(reach)
+        }
+        // Not leveled: left as it is, but for what the boosts need.
+        None if boost > 0.0 => room.min(0.0).max(-boost),
+        None => 0.0,
+    };
+    // The user's own preamp goes on top (the limiter holds it), and the
+    // correction's preamp is handed back since the room is made here.
+    let corr = s.correction.map_or(0.0, |c| c.preamp_db);
+    let db = db + s.preamp_db - corr;
+    let g = if db == 0.0 { 1.0 } else { db_to_lin(db) };
     (g, peak * g)
 }
 
@@ -916,6 +991,11 @@ impl Chain {
         self.dip_phase = 1;
     }
 
+    /// A correction swap waits for the bottom of the dip.
+    pub fn swap_pending(&self) -> bool {
+        self.corr_pending
+    }
+
     /// The correction in use (or about to be, after a dip).
     pub fn correction(&self) -> Option<Correction> {
         self.corr_want
@@ -1242,11 +1322,13 @@ mod tests {
 
     #[test]
     fn leveling_picks_track_or_album_gain() {
+        // The server aims where Normal does, so its gains are used as they are.
         let info = TrackAudio {
             gain_db: Some(-6.0),
             album_gain_db: Some(-3.0),
-            peak: Some(0.9),
-            album_peak: Some(1.0),
+            peak: Some(0.5),
+            album_peak: Some(0.6),
+            target_lufs: Some(-14.0),
             ..Default::default()
         };
         let mut s = DspSettings { leveling: Leveling::Smart, ..Default::default() };
@@ -1254,21 +1336,23 @@ mod tests {
         assert!((g - db_to_lin(-3.0)).abs() < 1e-6);
         let (g, p) = level_gain(Some(&info), &s, false);
         assert!((g - db_to_lin(-6.0)).abs() < 1e-6);
-        assert!((p - 0.9 * db_to_lin(-6.0)).abs() < 1e-6);
+        assert!((p - 0.5 * db_to_lin(-6.0)).abs() < 1e-6);
         s.leveling = Leveling::Album;
         assert!((level_gain(Some(&info), &s, false).0 - db_to_lin(-3.0)).abs() < 1e-6);
         s.leveling = Leveling::Track;
         assert!((level_gain(Some(&info), &s, true).0 - db_to_lin(-6.0)).abs() < 1e-6);
         s.leveling = Leveling::Off;
         assert_eq!(level_gain(Some(&info), &s, true).0, 1.0);
-        // Missing data: only the preamp.
+        // The preamp goes on top.
         s.leveling = Leveling::Smart;
         s.preamp_db = 3.0;
-        let (g, p) = level_gain(None, &s, true);
-        assert!((g - db_to_lin(3.0)).abs() < 1e-6);
-        assert!((p - UNKNOWN_PEAK * g).abs() < 1e-6);
         let (g, _) = level_gain(Some(&info), &s, false);
         assert!((g - db_to_lin(-3.0)).abs() < 1e-6);
+        // Missing data: never raised past the room an unknown peak leaves.
+        let (g, p) = level_gain(None, &s, true);
+        let room = db_of(PEAK_ROOM / UNKNOWN_PEAK);
+        assert!((db_of(g) - (room + 3.0)).abs() < 1e-3, "{}", db_of(g));
+        assert!((p - UNKNOWN_PEAK * g).abs() < 1e-6);
     }
 
     fn db_of(g: f32) -> f32 {
@@ -1278,7 +1362,8 @@ mod tests {
     #[test]
     fn songs_given_the_album_gain_are_leveled_from_their_own_loudness() {
         // The server gave both songs the album's gain; their own loudness
-        // is 8 dB apart, so shuffled they get gains 8 dB apart.
+        // is 8 dB apart, so shuffled they get gains 8 dB apart, at Normal's
+        // level (7 dB over the server's -21).
         let s = DspSettings { leveling: Leveling::Smart, ..Default::default() };
         let song = |lufs: f32| TrackAudio {
             gain_db: Some(-11.0),
@@ -1290,20 +1375,83 @@ mod tests {
             guess_db: Some(-10.0),
             ..Default::default()
         };
-        let (loud, quiet) = (song(-7.0), song(-15.0));
-        assert!((db_of(level_gain(Some(&loud), &s, false).0) + 14.0).abs() < 1e-3);
-        assert!((db_of(level_gain(Some(&quiet), &s, false).0) + 6.0).abs() < 1e-3);
+        let (loud, quiet) = (song(-7.0), song(-23.0));
+        assert!((db_of(level_gain(Some(&loud), &s, false).0) + 7.0).abs() < 1e-3);
+        // -23 LUFS wants +9 dB, but its peak only leaves room for about -1.
+        let room = db_of(PEAK_ROOM);
+        assert!((db_of(level_gain(Some(&quiet), &s, false).0) - room).abs() < 1e-3);
         // Playing the album in order keeps its flow: one gain for both.
-        assert!((db_of(level_gain(Some(&loud), &s, true).0) + 11.0).abs() < 1e-3);
-        assert!((db_of(level_gain(Some(&quiet), &s, true).0) + 11.0).abs() < 1e-3);
+        assert!((db_of(level_gain(Some(&loud), &s, true).0) + 4.0).abs() < 1e-3);
+        assert!((db_of(level_gain(Some(&quiet), &s, true).0) + 4.0).abs() < 1e-3);
         // Platter's own measurement of the file goes first.
         let measured = TrackAudio { measured_lufs: Some(-9.0), measured_peak: Some(0.8), ..quiet };
         let (g, p) = level_gain(Some(&measured), &s, false);
-        assert!((db_of(g) + 12.0).abs() < 1e-3);
+        assert!((db_of(g) + 5.0).abs() < 1e-3);
         assert!((p - 0.8 * g).abs() < 1e-6);
-        // A real per-song gain from the server is used as it is.
-        let own = TrackAudio { gain_db: Some(-4.0), ..loud };
-        assert!((db_of(level_gain(Some(&own), &s, false).0) + 4.0).abs() < 1e-3);
+        // A real per-song gain from the server is used, moved to the level.
+        let own = TrackAudio { gain_db: Some(-14.0), ..loud };
+        assert!((db_of(level_gain(Some(&own), &s, false).0) + 7.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn quiet_normal_and_loud_aim_for_their_levels() {
+        // A modern master (-8 LUFS, peaks at full scale) and an old quiet
+        // one (-20 LUFS) with peaks well under full scale (0.25, -12 dBFS).
+        let song = |lufs: f32, peak: f32| TrackAudio {
+            measured_lufs: Some(lufs),
+            measured_peak: Some(peak),
+            target_lufs: Some(-21.0),
+            ..Default::default()
+        };
+        let (modern, old) = (song(-8.0, 1.0), song(-20.0, 0.25));
+        let at = |level: LoudLevel, i: &TrackAudio| {
+            let s = DspSettings { leveling: Leveling::Track, level, limiter: true, ..Default::default() };
+            let (g, p) = level_gain(Some(i), &s, false);
+            (db_of(g), p)
+        };
+        assert!((at(LoudLevel::Quiet, &modern).0 + 11.0).abs() < 1e-3);
+        assert!((at(LoudLevel::Normal, &modern).0 + 6.0).abs() < 1e-3);
+        assert!((at(LoudLevel::Loud, &modern).0 + 3.0).abs() < 1e-3);
+        // The old one reaches Normal's -14 with room to spare (+6 dB).
+        let (db, p) = at(LoudLevel::Normal, &old);
+        assert!((db - 6.0).abs() < 1e-3 && p <= PEAK_ROOM);
+        // Loud wants +9 dB; its peak leaves room for about +11, so it gets it all.
+        assert!((at(LoudLevel::Loud, &old).0 - 9.0).abs() < 1e-3);
+        // A quiet song peaking at full scale: Normal never pushes it into the
+        // limiter, Loud lets the limiter hold back at most 6 dB.
+        let peaky = song(-24.0, 1.0);
+        let (db, p) = at(LoudLevel::Normal, &peaky);
+        assert!((db - db_of(PEAK_ROOM)).abs() < 1e-3 && p <= PEAK_ROOM + 1e-6);
+        assert!((at(LoudLevel::Loud, &peaky).0 - (db_of(PEAK_ROOM) + LOUD_LIMIT_MAX_DB)).abs() < 1e-3);
+        // Without the limiter, Loud stays clip-safe like Normal.
+        let s = DspSettings { leveling: Leveling::Track, level: LoudLevel::Loud, limiter: false, ..Default::default() };
+        assert!(level_gain(Some(&peaky), &s, false).1 <= PEAK_ROOM + 1e-6);
+    }
+
+    #[test]
+    fn headphone_correction_gets_its_preamp_back_where_a_song_has_room() {
+        // A correction boosting the bass 6 dB, with the -6 dB preamp that
+        // keeps it from clipping full-scale music.
+        let c = Correction::new(-6.0, &[PeqFilter { kind: FilterKind::LowShelf, freq: 105.0, gain_db: 6.0, q: 0.7 }]);
+        let mut s = DspSettings { leveling: Leveling::Track, correction: Some(c), ..Default::default() };
+        s.boost_db = boost_db(&s, 48_000);
+        assert!(s.boost_db > 5.9 && s.boost_db < 6.6, "{}", s.boost_db);
+        // A modern master is turned down 6 dB for Normal anyway: that room
+        // covers the bass boost, so the correction's -6 dB is given back.
+        let modern = TrackAudio { measured_lufs: Some(-8.0), measured_peak: Some(0.8), target_lufs: Some(-21.0), ..Default::default() };
+        let (g, p) = level_gain(Some(&modern), &s, false);
+        let heard = db_of(g) + c.preamp_db;
+        assert!((heard + 6.0).abs() < 1e-3, "{heard}");
+        // What comes out: never over the room, after the preamp and boost.
+        assert!(p * db_to_lin(c.preamp_db) * db_to_lin(s.boost_db) <= PEAK_ROOM + 1e-4);
+        // A song with no room left gets only the cut it needs.
+        let hot = TrackAudio { measured_lufs: Some(-14.0), measured_peak: Some(1.0), ..modern };
+        let heard = db_of(level_gain(Some(&hot), &s, false).0) + c.preamp_db;
+        assert!((heard - (db_of(PEAK_ROOM) - s.boost_db)).abs() < 1e-3, "{heard}");
+        // Leveling off: the cut the boost needs, no more than the old preamp did.
+        let off = DspSettings { leveling: Leveling::Off, ..s };
+        let heard = db_of(level_gain(Some(&hot), &off, false).0) + c.preamp_db;
+        assert!(heard >= -s.boost_db - 1e-3 && heard <= 0.0, "{heard}");
     }
 
     #[test]
@@ -1311,11 +1459,12 @@ mod tests {
         let s = DspSettings { leveling: Leveling::Track, ..Default::default() };
         let info = TrackAudio { guess_db: Some(-10.5), target_lufs: Some(-21.0), ..Default::default() };
         let (g, p) = level_gain(Some(&info), &s, false);
-        assert!((db_of(g) + 10.5).abs() < 1e-3);
+        // The typical gain, moved to Normal's level.
+        assert!((db_of(g) + 3.5).abs() < 1e-3);
         assert!((p - UNKNOWN_PEAK * g).abs() < 1e-6);
         // Only measured: leveled from that.
         let m = TrackAudio { measured_lufs: Some(-8.0), ..info };
-        assert!((db_of(level_gain(Some(&m), &s, true).0) + 13.0).abs() < 1e-3);
+        assert!((db_of(level_gain(Some(&m), &s, true).0) + 6.0).abs() < 1e-3);
         // Off is off.
         let off = DspSettings { leveling: Leveling::Off, ..s };
         assert_eq!(level_gain(Some(&info), &off, false).0, 1.0);

@@ -113,6 +113,7 @@ export const COMMON: ReadonlySet<string> = new Set([
   "qualityAway",
   "outputDevice",
   "leveling",
+  "loudnessLevel",
   "eqEnabled",
   // Library: syncing, search beyond the library, mixes and Stats.
   "librarySafe",
@@ -452,6 +453,7 @@ const BY_KEY: Record<string, HelpRef> = {
   tautulliUrl: ["stats-and-wrapped", "plays-from-before-platter"],
   crossfade: ["playing-and-queue", "crossfade"],
   leveling: ["playing-and-queue", "loudness-leveling"],
+  loudnessLevel: ["playing-and-queue", "loudness-leveling"],
   eqEnabled: ["playing-and-queue", "equalizer"],
   tuneHeadphones: ["playing-and-queue", "equalizer"],
   smartShuffle: ["playing-and-queue", "shuffle"],

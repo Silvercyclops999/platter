@@ -203,6 +203,9 @@ pub struct HeadphoneGuess {
     pub output_name: String,
     /// Best matches first; empty for a speaker or an unknown model.
     pub matches: Vec<Entry>,
+    /// A newer model these may be that nobody has measured yet ("AirPods
+    /// Pro 3" for "AirPods Pro"), said plainly next to the matches.
+    pub unmeasured: Option<String>,
 }
 
 /// Finds the headphones in use: on a phone from the system's audio route
@@ -219,7 +222,8 @@ pub async fn headphone_detect(player: State<'_, PlayerHandle>) -> AppResult<Head
     let name = current_device(&player).await.map(|d| d.name).unwrap_or_default();
     let query = headphone_query(&name);
     let matches = if query.is_empty() { Vec::new() } else { autoeq::search(&query, 5) };
-    Ok(HeadphoneGuess { output_name: name, matches })
+    let unmeasured = autoeq::unmeasured_kin(&query).map(str::to_string);
+    Ok(HeadphoneGuess { output_name: name, matches, unmeasured })
 }
 
 /// Headphones in the bundled index whose name matches `query`.

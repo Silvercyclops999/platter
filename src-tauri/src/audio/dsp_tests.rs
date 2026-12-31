@@ -20,6 +20,9 @@ use super::testutil::*;
 use crate::error::AppResult;
 use crate::model::Track;
 
+/// How far Normal moves the server's gains (which aim at its -21 LUFS).
+const TO_NORMAL: f32 = dsp::LoudLevel::Normal.target_lufs() - dsp::DEFAULT_TARGET_LUFS;
+
 const RATE: u32 = 44_100;
 
 /// The fake resolver plus loudness data and a record of saved silence.
@@ -381,6 +384,8 @@ async fn leveling_uses_album_gain_in_album_order_and_track_gain_otherwise() {
             album_gain_db: Some(-3.0),
             peak: Some(0.5),
             album_peak: Some(0.6),
+            // The server aims where Normal does: its gains play as they are.
+            target_lufs: Some(-14.0),
             ..Default::default()
         },
     );
@@ -435,19 +440,19 @@ async fn a_song_with_no_loudness_plays_at_the_typical_gain_not_full_level() {
     add(&r, "a", wav(secs(1.0), |i| (tone(i, 0.5), tone(i, 0.5))));
     add(&r, "b", wav(secs(1.0), |i| (tone(i, 0.5), tone(i, 0.5))));
     r.engine.set_dsp(DspSettings { leveling: Leveling::Smart, ..Default::default() });
-    // Nothing known yet at all: the built-in guess.
+    // Nothing known yet at all: the built-in guess (moved to Normal's level).
     r.engine.load(tr("b", "y", 1, 1.0), "ib".into(), 0, false).unwrap();
-    assert!((front_gain_set(&r).await - dsp::db_to_lin(dsp::DEFAULT_GUESS_DB)).abs() < 1e-6);
+    assert!((front_gain_set(&r).await - dsp::db_to_lin(dsp::DEFAULT_GUESS_DB + TO_NORMAL)).abs() < 1e-6);
     // A song whose data carries the library's typical gain teaches it ...
     r.res.info.lock().insert(
         "a".into(),
         TrackAudio { gain_db: Some(-9.0), guess_db: Some(-12.0), ..Default::default() },
     );
     r.engine.load(tr("a", "x", 1, 1.0), "ia".into(), 0, false).unwrap();
-    assert!((front_gain_set(&r).await - dsp::db_to_lin(-9.0)).abs() < 1e-6);
+    assert!((front_gain_set(&r).await - dsp::db_to_lin(-9.0 + TO_NORMAL)).abs() < 1e-6);
     // ... and the next song with none plays at it.
     r.engine.load(tr("b", "y", 1, 1.0), "ib".into(), 0, false).unwrap();
-    assert!((front_gain_set(&r).await - dsp::db_to_lin(-12.0)).abs() < 1e-6);
+    assert!((front_gain_set(&r).await - dsp::db_to_lin(-12.0 + TO_NORMAL)).abs() < 1e-6);
 }
 
 /// The front song's leveling gain in dB once it is set and differs from `from`.
@@ -470,21 +475,26 @@ async fn a_first_play_is_leveled_from_the_songs_opening() {
     add(&r, "loud", wav(secs(10.0), |i| (tone(i, 0.5), tone(i, 0.5))));
     add(&r, "quiet", wav(secs(10.0), |i| (tone(i, 0.05), tone(i, 0.05))));
     r.engine.set_dsp(DspSettings { leveling: Leveling::Smart, ..Default::default() });
-    let guess = dsp::db_to_lin(dsp::DEFAULT_GUESS_DB);
+    let guess = dsp::db_to_lin(dsp::DEFAULT_GUESS_DB + TO_NORMAL);
     // The loud one (-6.7 LUFS) is turned down to the target, well under the guess.
     r.engine.load(tr("loud", "x", 1, 10.0), "il".into(), 0, false).unwrap();
     let loud = front_gain_db_after(&r, guess).await;
-    assert!((loud - (dsp::DEFAULT_TARGET_LUFS + 6.7)).abs() < 0.3, "{loud}");
+    assert!((loud - (dsp::LoudLevel::Normal.target_lufs() + 6.7)).abs() < 0.3, "{loud}");
     // The quiet one (-26.7 LUFS) is turned up, but only a little past the typical gain.
     r.engine.load(tr("quiet", "y", 1, 10.0), "iq".into(), 0, false).unwrap();
     let quiet = front_gain_db_after(&r, guess).await;
-    assert!((quiet - (dsp::DEFAULT_GUESS_DB + dsp::ESTIMATE_MAX_BOOST_DB)).abs() < 0.01, "{quiet}");
+    // Its peak isn't known yet, so it goes no higher than the room that leaves.
+    let room = 20.0 * (dsp::PEAK_ROOM / dsp::UNKNOWN_PEAK).log10();
+    let want = dsp::DEFAULT_GUESS_DB + dsp::ESTIMATE_MAX_BOOST_DB + TO_NORMAL;
+    assert!((quiet - want.min(room)).abs() < 0.01, "{quiet}");
     // Data from the server wins over any estimate.
-    r.res.info.lock().insert("loud".into(), TrackAudio { gain_db: Some(-3.0), ..Default::default() });
+    let server = TrackAudio { gain_db: Some(-3.0), peak: Some(0.25), ..Default::default() };
+    r.res.info.lock().insert("loud".into(), server);
     r.engine.load(tr("loud", "x", 1, 10.0), "il".into(), 0, false).unwrap();
-    assert!((front_gain_set(&r).await - dsp::db_to_lin(-3.0)).abs() < 1e-6);
+    let want = dsp::db_to_lin(-3.0 + TO_NORMAL);
+    assert!((front_gain_set(&r).await - want).abs() < 1e-6);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!((r.engine.front_gain().unwrap() - dsp::db_to_lin(-3.0)).abs() < 1e-6);
+    assert!((r.engine.front_gain().unwrap() - want).abs() < 1e-6);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -571,7 +581,8 @@ async fn setting_changes_ramp_without_clicks() {
     let mut r = rig(true).await;
     let amp = 0.2;
     add(&r, "a", wav(secs(3.0), |i| (tone(i, amp), tone(i, amp))));
-    r.res.info.lock().insert("a".into(), TrackAudio { gain_db: Some(0.0), ..Default::default() });
+    let info = TrackAudio { gain_db: Some(0.0), peak: Some(amp), target_lufs: Some(-14.0), ..Default::default() };
+    r.res.info.lock().insert("a".into(), info);
     r.engine.set_dsp(DspSettings {
         leveling: Leveling::Smart,
         ..Default::default()
@@ -601,4 +612,36 @@ async fn setting_changes_ramp_without_clicks() {
     let end = &got[got.len() - secs(0.2) * 2..];
     let peak = end.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     assert!(peak > amp * 2.5, "peak {peak}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_headphone_correction_mid_song_never_jumps_in_level() {
+    let mut r = rig(true).await;
+    let amp = 0.2;
+    add(&r, "a", wav(secs(3.0), |i| (tone(i, amp), tone(i, amp))));
+    let info = TrackAudio { gain_db: Some(0.0), peak: Some(amp), target_lufs: Some(-14.0), ..Default::default() };
+    r.res.info.lock().insert("a".into(), info);
+    // A correction that leaves 440 Hz alone but for its -6 dB preamp, which
+    // the song's gain hands back (it has plenty of room).
+    let c = dsp::Correction::new(-6.0, &[dsp::PeqFilter { kind: dsp::FilterKind::Peaking, freq: 8_000.0, gain_db: 6.0, q: 1.41 }]);
+    r.engine.set_dsp(DspSettings { leveling: Leveling::Smart, correction: Some(c), ..Default::default() });
+    r.engine.load(tr("a", "x", 1, 3.0), "ia".into(), 0, true).unwrap();
+    while r.cap.len_frames(2) < secs(0.8) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    r.engine.set_correction_bypass(true);
+    while r.cap.len_frames(2) < secs(1.6) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    r.engine.set_correction_bypass(false);
+    until(&mut r.events, drained).await;
+    let got = settled_samples(&r.cap, secs(3.0) * 2).await;
+    // Corrected or not, it plays at the song's own level: never a burst
+    // louder while one gain ramps and the correction has already swapped.
+    let left: Vec<f32> = got.chunks(2).map(|f| f[0]).collect();
+    let loudest = left.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(loudest < amp * dsp::db_to_lin(0.5), "loudest {loudest} (song {amp})");
+    let end = &left[left.len() - secs(0.2)..];
+    let peak = end.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!((peak - amp).abs() < amp * 0.06, "ends at {peak}");
 }
