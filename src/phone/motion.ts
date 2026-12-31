@@ -44,8 +44,8 @@ export function edgeRelease(g: { dx: number; vx: number; width: number }): EdgeO
 /** Away from the edge, a back swipe has to be this much more sideways than up or down. */
 export const MID_BACK_SLANT = 1.6;
 
-/** Where a press away from the edge belongs to something else: a row's own swipe, a slider, a field, a drag handle. */
-const OWN_SIDEWAYS = '.ph-swipe, .ph-handle, .ph-lib-index, input, textarea, select, [role="slider"], .ph-seek, [data-no-back]';
+/** Where a press away from the edge belongs to something else: a row's own swipe, a slider, a field, a drag handle, a map. */
+const OWN_SIDEWAYS = '.ph-swipe:not(.ph-swipe--no-right), .ph-handle, .ph-lib-index, input, textarea, select, [role="slider"], .ph-seek, [data-no-back], canvas, [role="application"]';
 
 /**
  * Whether a back swipe may start at `target` away from the left edge (as

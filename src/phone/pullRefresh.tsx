@@ -58,6 +58,8 @@ export function usePullRefresh(refresh: () => Promise<unknown>) {
     if (!el) return;
     let g: { x0: number; y0: number; claimed: boolean | null; d: number } | null = null;
     const start = (e: TouchEvent) => {
+      // A second finger joins a pull that is under way: the pull carries on.
+      if (g?.claimed) return;
       const t = e.touches[0];
       // What has its own drag (the A to Z index, a slider, a handle) never pulls the page.
       const own = e.target instanceof Element && e.target.closest(OWN_PULL);
@@ -86,7 +88,9 @@ export function usePullRefresh(refresh: () => Promise<unknown>) {
       setPull(d);
       setPhase(d >= PULL_REFRESH_PX ? "armed" : "pulling");
     };
-    const end = () => {
+    const end = (e: TouchEvent) => {
+      // One finger of two lifted: the pull ends with the last.
+      if (g?.claimed && e.touches.length > 0) return;
       const s = g;
       g = null;
       if (!s?.claimed) return;
@@ -102,13 +106,19 @@ export function usePullRefresh(refresh: () => Promise<unknown>) {
     };
     el.addEventListener("touchstart", start, { passive: true });
     el.addEventListener("touchmove", move, { passive: false });
+    // The system took the touch (a call, Control Centre): nothing refreshes.
+    const cancel = () => {
+      const s = g;
+      g = null;
+      if (s?.claimed) settle();
+    };
     el.addEventListener("touchend", end);
-    el.addEventListener("touchcancel", end);
+    el.addEventListener("touchcancel", cancel);
     return () => {
       el.removeEventListener("touchstart", start);
       el.removeEventListener("touchmove", move);
       el.removeEventListener("touchend", end);
-      el.removeEventListener("touchcancel", end);
+      el.removeEventListener("touchcancel", cancel);
     };
   }, [el]);
   return { phase, pull, ref };

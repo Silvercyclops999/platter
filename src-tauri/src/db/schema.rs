@@ -1521,7 +1521,18 @@ CREATE TABLE IF NOT EXISTS lyrics_auto_tried (
     heard    INTEGER NOT NULL
 ) WITHOUT ROWID;
 "#,
-    // v59: "Ye" folds to "kanye west" (identity::fold::RENAMED), so what was
+    // v59: v58 as a build of the same day made it had no model column, and
+    // CREATE IF NOT EXISTS left that table as it was. It only remembers
+    // tries, so it starts again.
+    r#"
+DROP TABLE IF EXISTS lyrics_auto_tried;
+CREATE TABLE lyrics_auto_tried (
+    track_id TEXT PRIMARY KEY,
+    model    TEXT NOT NULL,
+    heard    INTEGER NOT NULL
+) WITHOUT ROWID;
+"#,
+    // v60: "Ye" folds to "kanye west" (identity::fold::RENAMED), so what was
     // brought over under the new name finds the music filed under the old
     // one. Plays are folded again by import::played::fill_folds.
     r#"
@@ -1550,6 +1561,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v59_mends_lyrics_tries_made_without_the_model() {
+        let mut c = Connection::open_in_memory().unwrap();
+        migrate_to(&mut c, 57).unwrap();
+        c.execute_batch("CREATE TABLE lyrics_auto_tried (track_id TEXT PRIMARY KEY, heard INTEGER NOT NULL) WITHOUT ROWID; PRAGMA user_version = 58;").unwrap();
+        migrate(&mut c).unwrap();
+        c.execute("INSERT INTO lyrics_auto_tried (track_id, model, heard) VALUES ('t1', 'small', 3)", []).unwrap();
+        let m: String = c.query_row("SELECT model FROM lyrics_auto_tried", [], |r| r.get(0)).unwrap();
+        assert_eq!(m, "small");
+    }
+
+    #[test]
     fn v55_takes_the_playlists_it_made_as_its_own_but_not_old_likes() {
         let mut c = Connection::open_in_memory().unwrap();
         migrate_to(&mut c, 54).unwrap();
@@ -1560,9 +1582,9 @@ mod tests {
     }
 
     #[test]
-    fn v59_files_a_changed_name_with_the_old_one() {
+    fn v60_files_a_changed_name_with_the_old_one() {
         let mut c = Connection::open_in_memory().unwrap();
-        migrate_to(&mut c, 58).unwrap();
+        migrate_to(&mut c, 59).unwrap();
         for artist in ["ye", "kanye west", "yearling"] {
             c.execute("INSERT INTO import_albums (source, artist_fold, album_fold, artist, album) VALUES ('lists', ?1, 'night engine', 'x', 'x')", [artist]).unwrap();
         }

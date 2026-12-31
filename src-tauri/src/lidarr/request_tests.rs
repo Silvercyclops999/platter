@@ -1413,6 +1413,38 @@ async fn get_another_copy_leaves_anything_else_alone() {
 }
 
 #[tokio::test]
+async fn another_copy_leaves_albums_marked_since_alone() {
+    // Platter added the artist for Second Wind; Small Hours was asked for after.
+    let r = rig();
+    let (req, _) = blocked(&r).await;
+    let ep = r.lidarr.request(input(RG_EP, "Small Hours", None)).await.unwrap();
+    assert_eq!(ep.state, RequestState::Searching);
+    let rec = r.lidarr.another_copy(&req, "dl77").await.unwrap();
+    assert_eq!(rec.state, RequestState::Searching, "{:?}", rec.message);
+    let on: Vec<String> =
+        r.web.st.lock().albums.iter().filter(|a| a["monitored"] == true).map(|a| a["title"].as_str().unwrap().to_string()).collect();
+    assert!(on.contains(&"Small Hours".to_string()) && on.contains(&"Second Wind".to_string()), "{on:?}");
+    assert!(!r.web.writes().iter().any(|(_, p, b)| p == "/api/v1/album/monitor" && b.contains("false")), "nothing turned off");
+}
+
+#[tokio::test]
+async fn a_send_retried_after_an_error_still_checks_the_artists_marks() {
+    let r = rig();
+    blocked(&r).await;
+    let mut rec = r.lidarr.request(input(RG_EP, "Small Hours", None)).await.unwrap();
+    rec.added_artist = true;
+    rec.lidarr_album_id = None;
+    assert!(super::request::fresh_artist(&rec), "first send");
+    rec.lidarr_album_id = Some(7);
+    assert!(super::request::fresh_artist(&rec), "marked, then the search failed: the retry still checks");
+    rec.dropped.push("dl77".into());
+    assert!(!super::request::fresh_artist(&rec), "another copy: albums marked since stay");
+    rec.added_artist = false;
+    rec.dropped.clear();
+    assert!(!super::request::fresh_artist(&rec), "an artist already there is never touched");
+}
+
+#[tokio::test]
 async fn a_blocked_download_from_before_the_request_has_no_button() {
     let r = rig();
     let id = sent(&r).await;

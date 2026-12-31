@@ -3,7 +3,10 @@ import { useEffect, useState } from "react";
 import { Button } from "../components/Button";
 import { Skeleton } from "../components/Skeleton";
 import type { PlayerKind, RemotePlayer, RemoteSession } from "../lib/types";
+import { backend } from "../lib/backend";
+import { useApp } from "../stores/app";
 import { useCap } from "../stores/caps";
+import { toast } from "../stores/toasts";
 import { usePlayer } from "../stores/player";
 import { moveTo, returnHere, useRemote, watchPlayers } from "../stores/remote";
 import { useSettings } from "../stores/settings";
@@ -156,6 +159,10 @@ function FirewallNote({ name }: { name: string }) {
   );
 }
 
+/** Shown in place of "No devices found" while macOS keeps Platter off the network. */
+export const LOCAL_NETWORK_SUB =
+  "macOS is keeping Platter off this network, so speakers, TVs and your other computers can't show here. Turn on Platter in System Settings, Privacy & Security, Local Network.";
+
 /** "Listen on": your other Platter computers, Plex players, Cast devices and
  * AirPlay speakers and DLNA receivers to move playback to, and this computer while remote. */
 export function ListenOn() {
@@ -173,6 +180,8 @@ export function ListenOn() {
   // Platter computers are always looked for; the settings add the rest.
   useEffect(() => watchPlayers(), [showPlex, showCast, showDlna, showLocked]);
 
+  // macOS keeps Platter off the network: nothing nearby can show until that is allowed.
+  const blocked = useApp((s) => s.health?.banner?.kind === "localNetwork");
   const others = (players ?? []).filter((p) => p.id !== session?.playerId);
   const platters = others.filter((p) => p.via === "platter");
   const show = showPlex || showCast || showDlna || platters.length > 0;
@@ -218,7 +227,15 @@ export function ListenOn() {
           })}
       </ul>
       {show && players === null && <Skeleton height={48} radius="card" style={{ marginTop: 4 }} />}
-      {show && players !== null && others.length === 0 && (
+      {show && players !== null && others.length === 0 && blocked && (
+        <div className="listen-note" role="note" aria-label="Blocked by macOS">
+          <p>{LOCAL_NETWORK_SUB}</p>
+          <Button size="sm" onClick={() => void backend.openLocalNetworkSettings().catch(() => toast.error("Couldn't open System Settings"))}>
+            Open Settings
+          </Button>
+        </div>
+      )}
+      {show && players !== null && others.length === 0 && !blocked && (
         <p className="output-empty">
           {showCast || showDlna
             ? "No devices found. Open Platter on your other computers, Plexamp or another Plex app, or turn on a Chromecast, AirPlay speaker or DLNA receiver on this network."

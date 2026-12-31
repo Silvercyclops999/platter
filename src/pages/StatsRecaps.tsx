@@ -26,7 +26,8 @@ export function recapCovers(r: MonthRecap): (string | null)[] {
 
 /** The month against the one before, in words: "12% more than the month before". */
 export function recapChange(now: number, before: number): string | null {
-  if (before <= 0) return null;
+  // No time to compare (plays brought over without their lengths) says nothing.
+  if (before <= 0 || now <= 0) return null;
   const pct = Math.round(((now - before) / before) * 100);
   if (pct === 0) return "about the same as the month before";
   return `${Math.abs(pct)}% ${pct > 0 ? "more" : "less"} than the month before`;
@@ -35,14 +36,25 @@ export function recapChange(now: number, before: number): string | null {
 /** Whether the top artist really carried the month (at least two fifths of its minutes), so "Mostly" is true. */
 export const MOSTLY = 0.4;
 
-function RecapLine({ r }: { r: MonthRecap }) {
+export function RecapLine({ r }: { r: MonthRecap }) {
   const song = r.topSongs[0];
   const artist = r.topArtists[0];
   const vs = recapChange(r.totals.ms, r.prevMs);
   const mostly = !!artist && r.totals.ms > 0 && artist.ms / r.totals.ms >= MOSTLY;
+  const mins = minutes(r.totals.ms);
+  if (r.totals.plays === 0) return <p className="recap__line">Nothing played.</p>;
   return (
     <p className="recap__line">
-      <span className="lg-num">{minutes(r.totals.ms).toLocaleString()}</span> minutes{vs && `, ${vs}`}.
+      {mins > 0 ? (
+        <>
+          <span className="lg-num">{mins.toLocaleString()}</span> minutes{vs && `, ${vs}`}.
+        </>
+      ) : (
+        // Plays without their lengths (brought over from another app): counted, not timed.
+        <>
+          <span className="lg-num">{r.totals.plays.toLocaleString()}</span> {r.totals.plays === 1 ? "play" : "plays"}.
+        </>
+      )}
       {artist && (
         <>
           {" "}

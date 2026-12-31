@@ -320,6 +320,8 @@ export function SearchBox({ collapsed = false }: { collapsed?: boolean }) {
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (shown && sel >= 0 && rows[sel]) activate(rows[sel]);
+      // A pasted link already went to its results, whole; a cut copy would open something else.
+      else if (linksOn && isMusicLink(text)) close();
       else if (q) {
         close();
         openResults(q);

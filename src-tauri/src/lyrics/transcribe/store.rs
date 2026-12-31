@@ -138,13 +138,14 @@ pub fn redo_due(c: &Connection, below: i64, model: &str, limit: usize) -> AppRes
 
 /// Whether the song needs no transcribing: it has lyrics in the app
 /// (transcribed, or the user's with their timing or a transcription to take
-/// it from) or was transcribed with no words found.
+/// it from) or was transcribed with no words found. A transcription kept
+/// behind lyrics the user has since deleted doesn't count: nothing shows it.
 pub fn done(c: &Connection, track_id: &str) -> AppResult<bool> {
     Ok(c
         .query_row(
             &format!(
                 "SELECT 1 WHERE EXISTS (SELECT 1 FROM user_lyrics WHERE track_id = ?1 AND (auto IS NOT NULL OR body GLOB '*[[][0-9]*:[0-9][0-9]*'))
-                    OR EXISTS (SELECT 1 FROM user_lyrics_heard h WHERE h.track_id = ?1 AND {})
+                    OR EXISTS (SELECT 1 FROM user_lyrics_heard h JOIN user_lyrics u ON u.track_id = h.track_id WHERE h.track_id = ?1 AND {})
                     OR EXISTS (SELECT 1 FROM lyrics_auto_empty WHERE track_id = ?1)",
                 user::HEARD_HERE
             ),

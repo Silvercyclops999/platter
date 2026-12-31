@@ -2957,6 +2957,37 @@ fn first_ids(db: &Db, q: &str, n: usize) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn an_artists_name_puts_them_over_a_song_named_after_them() {
+    // "Mara Venn" by Mara Venn: the band comes first.
+    let mut lib = guest_library();
+    // An artist's plays count every song of theirs.
+    lib.artists[0].view_count = 16;
+    let tides = lib.albums[0].clone();
+    let mut tr = fake::track("150", "Mara Venn", &tides, 2, 1);
+    tr.view_count = 12;
+    lib.tracks.push(tr);
+    // Someone else's song with their name in its title, played a lot.
+    let hale = lib.albums[2].clone();
+    let mut other = fake::track("250", "Skeletons (Mara Venn Reference)", &hale, 3, 1);
+    other.view_count = 300;
+    lib.tracks.push(other);
+    let t = open();
+    sync(&t.db, &Arc::new(FakeSource::new(lib)), false).await;
+    // Their name only in its brackets: after the ones they play, like a song that credits them.
+    let ids = first_ids(&t, "mara venn", 20);
+    let at = |id: &str| ids.iter().position(|x| x == id).unwrap_or_else(|| panic!("{id} in {ids:?}"));
+    assert!(at("250") > at("100") && at("250") > at("101"), "{ids:?}");
+    let r = search::search(&t.db, "mara venn", SearchFilter::All, None).unwrap();
+    assert_eq!(r.top.as_ref().and_then(|h| h.artist.as_ref()).map(|a| a.id.as_str()), Some("1"), "{:?}", r.top);
+    assert_eq!(ids[0], "150", "the song is still the first song");
+    // The other artist is another name of theirs, so the song is their own.
+    t.db.write(|c| Ok(c.execute("INSERT INTO artist_shown (id, shown) SELECT artist_id, '1' FROM tracks WHERE id = '250'", [])?)).unwrap();
+    let ids = first_ids(&t, "mara venn", 20);
+    let at = |id: &str| ids.iter().position(|x| x == id).unwrap_or_else(|| panic!("{id} in {ids:?}"));
+    assert!(at("250") < at("101"), "{ids:?}");
+}
+
+#[tokio::test]
 async fn an_artists_name_lists_their_own_songs_before_the_ones_they_guest_on() {
     let t = guest_db().await;
     for q in ["mara venn", "Mara Ven"] {
