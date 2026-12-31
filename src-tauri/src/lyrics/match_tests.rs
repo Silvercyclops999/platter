@@ -832,20 +832,20 @@ async fn a_phone_and_a_computer_show_the_same_words() {
     let own = [CHORUS, &VERSE[..4], OTHER_VERSE].concat();
     let same: Vec<&str> = my_version();
     let others = ["Nobody knows the harbour like the gulls do", "Rope and rust and diesel in the rain", "Tell the captain we are never leaving", "Every tide will bring us back again"].to_vec();
-    // (title, credit, what's listed, what was heard)
-    let songs: [(&str, &str, Vec<&str>, Option<Vec<&str>>); 6] = [
-        ("Paper Crown", "Ana West", same.clone(), None),
-        ("Paper Crown", "Ana West", same.clone(), Some(same.clone())),
-        ("Paper Crown", "Ana West", others.clone(), Some(same.clone())),
-        ("Paper Crown (Live)", "Ana West", [CHORUS, VERSE].concat(), Some(own.clone())),
-        ("Paper Crown (Live)", "Ana West", others.clone(), Some(own.clone())),
-        ("Paper Crown [V2]", "Ana West", vec![], Some(own.clone())),
+    // Title, what's listed, what was heard.
+    let songs = [
+        ("Paper Crown", same.clone(), None),
+        ("Paper Crown", same.clone(), Some(same.clone())),
+        ("Paper Crown", others.clone(), Some(same.clone())),
+        ("Paper Crown (Live)", [CHORUS, VERSE].concat(), Some(own.clone())),
+        ("Paper Crown (Live)", others.clone(), Some(own.clone())),
+        ("Paper Crown [V2]", vec![], Some(own.clone())),
     ];
-    for (title, credit, listed, heard) in songs {
+    for (title, listed, heard) in songs {
         let mut seen = Vec::new();
         for computer in [false, true] {
             let f = phone();
-            f.called(title, credit, "Ana West");
+            f.called(title, "Ana West", "Ana West");
             if computer {
                 f.svc.set_checker(Arc::new(NotYet));
             }
