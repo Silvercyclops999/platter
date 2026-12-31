@@ -76,12 +76,35 @@ const copyVersion = [
   "done",
 ].join("\n");
 
+// The watch app is built inside the phone app's build, into its Watch
+// folder. Not as a plain target dependency: Tauri builds the app with
+// `xcodebuild -sdk iphoneos` (or iphonesimulator), which would build the
+// watch app for the phone too. So it is built here with the watch's own
+// SDK, in a clean environment so the phone build's settings don't leak in.
+const embedWatch = [
+  'case "$PLATFORM_NAME" in',
+  "  iphoneos) wsdk=watchos ;;",
+  "  iphonesimulator) wsdk=watchsimulator ;;",
+  '  *) echo "no watch app for $PLATFORM_NAME"; exit 0 ;;',
+  "esac",
+  'out="${TEMP_DIR}/watch-build"',
+  'sign=""',
+  'if [ "$wsdk" = watchsimulator ] || [ "${CODE_SIGNING_ALLOWED:-YES}" = NO ]; then sign="CODE_SIGNING_ALLOWED=NO"; fi',
+  'env -i PATH="/usr/bin:/bin:/usr/sbin:/sbin" HOME="$HOME" DEVELOPER_DIR="$DEVELOPER_DIR" \\',
+  '  xcodebuild -project "$PROJECT_FILE_PATH" -target ' + TARGET + ' -sdk "$wsdk" -configuration "$CONFIGURATION" \\',
+  '  -allowProvisioningUpdates SYMROOT="$out" OBJROOT="$out/obj" $sign build -quiet',
+  'app="$out/${CONFIGURATION}-${wsdk}/' + TARGET + '.app"',
+  '[ -d "$app" ] || { echo "error: the watch app wasn\'t built"; exit 1; }',
+  'dest="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Watch"',
+  'rm -rf "$dest" && mkdir -p "$dest"',
+  'cp -R "$app" "$dest/"',
+].join("\n");
+
 const extra = {
   targets: {
-    // Merged into the app target that Tauri's spec defines: the watch app
-    // goes into its Watch folder.
+    // Merged into the app target that Tauri's spec defines.
     [appTarget]: {
-      dependencies: [{ target: TARGET }],
+      postBuildScripts: [{ name: "Build the watch app into the Watch folder", script: embedWatch, basedOnDependencyAnalysis: false }],
     },
     [TARGET]: {
       type: "application",
