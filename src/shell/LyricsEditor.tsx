@@ -164,12 +164,12 @@ function LyricsEditor({ track }: { track: Track }) {
     setText(textFromLines(words));
     if (isSynced(words)) {
       setLines(words);
-      // All timed: these times are kept, not the transcription's.
-      if (unsyncedCount(words) === 0) setFromHeard(false);
+      // These times are kept, not the transcription's.
+      setFromHeard(false);
     } else {
       // Lines that stay the same keep their times, unless that leaves some
       // without one that would have to be timed by hand before saving.
-      const kept = reconcile(lines, words);
+      const kept = reconcile(before?.lines ?? lines, words);
       setLines(fromHeard || unsyncedCount(kept) === 0 ? kept : words);
     }
     setConfirm(null);
@@ -181,6 +181,7 @@ function LyricsEditor({ track }: { track: Track }) {
     setLines(before.lines);
     setFromHeard(before.fromHeard);
     setBefore(null);
+    setPasted(false);
   };
 
   const cancel = () => {

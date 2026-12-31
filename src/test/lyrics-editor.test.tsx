@@ -397,25 +397,26 @@ describe("lyrics editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Paste" }));
     await waitFor(() => expect(box).toHaveValue("One two\nThree five"));
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Undo paste" }));
-    // The same words again keep every time.
+    // Pasted over with the right words: every time is still known.
     mock.clipboard = "One two\nThree four\n";
     fireEvent.click(screen.getByRole("button", { name: "Paste" }));
-    await screen.findByRole("button", { name: "Undo paste" });
+    await waitFor(() => expect(box).toHaveValue("One two\nThree four"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith(none.id, own, false));
   });
 
-  it("a timed copy with a line left untimed over a transcription still saves", async () => {
+  it("a timed copy over a transcription keeps its own times, without the line that has none", async () => {
+    const save = vi.spyOn(backend, "ownLyricsSave").mockResolvedValue(undefined);
     vi.spyOn(backend, "ownLyrics").mockResolvedValue({ trackId: none.id, text: "[00:10.00]One two\n[00:15.00]Three fore", prefer: false, updatedAt: 1, auto: "small", fromHeard: true });
     render(<LyricsEditorHost />);
     act(() => openLyricsEditor(none));
     const box = await screen.findByRole("textbox", { name: "Lyrics" });
     await waitFor(() => expect(box).toHaveValue("One two\nThree fore"));
-    mock.clipboard = "Someone's intro\n[00:10.00]One two\n[00:15.00]Three four";
+    mock.clipboard = "Timed by someone\n[00:11.00]One two\n[00:16.00]Three four";
     fireEvent.click(screen.getByRole("button", { name: "Paste" }));
-    await waitFor(() => expect(box).toHaveValue("Someone's intro\nOne two\nThree four"));
-    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await waitFor(() => expect(box).toHaveValue("One two\nThree four"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(none.id, "[00:11.00]One two\n[00:16.00]Three four", false));
   });
 
   it("pastes timed lyrics with their times", () => {

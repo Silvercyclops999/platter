@@ -60,8 +60,10 @@ export function linesFromPaste(text: string): EditLine[] {
     .split("\n")
     .filter((l) => !PAGE_LINE.test(l.trim()))
     .join("\n");
-  const timed = parseLrc(own);
-  return timed.some((l) => l.startMs !== null) ? timed : linesFromText(own);
+  const all = parseLrc(own);
+  // A line without a time in timed lyrics is a credit or a heading, not sung.
+  const timed = all.filter((l) => l.startMs !== null);
+  return timed.length * 2 > all.filter(stampable).length ? timed : linesFromText(own);
 }
 
 /** Saved lyrics (LRC or plain) to editor lines. */
