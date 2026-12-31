@@ -31,7 +31,6 @@ import { phone, usePhoneUi } from "../phone/phoneUi";
 import { shortLine } from "../pages/SettingsPage";
 import { phoneText } from "../pages/settingsMeta";
 import { useApp } from "../stores/app";
-import { useRemote } from "../stores/remote";
 import { useDownloads } from "../stores/downloads";
 import { demoHealth } from "../lib/mock/health";
 import { refreshRequests, resetRequests } from "../stores/requests";
@@ -584,18 +583,14 @@ describe("devices and search", () => {
   });
 
   it("network speakers show their room name with the model under it", async () => {
+    // The demo's network players include a Sonos pair and two grouped rooms.
+    mock.remote.resetLan();
+    await mock.settingsSet({ ...DEFAULT_SETTINGS, showDlnaDevices: true });
     render(<DeviceSheet />);
-    const lan = (id: string, name: string, product: string, kind: "speaker" | "group" | "tv") =>
-      ({ id, name, product, kind, playing: null, online: true, via: "dlna", needsPassword: false, unsupported: null, unreachable: false, asleep: false }) as const;
-    act(() =>
-      useRemote.setState({
-        players: [lan("dlna:den", "Den", "Sonos One SL stereo pair", "speaker"), lan("dlna:porch", "Porch + Patio", "2 Sonos rooms together", "group")],
-      }),
-    );
-    const den = await screen.findByRole("button", { name: /^Den/ });
+    const den = await screen.findByRole("button", { name: /^Den\s*Sonos/ }, SLOW);
     expect(den).toHaveTextContent("Sonos One SL stereo pair");
     expect(den).not.toHaveTextContent("Network player");
-    expect(screen.getByRole("button", { name: /^Porch \+ Patio/ })).toHaveTextContent("2 Sonos rooms together");
+    expect(await screen.findByRole("button", { name: /^Porch \+ Garden/ })).toHaveTextContent("2 Sonos rooms together");
   });
 
   it("a page that's switched off turns on with one tap, right there", async () => {
