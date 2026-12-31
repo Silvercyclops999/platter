@@ -153,11 +153,15 @@ async fn run(app: &AppHandle<Wry>) -> Result<(), String> {
         let same = s.manifest.as_ref().is_some_and(|m| m.items == manifest.items && m.songs == manifest.songs);
         if !same {
             s.rev = rev;
+            // The watch deletes what the new plan leaves out.
+            let wanted = manifest.song_ids();
+            s.have.retain(|id| wanted.contains(id.as_str()));
         }
         s.files = files;
         !same
     });
     if changed {
+        save_have();
         manifest.covers = covers(app, &manifest).await;
         send_manifest(app, &manifest)?;
         with_sync(|s| s.manifest = Some(manifest));

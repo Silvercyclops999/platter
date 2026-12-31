@@ -41,7 +41,7 @@ final class WatchPlayer: NSObject, ObservableObject {
         guard !songs.isEmpty else { return }
         // The song playing now counts before another item takes over.
         finishPlay(completed: false)
-        player?.stop()
+        pause()
         if shuffle { songs.shuffle() }
         liked = Set(plan.songs.filter { $0.liked == true }.map(\.id))
         queue = songs
