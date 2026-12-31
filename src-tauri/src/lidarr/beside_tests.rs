@@ -184,7 +184,7 @@ async fn an_excluded_artist_with_a_folder_apart_isnt_blocked_for_the_rest() {
         assert_eq!(crate::import::bring::blocked(&r.lidarr).await.unwrap().len(), blocked, "{path}");
         let left = crate::import::bring::LeftOut::read(&r.lidarr).await.unwrap();
         assert_eq!(left.by_name("Northlight").is_some(), blocked == 1, "{path}");
-        assert_eq!(left.beside.contains_key("northlight"), blocked == 0, "{path}");
+        assert!(left.kept.contains_key("northlight"), "{path}");
     }
 }
 

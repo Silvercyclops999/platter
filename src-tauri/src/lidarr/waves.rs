@@ -1008,6 +1008,12 @@ impl Waves {
             // been protected or blocked since. Not known means not asked.
             match LeftOut::read(self.l()).await {
                 Ok(left) => {
+                    let (l, get) = (left.clone(), q.clone());
+                    if self.l().inner.db.read_async(move |c| l.queued_have(c, &get)).await? {
+                        tracing::info!(album = %q.title, "get albums: not asked for, the library has some of it");
+                        take(st);
+                        return Ok(true);
+                    }
                     if let Some(why) = left.queued(q) {
                         tracing::info!(album = %q.title, "get albums: not asked for, its artist is left out now ({why:?})");
                         take(st);

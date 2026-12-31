@@ -80,6 +80,9 @@ struct NoLidarr;
 
 #[async_trait]
 impl Getter for NoLidarr {
+    fn waiting(&self) -> Vec<QueuedGet> {
+        Vec::new()
+    }
     fn ready(&self) -> bool {
         false
     }

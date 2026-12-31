@@ -105,8 +105,8 @@ async fn protected_and_blocked_artists_are_left_out() {
 /// comes in and what it has is left alone.
 fn beside(name: &str, mbid: &str, groups: &[&str]) -> LeftOut {
     LeftOut {
-        beside: [crate::identity::fold::fold_artist(name), mbid.to_string()].map(|k| (k, crate::identity::fold::fold_artist(name))).into(),
-        beside_groups: groups.iter().map(|g| g.to_string()).collect(),
+        kept: [crate::identity::fold::fold_artist(name), mbid.to_string()].map(|k| (k, crate::identity::fold::fold_artist(name))).into(),
+        groups: groups.iter().map(|g| g.to_string()).collect(),
         ..Default::default()
     }
 }
@@ -227,6 +227,39 @@ async fn an_album_that_turns_up_while_it_waits_leaves_the_queue() {
 }
 
 #[tokio::test]
+async fn one_that_turns_up_under_musicbrainzs_title_and_credit_leaves_the_queue_too() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
+    let w = brought_without(beside("The Other One", MBID, &[])).await;
+    w.getter.credits.lock().insert("Shoreline".into(), MBID.into());
+    w.getter.picks.lock().insert("Shoreline".into(), Picked::Group(RG[0].into(), "The Shore Line".into(), Vec::new()));
+    w.bring.get_everything().await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["The Shore Line", "Static"]);
+    unreleased_build(&w, "The Other One", "The Shore Line");
+    // Right before Lidarr is asked, the queue looks for itself.
+    let q = w.getter.queued.lock()[0].clone();
+    let left = w.getter.left.lock().clone().unwrap();
+    assert!(w.db.read(move |c| left.queued_have(c, &q)).unwrap());
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"]);
+}
+
+/// Protected, and Lidarr has no folder apart for them: asking by name is
+/// for what the library lacks.
+#[tokio::test]
+async fn a_protected_artists_album_the_library_has_isnt_asked_for_by_name() {
+    let mut left = without("Low Tide", None, Why::Protected);
+    left.kept.insert("low tide".into(), "low tide".into());
+    let w = brought_without(left).await;
+    unreleased_build(&w, "Low Tide", "Shoreline");
+    let key = album(&w, "Shoreline").await.key;
+    w.bring.get(Ask::These(vec![key])).await.unwrap();
+    w.bring.pass().await;
+    assert!(queued(&w).is_empty());
+    assert_eq!(album(&w, "Shoreline").await.reason.as_deref(), Some(bring::HAVE));
+}
+
+#[tokio::test]
 async fn an_album_lidarr_was_asked_for_stays_asked_when_it_arrives() {
     const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
     let w = brought_without(beside("Low Tide", MBID, &[])).await;
@@ -241,9 +274,9 @@ async fn an_album_lidarr_was_asked_for_stays_asked_when_it_arrives() {
 }
 
 #[test]
-fn only_artists_with_a_folder_apart_are_beside() {
+fn what_protected_artists_have_is_known_by_release_group() {
     use crate::lidarr::modes::{ArtistMode, Mode};
-    let mode = |name: &str, beside: bool| ArtistMode {
+    let mode = |name: &str, protected: bool| ArtistMode {
         key: name.into(),
         name: name.into(),
         artist_id: None,
@@ -251,7 +284,7 @@ fn only_artists_with_a_folder_apart_are_beside() {
         lidarr_id: None,
         lidarr_path: None,
         folder: None,
-        mode: Mode::Protected,
+        mode: if protected { Mode::Protected } else { Mode::Managed },
         setting: Default::default(),
         auto: Mode::Protected,
         line: String::new(),
@@ -259,15 +292,15 @@ fn only_artists_with_a_folder_apart_are_beside() {
         files: 1,
         curated_files: 1,
         excluded: true,
-        beside,
+        beside: false,
         release_groups: vec![format!("RG-{name}")],
         titles: Vec::new(),
         songs: None,
     };
     let mut l = LeftOut::default();
-    l.add_beside(&[mode("Low Tide", true), mode("Nova", false)]);
-    assert!(l.beside.contains_key("low tide") && l.beside.contains_key("id-low tide"));
-    assert_eq!((l.beside.len(), l.beside_groups.len()), (2, 1));
+    l.add_kept(&[mode("Low Tide", true), mode("Nova", false)]);
+    assert!(l.kept.contains_key("low tide") && l.kept.contains_key("id-low tide"));
+    assert_eq!((l.kept.len(), l.groups.len()), (2, 1));
     for x in [l.clone(), l.by_hand()] {
         assert_eq!(x.by_id("rg-low tide", ["id-low tide"]), Some(Why::Have), "by hand either");
         assert_eq!(x.by_id("rg-nova", []), None);
