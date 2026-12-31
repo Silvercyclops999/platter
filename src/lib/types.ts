@@ -615,6 +615,11 @@ export interface Lyrics {
   borrowedTiming?: boolean;
   /** Found without timing and lined up to this recording's transcription. */
   timedHere?: boolean;
+  /**
+   * Published words for another version, put line by line on this one, with
+   * what was heard where they don't fit.
+   */
+  pieced?: boolean;
   /** What the check against the recording said about the lyrics shown. */
   check?: LyricsCheck;
   /** Nothing is shown, and why (lines and timed are empty). */
@@ -711,6 +716,8 @@ export interface LyricLine {
   text: string;
   /** Word timing; joined, the words make `text`. Absent when only lines are timed. */
   words?: LyricWord[];
+  /** Heard, and not surely right. */
+  guess?: boolean;
 }
 
 export interface LyricWord {

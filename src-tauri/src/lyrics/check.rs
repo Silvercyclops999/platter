@@ -321,6 +321,12 @@ fn align(heard: &[&str], lyric: &[&str]) -> (i32, Vec<(usize, usize)>) {
     (total, pairs)
 }
 
+/// Heard words that are lyric words, in runs, as (heard, lyric) indexes in
+/// the order heard. A part sung twice points at the same lyric words twice.
+pub fn runs(heard: &[&str], lyric: &[&str]) -> Vec<(usize, usize)> {
+    align(heard, lyric).1
+}
+
 /// Share of the heard words found, in order, in runs of the lyrics: 0 to 1.
 /// The alignment only counts runs (two words in a row at least), so words
 /// two songs merely share don't add up.
@@ -434,6 +440,8 @@ pub const SONG_SHARE: f32 = 0.4;
 /// another version of the song shares the chorus but not the verses, and a
 /// song that borrows a hook has it among many other words.
 pub const SONG_COVER: f32 = 0.4;
+/// What both have to be when only the part the hearing got to is looked at.
+const SONG_SHARE_CUT: f32 = 0.6;
 /// Windows whose offsets are this close to each other agree on the timing.
 const SONG_STEADY_MS: i64 = 500;
 
@@ -452,7 +460,11 @@ pub struct SongMatch {
 /// Compare lyrics with a transcription of this very recording. Some when
 /// they are the words sung. A transcription mishears words, so it can vouch
 /// for lyrics but never rules any out.
-pub fn judge_song(heard: &Lyrics, lyrics: &Lyrics) -> Option<SongMatch> {
+///
+/// `same_length`: the lyrics were written for a recording as long as this
+/// one. The hearing sometimes gives up partway, so then only the part it
+/// got to has to agree.
+pub fn judge_song(heard: &Lyrics, lyrics: &Lyrics, same_length: bool) -> Option<SongMatch> {
     let heard: Vec<HeardWord> = lyric_words(heard).into_iter().filter_map(|w| Some(HeardWord { ms: w.ms?, text: w.text })).collect();
     let words = lyric_words(lyrics);
     if heard.len() < SONG_HEARD || words.is_empty() {
@@ -493,8 +505,16 @@ pub fn judge_song(heard: &Lyrics, lyrics: &Lyrics) -> Option<SongMatch> {
         }
     }
     let share = in_lyrics as f32 / heard.len() as f32;
-    let cover = covered.iter().filter(|c| **c).count() as f32 / words.len() as f32;
-    if share < SONG_SHARE || cover < SONG_COVER {
+    let got = |of: &mut dyn Iterator<Item = usize>| {
+        let (n, yes) = of.fold((0, 0), |(n, yes), i| (n + 1, yes + covered[i] as usize));
+        yes as f32 / n.max(1) as f32
+    };
+    let cover = got(&mut (0..words.len()));
+    let cut_short = || {
+        let end = heard[heard.len() - 1].ms.saturating_add(WINDOW_MS / 4);
+        same_length && synced && share >= SONG_SHARE_CUT && got(&mut (0..words.len()).filter(|&i| words[i].ms.is_some_and(|t| t <= end))) >= SONG_SHARE_CUT
+    };
+    if share < SONG_SHARE || (cover < SONG_COVER && !cut_short()) {
         return None;
     }
     let (timing_fits, points) = if synced { song_timing(offsets) } else { (true, Vec::new()) };

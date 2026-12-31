@@ -17,7 +17,7 @@ import { currentLineIndex, lyricsChanged, timedLines, useLyrics, useLyricsComing
 import { HOME_WRITING_TEXT, WRITING_TEXT } from "../shell/TranscribeOffer";
 import { LyricWords, usePlayhead } from "../shell/lyricWords";
 import { useLyricExtras, type Extras } from "../shell/lyricExtras";
-import { OPTIONS_LABEL, TIMING_HELD, TIMING_ITEM, offsetText, useTimingHeld } from "../shell/LyricsTrust";
+import { OPTIONS_LABEL, heardNote, TIMING_HELD, TIMING_ITEM, offsetText, useTimingHeld } from "../shell/LyricsTrust";
 import { openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
 import { NUDGE_MS, nudgeLyricsOffset, offsetArrived, openWrongLyrics, setLyricsOffset, useWrongLyrics } from "../stores/wrongLyrics";
 import { useTheme } from "../stores/theme";
@@ -47,6 +47,8 @@ export interface CardLine {
   text: string;
   sung: boolean;
   words?: LyricWord[];
+  /** Heard, and not surely right. */
+  guess?: boolean;
 }
 
 /** The card's lines: from the current line on (or the first ones untimed). */
@@ -62,7 +64,7 @@ export function cardWindowAt(l: Lyrics, line: number): CardLine[] {
   const i = Math.max(0, line);
   return timed.slice(i, i + CARD_LINES).map((x, k) => {
     const now = k === 0 && line >= 0;
-    return { text: x.text.trim() || "♪", sung: now, ...(now && x.text.trim() && x.words?.length ? { words: x.words } : {}) };
+    return { text: x.text.trim() || "♪", sung: now, ...(now && x.text.trim() && x.words?.length ? { words: x.words } : {}), ...(x.guess ? { guess: true } : {}) };
   });
 }
 
@@ -85,7 +87,7 @@ export function LyricsCard({ track }: { track: Track }) {
       </div>
       <button type="button" className="ph-lyrics-card__lines" onClick={phone.openLyrics} aria-label="Open lyrics">
         {lines.map((l, i) => (
-          <span key={i} className={`ph-lyrics-card__line ${l.sung ? "is-sung" : ""} ${l.words ? "is-worded" : ""}`}>
+          <span key={i} className={`ph-lyrics-card__line ${l.sung ? "is-sung" : ""} ${l.words ? "is-worded" : ""} ${l.guess ? "is-guess" : ""}`}>
             {l.words ? <LyricWords words={l.words} word={head.word} /> : l.text}
           </span>
         ))}
@@ -179,6 +181,7 @@ function LyricsFull({ track }: { track: Track }) {
         onTouchMove={timed ? pause : undefined}
         onWheel={timed ? pause : undefined}
       >
+        {lyrics && heardNote(lyrics) && <p className="ph-lyrics__note">{heardNote(lyrics)}</p>}
         {timed ? (
           <TimedLines lines={timed} current={current} word={word} onSeek={seekTo} extras={extras} />
         ) : lyrics ? (
@@ -435,7 +438,7 @@ const TimedLine = memo(function TimedLine({
     <button
       type="button"
       data-line={i}
-      className={`ph-lyric ${sung ? "is-sung" : ""} ${now ? "is-current" : ""} ${words ? "is-worded" : ""} ${gap ? "ph-lyric--gap" : ""}`}
+      className={`ph-lyric ${sung ? "is-sung" : ""} ${now ? "is-current" : ""} ${words ? "is-worded" : ""} ${gap ? "ph-lyric--gap" : ""} ${line.guess ? "is-guess" : ""}`}
       aria-current={now ? "true" : undefined}
       onClick={() => onSeek(line.startMs)}
     >

@@ -350,22 +350,50 @@ pub fn has_version_note(title: &str) -> bool {
 }
 
 
+/// A part that names the guests: "feat. Someone".
+fn guest_part(part: &str) -> bool {
+    let p = part.to_lowercase();
+    let first = p.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty());
+    matches!(first, Some("feat" | "ft" | "featuring" | "with"))
+}
+
 fn note_part(part: &str) -> bool {
     let p = part.to_lowercase();
     let words: Vec<&str> = p.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    version_part(&p) || matches!(words.first(), Some(&("feat" | "ft" | "featuring" | "with"))) || matches!(words[..], ["single" | "ep"]) || EDITION_MARKERS.iter().any(|m| has_words(&words, m))
+    version_part(&p) || guest_part(&p) || matches!(words[..], ["single" | "ep"]) || EDITION_MARKERS.iter().any(|m| has_words(&words, m))
 }
 
 /// The song's title as written, without the notes about its version, its
 /// edition or its guests: "Song (Demo) [V2] - Live" is "Song".
 pub fn plain_title(title: &str) -> String {
+    without_parts(title, note_part)
+}
+
+/// The title as written, without its guests: "Song (Remix) (feat. Bo)" is
+/// "Song (Remix)".
+pub fn without_guests(title: &str) -> String {
+    without_parts(title, guest_part)
+}
+
+/// The guests a title names, in order, folded for searching.
+pub fn guests(title: &str) -> Vec<String> {
+    let t = title.to_lowercase();
+    let tail = [" feat. ", " feat ", " ft. ", " featuring "].iter().filter_map(|m| t.find(m)).min().map(|i| &t[i + 1..]);
+    let part = title_parts(&t).into_iter().find(|p| guest_part(p)).or(tail);
+    let names = part.and_then(|p| p.trim_start().split_once(' ')).map(|(_, names)| names.split(['(', '[']).next().unwrap_or(names));
+    names.map(crate::share::matching::artist_names).unwrap_or_default()
+}
+
+/// A title without the bracket and dash parts `drop` names, or a guest
+/// credit at its end.
+fn without_parts(title: &str, drop: fn(&str) -> bool) -> String {
     let mut out = String::with_capacity(title.len());
     let mut rest = title;
     while let Some(open) = rest.find(['(', '[']) {
         let close = if rest[open..].starts_with('(') { ')' } else { ']' };
         let Some(len) = rest[open + 1..].find(close) else { break };
         out.push_str(&rest[..open]);
-        if !note_part(&rest[open + 1..open + 1 + len]) {
+        if !drop(&rest[open + 1..open + 1 + len]) {
             out.push_str(&rest[open..open + len + 2]);
         }
         rest = &rest[open + len + 2..];
@@ -373,7 +401,7 @@ pub fn plain_title(title: &str) -> String {
     out.push_str(rest);
     let mut parts = out.split(" - ");
     let mut name = parts.next().unwrap_or_default().to_string();
-    for p in parts.filter(|p| !note_part(p)) {
+    for p in parts.filter(|p| !drop(p)) {
         name.push_str(" - ");
         name.push_str(p);
     }

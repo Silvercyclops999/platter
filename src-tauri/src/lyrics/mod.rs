@@ -19,6 +19,7 @@
 //! - [`candidates`] the candidates and which one shows (pure)
 //! - [`check`]      comparing heard words with lyrics, offsets, drift (pure)
 //! - [`checker`]    the check's worker and its tables
+//! - [`fit`]        words found for another version, fitted to this one (pure)
 //! - [`choice`]     the user's pick and timing offset per song
 //! - [`pronounce`] romanised lines under lyrics (local)
 //! - [`publish`]   sharing to LRCLIB (challenge, proof of work, publish)
@@ -37,6 +38,7 @@ pub mod checker;
 pub mod choice;
 pub mod commands;
 pub mod encoding;
+pub mod fit;
 pub mod live;
 pub mod lrclib;
 pub mod pronounce;
@@ -148,32 +150,43 @@ fn lrclib_queries(q: Query) -> Vec<Query> {
 }
 
 /// Most extra searches for a song nothing was found for as credited.
-const WIDER_MAX: usize = 3;
+const WIDER_MAX: usize = 5;
 
-/// The wider searches for a song nothing was found for: its title without
-/// the notes about the version or guests (the search wants every word it's
-/// sent), under the lead artist, then the album's artist and the artist's
-/// other names. Ones `tried` already asked are left out.
-fn wider_queries(q: &Query, names: &[OtherName], tried: &[Query]) -> Vec<(Query, bool)> {
-    let title = candidates::plain_title(&q.title).to_lowercase();
+/// One wider search.
+struct Wider {
+    /// The song under this artist's name. Its own title stays: it says how
+    /// well a hit fits.
+    q: Query,
+    /// The title sent.
+    title: String,
+    whose: Whose,
+}
+
+/// The wider searches for a song nothing was found for: under the lead
+/// artist, then the names it may also be listed under, first with the title's
+/// note about the version, then without any notes (the search wants every
+/// word it's sent). Ones `tried` already asked are left out.
+fn wider_queries(q: &Query, names: &[OtherName], tried: &[Query]) -> Vec<Wider> {
     // An instrumental isn't looked up as the song it's made from.
     if candidates::core_title(&q.title).is_empty() || candidates::title_says_instrumental(&q.title) {
         return Vec::new();
     }
-    let lead = OtherName { name: lead_artist(&q.artist).unwrap_or_else(|| q.artist.clone()), sure: true };
+    let lead = OtherName { name: lead_artist(&q.artist).unwrap_or_else(|| q.artist.clone()), whose: Whose::Song };
+    let guests: Vec<OtherName> = candidates::guests(&q.title).into_iter().map(|name| OtherName { name, whose: Whose::Guest }).collect();
     let mut seen: Vec<(String, String)> =
-        tried.iter().map(|t| (asked_artist(t), t.title.trim().to_lowercase())).collect();
+        tried.iter().map(|t| (asked_artist(t), candidates::without_guests(&t.title).to_lowercase())).collect();
     let mut out = Vec::new();
-    for n in std::iter::once(&lead).chain(names) {
-        let key = (n.name.trim().to_lowercase(), title.clone());
-        if key.0.is_empty() || various_artists(&n.name) || seen.contains(&key) {
-            continue;
-        }
-        seen.push(key);
-        // The song's own title stays in the query: it says how well a hit fits.
-        out.push((Query { artist: n.name.clone(), ..q.clone() }, n.sure));
-        if out.len() == WIDER_MAX {
-            break;
+    for title in [candidates::without_guests(&q.title), candidates::plain_title(&q.title)] {
+        for n in std::iter::once(&lead).chain(names).chain(guests.iter().take(2)) {
+            let key = (n.name.trim().to_lowercase(), title.to_lowercase());
+            if key.0.is_empty() || various_artists(&n.name) || seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            out.push(Wider { q: Query { artist: n.name.clone(), ..q.clone() }, title: title.clone(), whose: n.whose });
+            if out.len() == WIDER_MAX {
+                return out;
+            }
         }
     }
     out
@@ -182,9 +195,19 @@ fn wider_queries(q: &Query, names: &[OtherName], tried: &[Query]) -> Vec<(Query,
 /// Another name a song may be listed under.
 struct OtherName {
     name: String,
-    /// It's credited on the song, or is another name of someone who is. A
-    /// mixtape's DJ isn't: they may have their own song of that name.
-    sure: bool,
+    whose: Whose,
+}
+
+/// Whose name a song was looked for under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    /// Credited on the song, or another name of someone who is.
+    Song,
+    /// A guest its title names. They may have their own song of that name,
+    /// so it's this one only when it's just as long.
+    Guest,
+    /// A mixtape's DJ, say: they may have their own song of that name.
+    Other,
 }
 
 /// Other names the song may be listed under: the names its artists also go
@@ -212,12 +235,13 @@ fn other_names(c: &Connection, id: &str) -> AppResult<Vec<OtherName>> {
     let credited = crate::share::matching::artist_names(&credit);
     let album_sure = also.contains(&album_artist.trim().to_lowercase())
         || crate::share::matching::artist_names(&album_artist).iter().any(|a| credited.contains(a));
-    let mut out: Vec<OtherName> = also.into_iter().map(|name| OtherName { name, sure: true }).collect();
+    let whose = if album_sure { Whose::Song } else { Whose::Other };
+    let mut out: Vec<OtherName> = also.into_iter().map(|name| OtherName { name, whose: Whose::Song }).collect();
     let album_also = same(&album_artist);
     // A credited album artist first: more songs are listed under it.
     let at = if album_sure { 0 } else { out.len() };
-    out.insert(at, OtherName { name: album_artist, sure: album_sure });
-    out.extend(album_also.into_iter().map(|name| OtherName { name, sure: album_sure }));
+    out.insert(at, OtherName { name: album_artist, whose });
+    out.extend(album_also.into_iter().map(|name| OtherName { name, whose }));
     Ok(out)
 }
 
@@ -231,11 +255,11 @@ fn get_key(q: &Query) -> String {
 }
 
 fn search_key(q: &Query) -> String {
-    format!("lrclib3|search|{}|{}", asked_artist(q), exact_key(&q.title))
+    format!("lrclib4|search|{}|{}", asked_artist(q), exact_key(&q.title))
 }
 
-fn wider_key(q: &Query) -> String {
-    format!("lrclib3|wide|{}|{}", asked_artist(q), exact_key(&q.title))
+fn wider_key(w: &Wider) -> String {
+    format!("lrclib4|wide|{}|{}|{}", asked_artist(&w.q), exact_key(&w.q.title), w.title.to_lowercase())
 }
 
 /// Cached or fetched LRCLIB text to lyrics.
@@ -296,6 +320,10 @@ pub struct Shown {
     /// Found without timing and lined up to this recording here.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_here: bool,
+    /// Written words where this version follows them, and what was heard in
+    /// the recording where it doesn't.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pieced: bool,
 }
 
 impl Shown {
@@ -431,6 +459,30 @@ struct Resolved {
     mistimed: Vec<String>,
 }
 
+/// Words of this recording that no written line has, or of written lines
+/// nobody sings in it, from here up: the lyrics are another version's.
+const OTHER_VERSION_WORDS: usize = 12;
+/// Written lines put on a song nothing found was the lyrics of have to be at
+/// least this much of its words: less is a phrase two songs share.
+const PIECED_SHARE: f32 = 0.2;
+
+/// A transcription whose last line is this much before the lyrics' last one
+/// stopped partway.
+const HEARD_STOPPED_MS: u32 = 30_000;
+
+/// Records of the same title this close in length are the same cut.
+const SAME_CUT_S: f64 = 1.0;
+/// Another cut of an unreleased song when the length is further off.
+const OTHER_CUT_S: f64 = 10.0;
+
+/// Words the hearing has to differ by, and as a share of the song, before
+/// lyrics just as long as the song and in time with it are another version's.
+const SAME_LENGTH_WORDS: usize = 30;
+const SAME_LENGTH_SHARE: f32 = 0.25;
+
+/// Sets of lyrics put together at most: one song can have dozens.
+const PIECED_SETS: usize = 8;
+
 /// Published lyrics this much further from the words heard than the best
 /// ones found aren't vouched for (another version's verses).
 const HEARD_NEAR_BEST: f32 = 0.1;
@@ -449,7 +501,7 @@ impl Resolved {
         let mut found: Vec<(usize, check::SongMatch)> = Vec::new();
         for (i, c) in self.cands.iter().enumerate() {
             if c.checkable() && !verdict_in(&self.verdicts, c).is_some_and(|v| v.verdict.matched()) {
-                found.extend(check::judge_song(heard, &c.lyrics).map(|m| (i, m)));
+                found.extend(check::judge_song(heard, &c.lyrics, self.as_long(c)).map(|m| (i, m)));
             }
         }
         let best = found.iter().map(|(_, m)| m.score).fold(0.0, f32::max);
@@ -473,6 +525,63 @@ impl Resolved {
     /// Lyrics it can't back don't end the search for better ones.
     fn backed(&self) -> bool {
         self.heard.is_none() || candidates::winner(&self.cands, |c| verdict_in(&self.verdicts, c)).is_some()
+    }
+}
+
+impl Resolved {
+    /// The lyrics were written for a recording as long as this one.
+    fn as_long(&self, c: &Candidate) -> bool {
+        c.duration_ms.is_some_and(|d| (d - self.facts.duration_ms).abs() as f64 <= candidates::SYNC_CLOSE_S * 1000.0)
+    }
+
+    /// The song's words line by line: written lines where they're sung in
+    /// this recording and what was heard where they aren't. `shown` is the
+    /// candidate that would show whole, if one would. None when that one is
+    /// this very version, or nothing found fits.
+    fn pieced(&self, shown: Option<usize>) -> Option<Shown> {
+        let heard = self.heard.as_ref()?;
+        let score = |c: &Candidate| verdict_in(&self.verdicts, c).filter(|v| v.verdict.matched()).map_or(0.0, |v| v.score);
+        if let Some(c) = shown.map(|i| &self.cands[i])
+            && !(c.checkable() && (self.facts.other_version || c.other_version || c.unsure || self.mistimed.contains(&c.key)))
+        {
+            return None;
+        }
+        // The hearing gave up partway through words it agrees with: it can't
+        // say what's sung in the rest.
+        let last = |l: &Lyrics| l.timed.iter().rev().find(|t| !t.text.trim().is_empty()).map_or(0, |t| t.start_ms);
+        if let Some(c) = shown.map(|i| &self.cands[i])
+            && self.as_long(c)
+            && score(c) > 0.0
+            && !self.mistimed.contains(&c.key)
+            && last(&c.lyrics) > last(heard) + HEARD_STOPPED_MS
+        {
+            return None;
+        }
+        let mut sets: Vec<&Candidate> = self.cands.iter().filter(|c| c.checkable()).collect();
+        // The one that would show first, then the closest to what was heard.
+        sets.sort_by(|a, b| {
+            let first = |c: &Candidate| shown.is_some_and(|i| self.cands[i].key == c.key);
+            first(b).cmp(&first(a)).then(score(b).total_cmp(&score(a)))
+        });
+        sets.truncate(PIECED_SETS);
+        let f = fit::fit(heard, &sets.iter().map(|c| &c.lyrics).collect::<Vec<_>>())?;
+        let differs = f.guessed.max(f.unsung).max(f.again);
+        let enough = match shown.map(|i| &self.cands[i]) {
+            // Just as long and in time: mostly mishearings, unless a verse is new.
+            Some(c) if self.as_long(c) && !self.mistimed.contains(&c.key) => {
+                differs >= SAME_LENGTH_WORDS && differs as f32 >= SAME_LENGTH_SHARE * (f.written + f.guessed) as f32
+            }
+            Some(_) => differs >= OTHER_VERSION_WORDS,
+            None => f.written >= OTHER_VERSION_WORDS && f.written as f32 >= PIECED_SHARE * (f.written + f.guessed) as f32,
+        };
+        tracing::debug!(written = f.written, heard = f.guessed, left_out = f.unsung, enough, "lyrics fitted to this version");
+        if !enough {
+            return None;
+        }
+        let main = sets[f.from];
+        let mut l = f.lyrics;
+        (l.source, l.credit) = (main.lyrics.source, main.lyrics.credit.clone());
+        Some(Shown { lyrics: l, pick: Some(main.key.clone()), check: Some(Note::Checked), timed_here: true, pieced: true, ..Default::default() })
     }
 }
 
@@ -517,7 +626,7 @@ fn timed_to(plain: &Lyrics, heard: &Lyrics) -> Option<Lyrics> {
                 .enumerate()
                 .map(|(i, w)| LyricWord { start_ms: w.start_ms, text: if i + 1 < n { format!("{} ", w.text) } else { w.text.clone() } })
                 .collect();
-            LyricLine { start_ms: line.start_ms, text: line.text(), words }
+            LyricLine { start_ms: line.start_ms, text: line.text(), words, guess: false }
         })
         .collect();
     Some(Lyrics { synced: true, lines: plain.lines.clone(), timed, credit: plain.credit.clone(), source: plain.source })
@@ -591,7 +700,7 @@ impl LyricsService {
         };
         let asked = lrclib_queries(q);
         let mut keys: Vec<String> = asked.iter().flat_map(|q| [get_key(q), search_key(q)]).collect();
-        keys.extend(wider_queries(&asked[0], &names?, &asked).iter().map(|(q, _)| wider_key(q)));
+        keys.extend(wider_queries(&asked[0], &names?, &asked).iter().map(wider_key));
         self.inner.db.write_async(move |c| keys.iter().try_for_each(|k| cache::forget_miss(c, k))).await
     }
 
@@ -832,7 +941,7 @@ impl LyricsService {
                 if r.instrumental {
                     out.instrumental = true;
                 }
-                found |= self.push_record(out, q, r, Origin::LrclibExact, true);
+                found |= self.push_record(out, q, r, Origin::LrclibExact, Whose::Song);
             }
             if lazy {
                 out.ask_heard();
@@ -840,10 +949,13 @@ impl LyricsService {
                     return Ok(());
                 }
             }
-            match self.lrclib_search(q, &search_key(q), &lrclib::search_url(q)).await? {
+            // A search wants every word it's sent, and the guests are
+            // rarely part of the title there.
+            let sent = Query { title: candidates::without_guests(&q.title), ..q.clone() };
+            match self.lrclib_search(q, &search_key(q), &lrclib::search_url(&sent)).await? {
                 Some(hits) => {
                     for r in hits {
-                        found |= self.push_record(out, q, r, Origin::LrclibSearch, true);
+                        found |= self.push_record(out, q, r, Origin::LrclibSearch, Whose::Song);
                     }
                 }
                 None => {
@@ -858,13 +970,13 @@ impl LyricsService {
         // Nothing under the song's own names: a wider look.
         let id = track_id.to_owned();
         let names = self.inner.db.read_async(move |c| other_names(c, &id)).await?;
-        for (q, sure) in wider_queries(&asked[0], &names, &asked) {
+        for w in wider_queries(&asked[0], &names, &asked) {
             let mut found = false;
-            let sent = Query { title: candidates::plain_title(&q.title), ..q.clone() };
-            match self.lrclib_search(&q, &wider_key(&q), &lrclib::search_url(&sent)).await? {
+            let sent = Query { title: w.title.clone(), ..w.q.clone() };
+            match self.lrclib_search(&w.q, &wider_key(&w), &lrclib::search_url(&sent)).await? {
                 Some(hits) => {
                     for r in hits {
-                        found |= self.push_record(out, &q, r, Origin::LrclibSearch, sure);
+                        found |= self.push_record(out, &w.q, r, Origin::LrclibSearch, w.whose);
                     }
                 }
                 None => {
@@ -879,11 +991,16 @@ impl LyricsService {
         Ok(())
     }
 
-    /// Add a record's lyrics. `sure`: `q`'s artist is really the song's.
+    /// Add a record's lyrics, found under `q`'s artist, who is `whose`.
     /// True when they're the song's own, so nothing wider needs asking.
-    fn push_record(&self, out: &mut Resolved, q: &Query, r: lrclib::Record, origin: Origin, sure: bool) -> bool {
+    fn push_record(&self, out: &mut Resolved, q: &Query, r: lrclib::Record, origin: Origin, whose: Whose) -> bool {
         // The exact lookup answers for this very title.
-        let version = origin == Origin::LrclibSearch && lrclib::fit(q, &r) == Some(lrclib::Fit::Version);
+        let fit = lrclib::fit(q, &r);
+        let version = origin == Origin::LrclibSearch && fit == Some(lrclib::Fit::Version);
+        // The same title at the same length is the same cut of the song.
+        let off = r.duration.map_or(f64::INFINITY, |d| (d - q.duration_ms as f64 / 1000.0).abs());
+        let same_cut = fit == Some(lrclib::Fit::Same) && off <= SAME_CUT_S;
+        let sure = whose == Whose::Song || (whose == Whose::Guest && same_cut);
         let own = sure && !version;
         let Some(text) = r.text(true) else { return false };
         let Some(l) = to_lyrics(&text, origin == Origin::LrclibSearch) else { return false };
@@ -897,7 +1014,10 @@ impl LyricsService {
         // A plain release for a song that is itself another version is what
         // "Use released lyrics for other versions" is about.
         c.unsure = !sure || (version && candidates::has_version_note(&r.track_name));
-        c.other_version = sure && (version || (out.facts.other_version && !candidates::album_matches(&q.album, &rec_album)));
+        // Lyrics for unreleased albums are often another cut's, listed under
+        // the album all the same: the length gives those away.
+        let own_album = candidates::album_matches(&q.album, &rec_album) && off <= OTHER_CUT_S;
+        c.other_version = sure && !same_cut && (version || (out.facts.other_version && !own_album));
         c.album = r.album_name;
         c.duration_ms = r.duration.map(|d| (d * 1000.0).round() as i64);
         out.cands.push(c);
@@ -931,6 +1051,20 @@ impl LyricsService {
         let decision = candidates::decide(&r.cands, verdict, checker.is_some(), released_ok);
         if let Some(ch) = checker {
             self.ask_check(r, ch);
+        }
+        // Only what was heard can say which lines this version has.
+        let whole = match decision {
+            Decision::Show { idx, .. } if r.cands[idx].origin != Origin::Auto => Some(idx),
+            _ => None,
+        };
+        if on(&sw.show_auto)
+            && let Some(mut s) = r.pieced(whole)
+        {
+            if r.choice.offset_ms != 0 {
+                check::retime(&mut s.lyrics, &[], r.choice.offset_ms);
+                s.offset_ms = r.choice.offset_ms;
+            }
+            return Some(s);
         }
         match decision {
             Decision::Show { idx, note } => {
@@ -1043,6 +1177,13 @@ impl LyricsService {
         // No row of its own, so whatever get finds is the server's or
         // LRCLIB's. Found without timing, the song is still written down,
         // so they can be lined up to it.
+        // Another version of a song is written down too, to know which of
+        // the lines found it has.
+        let id = track_id.to_owned();
+        let version = self.inner.db.read_async(move |c| candidates::song_facts(c, &id)).await;
+        if version.is_ok_and(|f| f.is_some_and(|f| f.other_version)) {
+            return matches!(self.get(track_id).await, Ok(Some(l)) if l.synced && l.source == LyricsSource::File);
+        }
         matches!(self.get(track_id).await, Ok(Some(l)) if l.synced)
     }
 
@@ -1070,7 +1211,10 @@ impl LyricsService {
         }
         let synced: Vec<&Candidate> = r.cands.iter().filter(|c| c.checkable() && c.lyrics.synced && !r.mistimed.contains(&c.key)).collect();
         let matched = |verdicts: &[(String, String, Stored)], c: &Candidate| verdict_in(verdicts, c).is_some_and(|v| v.verdict.matched());
-        if synced.iter().any(|c| matched(&r.verdicts, c)) {
+        // Another version of a song: a match in a few places doesn't say every
+        // verse is the same, so it's still written down (see [`fit`]).
+        let whole = |c: &Candidate| !r.facts.other_version && !c.other_version;
+        if synced.iter().any(|c| whole(c) && matched(&r.verdicts, c)) {
             return Official::Matched;
         }
         let todo: Vec<JobCand> = synced
@@ -1095,7 +1239,7 @@ impl LyricsService {
         let Ok(verdicts) = self.inner.db.read_async(move |c| checker::stored_all(c, &id, now_s())).await else {
             return Official::Unknown;
         };
-        if synced.iter().any(|c| matched(&verdicts, c)) { Official::Matched } else { Official::NoneMatched }
+        if synced.iter().any(|c| whole(c) && matched(&verdicts, c)) { Official::Matched } else { Official::NoneMatched }
     }
 
     /// The track's own lyrics, as saved by the editor.

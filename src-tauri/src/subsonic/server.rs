@@ -1334,7 +1334,7 @@ pub fn lyrics_of(list: LyricsList) -> Option<crate::plex::details::Lyrics> {
             .filter_map(|l| {
                 // A positive offset shows the lines sooner (OpenSubsonic).
                 let at = (l.start? - offset).clamp(0, u32::MAX as i64) as u32;
-                Some(LyricLine { start_ms: at, text: l.value.clone(), words: Vec::new() })
+                Some(LyricLine { start_ms: at, text: l.value.clone(), words: Vec::new(), guess: false })
             })
             .collect()
     } else {

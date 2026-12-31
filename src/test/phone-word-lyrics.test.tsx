@@ -14,7 +14,9 @@ import { usePhoneForm } from "../phone/form";
 import { cardWindow, cardWindowAt, LyricsCard } from "../phone/LyricsScreen";
 import { PhoneShell } from "../phone/PhoneShell";
 import { phone, usePhoneUi } from "../phone/phoneUi";
+import { lyricsFromText } from "../lib/lrc";
 import { clearLyricsCache } from "../shell/lyrics";
+import { GUESS_NOTE, heardNote } from "../shell/LyricsTrust";
 import { usePlayer } from "../stores/player";
 import { useRouter } from "../stores/router";
 import { loadSettings } from "../stores/settings";
@@ -152,5 +154,28 @@ describe("the lyrics card under the player", () => {
     const first = container.querySelector(".ph-lyrics-card__line")!;
     expect(litWords(first)).toEqual(words.slice(0, 3).map((w) => w.text));
     expect(container.querySelectorAll(".ph-lyrics-card__line .lyrics__word")).toHaveLength(words.length);
+  });
+});
+
+describe("words written down by ear", () => {
+  const text = "[guesses:00:05.00]\n[00:01.00]A line it heard well\n[00:05.00]A line it might have wrong";
+
+  it("say so on top, with the unsure lines set apart", async () => {
+    const t = byKind("lines");
+    vi.spyOn(mock, "lyrics").mockResolvedValue({ ...lyricsFromText(text)!, source: "auto" });
+    play(t, 0);
+    usePhoneUi.setState({ lyrics: true, nowPlaying: true });
+    render(<PhoneShell />);
+    await screen.findByText(`Written down by Platter. ${GUESS_NOTE}`);
+    const view = screen.getByTestId("lyrics-view");
+    const guessed = [...view.querySelectorAll(".ph-lyric.is-guess")].map((e) => e.textContent);
+    expect(guessed).toEqual(["A line it might have wrong"]);
+  });
+
+  it("say what they are when nothing was unsure, and nothing for published words", () => {
+    const l = lyricsFromText(text)!;
+    expect(heardNote({ ...l, source: "auto", timed: l.timed!.slice(0, 1) })).toBe("Written down by Platter");
+    expect(heardNote({ ...l, source: "lrclib", credit: "Lyrics from LRCLIB", pieced: true })).toBe(`Fitted to this version. ${GUESS_NOTE}`);
+    expect(heardNote({ ...l, source: "lrclib", timed: l.timed!.slice(0, 1) })).toBeNull();
   });
 });

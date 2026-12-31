@@ -1630,6 +1630,24 @@ by ear. If
 the words match but their timing doesn't, they are lined up again as below.
 This works from the saved transcription alone, so a phone does it too.
 
+A song that is another version (unreleased, a remix, live) can keep a verse
+and a chorus of the published one and have new words for the rest. When it
+has a transcription, published lines are put where they are sung, in up to
+eight sets found, and what was heard fills the rest. Those lyrics come back
+with `pieced: true`, timed to this recording. A set with the same title and
+a length within a second is taken as the same cut and shown whole, unless a
+quarter of the song or more was heard differently. With "Show auto-transcribed
+lyrics" off, or a set picked by the user, nothing is put together.
+
+A search leaves the guests out of the title ("Song (Remix) (feat. A)" is
+searched as "Song (Remix)"). When nothing turns up under the song's own
+artists, the first two guests are asked about too, and what is listed under
+them counts only with the same title and length.
+
+Lines a transcription wasn't sure of come back with `guess: true`, and are
+shown in italics with a note. They are saved as a header in the text,
+`[guesses:mm:ss.xx mm:ss.xx]`, which older versions skip.
+
 Lyrics found without timing (or shown unsynced for another version's
 timing) are lined up to the song when it has a transcription: each word the
 transcription heard in order takes its time, the rest are spread between.
@@ -1637,13 +1655,13 @@ They come back `synced` with `timedHere: true` and their own `source`. When
 too few words line up they stay unsynced. Songs whose only lyrics are
 unsynced are transcribed like songs without lyrics, so this can happen.
 
-`Lyrics = { synced, lines: string[], timed?: LyricLine[], credit?, source: "plex"|"file"|"user"|"lrclib", borrowedTiming?, timedHere? }`.
+`Lyrics = { synced, lines: string[], timed?: LyricLine[], credit?, source: "plex"|"file"|"user"|"lrclib", borrowedTiming?, timedHere?, pieced? }`.
 `source` is `file` when the Plex stream is a file next to the song (the
 stream names Plex's local media agent, or no agent) or the words come from
 the song file's own tags (see `docs/TAGGING.md`), `plex` when an agent
 such as LyricFind supplied it, `user` for lyrics written in the app.
 `lines` is the text in file order, `""` marking a break between verses.
-`timed` is there when `synced`: lines in play order, `{ startMs, text, words?: { startMs, text }[] }`,
+`timed` is there when `synced`: lines in play order, `{ startMs, text, words?: { startMs, text }[], guess? }`,
 a line with several time tags appearing once per tag, `text: ""` marking an
 instrumental gap. `words` comes from enhanced LRC `<mm:ss.xx>` tags or Plex
 spans with their own offsets; joined, the words make `text`. An LRC

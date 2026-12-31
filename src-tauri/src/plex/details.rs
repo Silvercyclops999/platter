@@ -99,6 +99,9 @@ pub struct LyricLine {
     /// source times whole lines only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<LyricWord>,
+    /// Written down by ear, and the speech model wasn't sure of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub guess: bool,
 }
 
 /// One timed word (with its trailing space, if any).
@@ -401,7 +404,7 @@ fn timed_line(start_ms: u32, text: &str, words: &[(Option<u32>, String)]) -> Lyr
     if let Some(last) = words.last_mut() {
         last.text = last.text.trim_end().to_owned();
     }
-    LyricLine { start_ms, text: text.to_owned(), words }
+    LyricLine { start_ms, text: text.to_owned(), words, guess: false }
 }
 
 /// Plain or LRC lyrics text. Time tags mark the lyrics as synced and give
