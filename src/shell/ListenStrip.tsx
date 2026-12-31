@@ -1,11 +1,12 @@
-import { Copy, Link, RefreshCw, UserMinus, UsersRound } from "lucide-react";
+import { Copy, Link, ListPlus, RefreshCw, Share2, UserMinus, UsersRound } from "lucide-react";
 import { HelpButton } from "../help/HelpButton";
 import { useEffect, useRef, useState } from "react";
 import { Button, IconButton } from "../components/Button";
 import { Dialog } from "../components/Dialog";
 import { QrCode } from "../components/QrCode";
 import type { ListenMissing, ListenPerson, ListenView } from "../lib/types";
-import { closeInvite, copyInvite, endSession, listenAlong, openInvite, removePerson, startSession, useSocial } from "../stores/social";
+import { closeInvite, copyInvite, endSession, listenAlong, openInvite, removePerson, setRoom, shareInvite, startSession, useSocial } from "../stores/social";
+import { SessionAddSongs } from "./SessionAddSongs";
 import { CantHearCallout, SessionInviteCard, offerText } from "./ShareMusic";
 import "./social.css";
 
@@ -74,7 +75,15 @@ function stripText(v: ListenView): string {
   if (v.status === "removed") return `${host} removed you from the listening session`;
   if (v.status === "connecting") return v.hostName ? `Joining ${host}'s listening session…` : "Joining the listening session…";
   const others = v.people.filter((p) => !p.me && !p.host).map((p) => p.name);
-  return others.length ? `Listening along with ${host}, ${namesLine(others)}` : `Listening along with ${host}`;
+  const base = others.length ? `Listening along with ${host}, ${namesLine(others)}` : `Listening along with ${host}`;
+  if (!v.room) return base;
+  const song = v.now?.title ? `: ${v.now.title}${v.now.artist ? ` · ${v.now.artist}` : ""}` : "";
+  return `${base} · on ${host}'s speaker${song}`;
+}
+
+/** The guest's line on where it plays: in the room (their speaker) or here too. */
+export function roomLabel(room: boolean): string {
+  return room ? "Play here too" : "I'm in the room";
 }
 
 const RELAY_TEXT: Partial<Record<ListenView["relay"], string>> = {
@@ -86,6 +95,7 @@ const RELAY_TEXT: Partial<Record<ListenView["relay"], string>> = {
 export function ListenStrip() {
   const v = useSocial((s) => s.listen);
   const [peopleOpen, setPeopleOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const people = useRef<HTMLDivElement>(null);
   // A new session (or none) starts with the list closed.
   useEffect(() => setPeopleOpen(false), [v.sessionId, v.status]);
@@ -131,6 +141,17 @@ export function ListenStrip() {
           {peopleOpen && <PeopleList v={v} />}
         </div>
       )}
+      {!stopped && v.status === "live" && (
+        <button type="button" className="listen-strip__btn" onClick={() => setAddOpen(true)}>
+          <ListPlus size={14} aria-hidden="true" />
+          Add songs
+        </button>
+      )}
+      {v.role === "guest" && v.status === "live" && (
+        <button type="button" className="listen-strip__btn" aria-pressed={!!v.room} title={v.room ? "It plays on the host's speaker; play it here too" : "It plays on the host's speaker; nothing plays here"} onClick={() => void setRoom(!v.room)}>
+          {roomLabel(!!v.room)}
+        </button>
+      )}
       {v.role === "host" && (
         <button type="button" className="listen-strip__btn" onClick={() => void openInvite()}>
           <Link size={14} aria-hidden="true" />
@@ -141,6 +162,15 @@ export function ListenStrip() {
         {v.role === "host" ? "End session" : stopped ? "Close" : "Leave"}
       </button>
       <InviteDialog />
+      <Dialog open={addOpen} onClose={() => setAddOpen(false)} label="Add songs to the session" className="confirm session-add-dialog">
+        <h2 className="confirm__title">Add songs to the session</h2>
+        <SessionAddSongs autoFocus />
+        <div className="confirm__actions">
+          <Button variant="ghost" onClick={() => setAddOpen(false)}>
+            Done
+          </Button>
+        </div>
+      </Dialog>
     </div>
   );
 }
@@ -159,6 +189,7 @@ function PeopleList({ v }: { v: ListenView }) {
             {p.me && <span className="listen-people__tag"> (you)</span>}
             {p.host && <span className="listen-people__tag"> · host</span>}
             {p.cantHear && <span className="listen-people__tag listen-people__tag--cant"> · can't hear this</span>}
+            {!p.host && p.room && <span className="listen-people__tag"> · in the room</span>}
             {v.role === "host" && p.offer && <span className="listen-people__offer">{offerText(p)}</span>}
           </span>
           {v.role === "host" && !p.host && asking !== p.id && (
@@ -188,28 +219,29 @@ function PeopleList({ v }: { v: ListenView }) {
   );
 }
 
-function expiresIn(at: number): string {
+/** The system share sheet is there (phones, some browsers). */
+export function canShare(): boolean {
+  return typeof navigator !== "undefined" && typeof (navigator as Navigator & { share?: unknown }).share === "function";
+}
+
+export function expiresIn(at: number): string {
   const h = Math.max(0, Math.round((at - Date.now()) / 3_600_000));
   if (h >= 48) return `${Math.round(h / 24)} days`;
   if (h >= 1) return h === 1 ? "1 hour" : `${h} hours`;
   return "less than an hour";
 }
 
-/** The invite: a link and a QR code that work once and run out. */
+/** The invite: one link and its QR code for everyone, until it runs out or a new one replaces it. */
 export function InviteDialog() {
   const open = useSocial((s) => s.inviteOpen);
   const inv = useSocial((s) => s.listen.invite);
   const [copied, setCopied] = useState(false);
   const [renewed, setRenewed] = useState(false);
   const copyBtn = useRef<HTMLButtonElement>(null);
-  const linkBox = useRef<HTMLInputElement>(null);
   const firstLink = useRef<string | undefined>(undefined);
   useEffect(() => {
     setCopied(false);
-    // Links of one session share their start; show the end, where a new
-    // link differs, and say a new one was made.
-    const el = linkBox.current;
-    if (el) el.scrollLeft = el.scrollWidth;
+    // A new link reads the same at its start, so say a new one was made.
     if (!open) {
       firstLink.current = undefined;
       setRenewed(false);
@@ -228,13 +260,14 @@ export function InviteDialog() {
       {inv ? (
         <>
           <p className="confirm__body">
-            Send this link, or let them scan the code. It works for one person, once, and runs out in {expiresIn(inv.expiresAt)}. They play from
-            your Plex library if they have access, else their own copy of each song, and they only ever see your name.
+            Send this link, or let people scan the code. Anyone with it can join until it runs out in {expiresIn(inv.expiresAt)}. Without Platter it
+            opens in their phone's browser: they join from the room, see what's on and add songs. With Platter they can listen from anywhere. They
+            only ever see your name.
           </p>
           <div className="invite-dialog__code">
             {inv.qr && <QrCode qr={inv.qr} label="QR code for the invite link" className="invite-dialog__qr" />}
             <div className="invite-dialog__link">
-              <input ref={linkBox} className="setting-text" readOnly value={inv.link} aria-label="Invite link" onFocus={(e) => e.currentTarget.select()} />
+              <input className="setting-text" readOnly value={inv.link} aria-label="Invite link" onFocus={(e) => e.currentTarget.select()} />
               <Button
                 ref={copyBtn}
                 size="sm"
@@ -247,17 +280,22 @@ export function InviteDialog() {
               >
                 {copied ? "Copied" : "Copy link"}
               </Button>
+              {canShare() && (
+                <Button size="sm" variant="secondary" icon={<Share2 size={14} />} onClick={() => void shareInvite()}>
+                  Share
+                </Button>
+              )}
             </div>
           </div>
           {renewed && (
             <p className="invite-dialog__renewed" role="status">
-              New link made.
+              New link made. The old one doesn't work any more; people already in stay in.
             </p>
           )}
         </>
       ) : (
         <p className="confirm__body" role="status">
-          That link was used. Make a new one for the next person.
+          That link ran out. Make a new one.
         </p>
       )}
       <div className="confirm__actions">

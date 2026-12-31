@@ -44,7 +44,9 @@ const STATE_WORDS: Record<BringAlbum["state"], string> = {
 
 function AlbumRow({ a, i, onGet }: { a: BringAlbum; i: number; onGet: (key: string) => void }) {
   const blocked = a.group === "blocked" && (a.state === "missing" || a.state === "notFound");
-  const word = blocked ? "Blocked in Lidarr" : a.state === "missing" && a.group === "protected" ? "Protected" : STATE_WORDS[a.state];
+  // Left out with a reason: the library has it already.
+  const have = a.state === "missing" && a.group === "protected" && !!a.reason;
+  const word = blocked ? "Blocked in Lidarr" : have ? "Already here" : a.state === "missing" && a.group === "protected" ? "Protected" : STATE_WORDS[a.state];
   return (
     <li className={`bring-row bring-album is-${a.state}`} aria-label={`${a.album} by ${a.artist}, ${word}`}>
       <span className="bring-row__num tabular" aria-hidden="true">
@@ -70,12 +72,13 @@ function AlbumRow({ a, i, onGet }: { a: BringAlbum; i: number; onGet: (key: stri
         {/* The list says it for the ones just waiting. */}
         {(a.state !== "missing" || a.group === "protected" || a.group === "blocked") && <span className="bring-album__word">{word}</span>}
         {a.state === "notFound" && !blocked && a.reason && <span className="bring-album__reason">{a.reason.replace(/^Lidarr couldn't find it\.\s*/, "")}</span>}
+        {have && <span className="bring-album__reason">{a.reason}</span>}
       </span>
       {a.state === "notFound" && !blocked ? (
         <Button size="sm" variant="ghost" icon={<RotateCw size={14} />} onClick={() => onGet(a.key)}>
           Try again
         </Button>
-      ) : a.state === "missing" && a.group === "protected" ? (
+      ) : a.state === "missing" && a.group === "protected" && !have ? (
         <Button size="sm" variant="ghost" aria-label={`Get ${a.album}`} onClick={() => onGet(a.key)}>
           Get
         </Button>
@@ -196,7 +199,7 @@ export function BringAlbums({ st, asking, onGet, onGetSingles }: AlbumsProps) {
               ? "By artists blocked in Lidarr, so Platter doesn't ask for them."
               : blocked > 0
                 ? "By protected artists and ones blocked in Lidarr. A protected artist's album comes only when you get it yourself."
-                : "By protected artists. Their albums come only when you get them yourself."
+                : "By protected artists. Their albums come only when you get them yourself, and ones you have are never downloaded again."
           }
         >
           <Rows list={out} label="Albums left out" onGet={onGet} />

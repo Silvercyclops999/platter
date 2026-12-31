@@ -290,11 +290,13 @@ pub fn item_tracks(c: &rusqlite::Connection, it: &SelItem, liked_min: f64) -> Ap
         SelKind::Album => lib(ItemKind::Album)?.unwrap_or_default(),
         SelKind::Liked => lib(ItemKind::Liked)?.unwrap_or_default(),
         SelKind::Artist => {
+            let names = serde_json::to_string(&crate::db::merge::names_of(c, &it.id)?).unwrap_or_else(|_| "[]".into());
             let mut st = c.prepare_cached(
-                "SELECT t.id FROM tracks t LEFT JOIN albums a ON a.id = t.album_id WHERE t.artist_id = ?1
+                "SELECT t.id FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
+                 WHERE t.artist_id IN (SELECT value FROM json_each(?1))
                  ORDER BY a.year, a.sort_title, t.album_id, t.disc_number, t.track_number, t.title",
             )?;
-            let ids = st.query_map([&it.id], |r| r.get(0))?;
+            let ids = st.query_map([&names], |r| r.get(0))?;
             ids.collect::<Result<_, _>>()?
         }
     })

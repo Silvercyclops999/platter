@@ -937,12 +937,11 @@ fn url_part(id: &str) -> String {
 /// A song from a track object.
 pub fn song_of(t: &Value) -> Option<SongIn> {
     let title = t.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
-    let artist = t
-        .get("artists")
-        .and_then(Value::as_array)
-        .and_then(|a| a.iter().find_map(|x| x.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())))?;
+    let mut artists = artists_of(t);
+    let artist = artists.next()?;
     Some(SongIn {
-        artist: artist.to_string(),
+        artist,
+        also: artists.collect(),
         title: title.to_string(),
         album: t.pointer("/album/name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
         duration_ms: t.get("duration_ms").and_then(Value::as_u64).filter(|d| *d > 0),
@@ -955,7 +954,14 @@ pub fn song_of(t: &Value) -> Option<SongIn> {
 fn album_of(item: &Value) -> Option<super::AlbumIn> {
     let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let a = item.get("album")?;
-    Some(super::AlbumIn { artist: text(a.pointer("/artists/0/name"))?, album: text(a.get("name"))? })
+    let mut artists = artists_of(a);
+    Some(super::AlbumIn { artist: artists.next()?, album: text(a.get("name"))?, also: artists.collect() })
+}
+
+/// The names a song or album credits, in order.
+fn artists_of(v: &Value) -> impl Iterator<Item = String> + '_ {
+    let all = v.get("artists").and_then(Value::as_array).into_iter().flatten();
+    all.filter_map(|x| x.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
 }
 
 /// The songs of a playlist's items. Episodes are counted as podcasts and

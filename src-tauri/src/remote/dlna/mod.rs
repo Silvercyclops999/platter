@@ -11,9 +11,14 @@
 //!
 //! - [`soap`]: UPnP control calls and faults.
 //! - [`link`]: following and controlling it as a [`super::lan::LanLink`].
+//! - [`names`]: the name and model shown for a device, without addresses or ids.
+//! - [`sonos`]: one row per Sonos room or group (stereo pairs, home theater
+//!   sets and grouped rooms play through one speaker).
 
 pub mod link;
+pub mod names;
 pub mod soap;
+pub mod sonos;
 
 #[cfg(test)]
 pub(crate) mod fake;
@@ -62,22 +67,83 @@ pub struct Service {
 pub struct DlnaDevice {
     /// "dlna:<UDN>".
     pub id: String,
+    /// The name shown: the room name when the device has one, else its own
+    /// name with any address or id taken out.
     pub name: String,
     pub model: Option<String>,
+    /// The maker ("Sonos, Inc.", "Samsung Electronics").
+    pub maker: Option<String>,
+    /// The maker's description of it ("Samsung TV DMR").
+    pub about: Option<String>,
+    /// The room it's in, from the description (Sonos says this).
+    pub room: Option<String>,
     pub av_transport: Service,
     pub rendering: Option<Service>,
     pub connection: Option<Service>,
+    /// Sonos: the room and group layout of the whole system.
+    pub topology: Option<Service>,
+    /// Sonos: the volume of every room in its group at once.
+    pub group_rendering: Option<Service>,
     /// The formats it takes (MIME types from `GetProtocolInfo`, lower case).
     /// Empty when it didn't say.
     pub sinks: Vec<String>,
+    /// What its row stands for besides itself, set by [`sonos::arrange`].
+    pub set: Option<sonos::Set>,
 }
 
 impl DlnaDevice {
     pub fn player(&self) -> RemotePlayer {
-        let hay = format!("{} {}", self.name, self.model.as_deref().unwrap_or("")).to_lowercase();
-        let kind = if hay.contains("tv") || hay.contains("bravia") { PlayerKind::Tv } else { PlayerKind::Speaker };
-        let product = self.model.clone().unwrap_or_else(|| "DLNA".into());
+        let kind = match &self.set {
+            Some(s) if s.rooms > 1 => PlayerKind::Group,
+            _ if self.is_sonos() => PlayerKind::Speaker,
+            _ => names::kind(&[&self.name, self.model.as_deref().unwrap_or(""), self.about.as_deref().unwrap_or("")]),
+        };
+        let product = match &self.set {
+            Some(s) => s.label(self.model.as_deref()),
+            None => names::product(self.model.as_deref(), self.maker.as_deref(), kind),
+        };
         lan_player(self.id.clone(), self.name.clone(), product, kind, PlayerVia::Dlna)
+    }
+
+    /// The UDN without "uuid:" (`RINCON_...` on Sonos).
+    pub fn udn(&self) -> &str {
+        self.id.trim_start_matches("dlna:")
+    }
+
+    /// A Sonos speaker.
+    pub fn is_sonos(&self) -> bool {
+        self.topology.is_some()
+            || self.udn().starts_with("RINCON_")
+            || self.maker.as_deref().is_some_and(|m| m.to_ascii_lowercase().starts_with("sonos"))
+    }
+
+    /// Its address (where its controls are).
+    pub fn ip(&self) -> Option<IpAddr> {
+        self.av_transport.control.host_str()?.trim_matches(['[', ']']).parse().ok()
+    }
+
+    /// Its address and those of the speakers its row stands for.
+    pub fn ips(&self) -> Vec<IpAddr> {
+        let mut out: Vec<IpAddr> = self.ip().into_iter().collect();
+        if let Some(s) = &self.set {
+            out.extend(s.members.iter().filter_map(|m| m.ip));
+        }
+        out
+    }
+
+    /// Its UDN and those of the speakers its row stands for.
+    pub fn udns(&self) -> Vec<&str> {
+        let mut out = vec![self.udn()];
+        if let Some(s) = &self.set {
+            out.extend(s.members.iter().map(|m| m.udn.as_str()));
+        }
+        out
+    }
+
+    /// Hardware addresses (12 hex digits, upper case) of it and the speakers
+    /// its row stands for, where the UDN carries one (Sonos).
+    pub fn hardware(&self) -> Vec<String> {
+        self.udns().into_iter().filter_map(sonos::hardware).collect()
     }
 
     /// Whether it says it takes `mime` (a renderer that didn't say is
@@ -167,26 +233,52 @@ pub fn parse_description(xml: &str, location: &Url) -> Option<DlnaDevice> {
         return None;
     }
     let base = text(xml, "URLBase").and_then(|b| Url::parse(&b).ok()).unwrap_or_else(|| location.clone());
-    let service = |kind: &str| -> Option<Service> {
-        blocks(xml, "service").into_iter().find_map(|s| {
-            let ty = text(s, "serviceType")?;
-            if !ty.contains(&format!(":service:{kind}:")) {
-                return None;
-            }
-            let control = base.join(&text(s, "controlURL")?).ok()?;
-            // Control calls stay on the device that described itself.
-            (control.host_str() == location.host_str() && control.scheme() == "http").then_some(Service { service_type: ty, control })
-        })
+    let services = |kind: &str| -> Vec<Service> {
+        blocks(xml, "service")
+            .into_iter()
+            .filter_map(|s| {
+                let ty = text(s, "serviceType")?;
+                if !ty.contains(&format!(":service:{kind}:")) {
+                    return None;
+                }
+                let control = base.join(&text(s, "controlURL")?).ok()?;
+                // Control calls stay on the device that described itself.
+                (control.host_str() == location.host_str() && control.scheme() == "http").then_some(Service { service_type: ty, control })
+            })
+            .collect()
+    };
+    let av_transport = services("AVTransport").into_iter().next()?;
+    // A box with a media server beside the renderer (Sonos) lists services
+    // of both: take the one next to AVTransport.
+    let parent = |u: &Url| u.path().rsplitn(3, '/').nth(2).map(str::to_string);
+    let near = |kind: &str| -> Option<Service> {
+        let all = services(kind);
+        let mine = parent(&av_transport.control);
+        all.iter().find(|s| mine.is_some() && parent(&s.control) == mine).cloned().or_else(|| all.into_iter().next())
     };
     let udn = text(xml, "UDN")?;
+    let model = text(xml, "modelName");
+    let room = text(xml, "roomName");
+    let name = room
+        .as_deref()
+        .and_then(names::clean)
+        .or_else(|| text(xml, "friendlyName").as_deref().and_then(names::clean))
+        .or_else(|| model.as_deref().and_then(names::clean))
+        .unwrap_or_else(|| "Speaker".into());
     Some(DlnaDevice {
         id: format!("dlna:{}", udn.trim_start_matches("uuid:")),
-        name: text(xml, "friendlyName").unwrap_or_else(|| "DLNA device".into()),
-        model: text(xml, "modelName"),
-        av_transport: service("AVTransport")?,
-        rendering: service("RenderingControl"),
-        connection: service("ConnectionManager"),
+        name,
+        model,
+        maker: text(xml, "manufacturer"),
+        about: text(xml, "modelDescription"),
+        room,
+        rendering: near("RenderingControl"),
+        connection: near("ConnectionManager"),
+        topology: services("ZoneGroupTopology").into_iter().next(),
+        group_rendering: near("GroupRenderingControl"),
+        av_transport,
         sinks: Vec::new(),
+        set: None,
     })
 }
 
@@ -220,6 +312,44 @@ pub async fn describe(http: &reqwest::Client, soap: &soap::Soap, location: &Url)
     Some(dev)
 }
 
+/// The Sonos service announced over Bonjour.
+pub const SONOS_SERVICE: &str = "_sonos._tcp.local.";
+/// Where a Sonos speaker serves its description and controls.
+pub const SONOS_PORT: u16 = 1400;
+
+/// Speakers found another way than the network search: on the phone, which
+/// may not send the search, Sonos speakers announce themselves over
+/// Bonjour. Each address's description is then read where Sonos keeps it.
+#[async_trait]
+pub trait Hints: Send + Sync {
+    /// Addresses of speakers seen now.
+    async fn hosts(&self) -> Vec<IpAddr>;
+}
+
+/// A Sonos speaker's description at `ip`.
+pub fn sonos_location(ip: IpAddr, port: u16) -> Option<Url> {
+    let host = match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    Url::parse(&format!("http://{host}:{port}/xml/device_description.xml")).ok()
+}
+
+/// The search's description URLs, then one for each hinted address no
+/// search answer came from.
+pub fn with_hinted(mut found: Vec<Url>, hosts: &[IpAddr], port: u16) -> Vec<Url> {
+    let ip_of = |u: &Url| u.host_str().and_then(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().ok());
+    for ip in hosts {
+        if found.iter().any(|u| ip_of(u) == Some(*ip)) {
+            continue;
+        }
+        if let Some(u) = sonos_location(*ip, port) {
+            found.push(u);
+        }
+    }
+    found
+}
+
 /// Where renderers come from.
 #[async_trait]
 pub trait DlnaSource: Send + Sync {
@@ -234,14 +364,61 @@ pub trait DlnaSource: Send + Sync {
 pub struct Ssdp {
     http: reqwest::Client,
     soap: soap::Soap,
+    /// Asks a Sonos speaker for the room layout (a short wait: the list
+    /// shows without it).
+    layout: soap::Soap,
     /// Description URLs to use instead of searching (tests).
     fixed: Option<Vec<Url>>,
     seen: Mutex<HashMap<Url, (Instant, Option<DlnaDevice>)>>,
+    /// Speakers found over Bonjour (the phone).
+    hints: Option<Arc<dyn Hints>>,
+    /// The port hinted speakers are asked on ([`SONOS_PORT`]; tests change it).
+    hint_port: u16,
+    /// The last Sonos layout read, for a refresh where no speaker answers
+    /// in time.
+    last_layout: Mutex<Option<(Instant, Vec<sonos::Group>)>>,
+}
+
+/// How long a Sonos layout is used once no speaker tells it any more.
+const LAYOUT_TTL: Duration = Duration::from_secs(600);
+/// The longest one device's description may take.
+const DESCRIBE_WAIT: Duration = Duration::from_secs(5);
+
+/// The client for devices on this network: never through a proxy, and a
+/// redirect is never followed (a device can't send Platter elsewhere).
+pub fn lan_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .build()
+        .unwrap_or_default()
 }
 
 impl Ssdp {
     pub fn new(http: reqwest::Client) -> Self {
-        Self { soap: soap::Soap::new(http.clone(), Duration::from_secs(4)), http, fixed: None, seen: Mutex::default() }
+        Self {
+            soap: soap::Soap::new(http.clone(), Duration::from_secs(4)),
+            layout: soap::Soap::new(http.clone(), Duration::from_secs(2)),
+            http,
+            fixed: None,
+            hints: None,
+            hint_port: SONOS_PORT,
+            seen: Mutex::default(),
+            last_layout: Mutex::default(),
+        }
+    }
+
+    /// Also read the speakers these hints find.
+    pub fn with_hints(mut self, hints: Arc<dyn Hints>) -> Self {
+        self.hints = Some(hints);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_hint_port(mut self, port: u16) -> Self {
+        self.hint_port = port;
+        self
     }
 
     /// Devices at these description URLs, without searching.
@@ -249,7 +426,19 @@ impl Ssdp {
         Self { fixed: Some(urls), ..Self::new(http) }
     }
 
+    /// The network search and the hints side by side.
     async fn search(&self) -> Vec<Url> {
+        let hinted = async {
+            match &self.hints {
+                Some(h) => h.hosts().await,
+                None => Vec::new(),
+            }
+        };
+        let (found, hosts) = tokio::join!(self.ssdp(), hinted);
+        with_hinted(found, &hosts, self.hint_port)
+    }
+
+    async fn ssdp(&self) -> Vec<Url> {
         if let Some(f) = &self.fixed {
             return f.clone();
         }
@@ -281,28 +470,45 @@ impl Ssdp {
 #[async_trait]
 impl DlnaSource for Ssdp {
     async fn renderers(&self) -> Vec<DlnaDevice> {
-        let mut out: Vec<DlnaDevice> = Vec::new();
-        for loc in self.search().await {
+        // Descriptions are read side by side, each for a few seconds at
+        // most; one that takes longer is left for the next refresh.
+        let found = futures::future::join_all(self.search().await.into_iter().map(|loc| async move {
             let cached = self.seen.lock().get(&loc).filter(|(at, _)| at.elapsed() < DESCRIPTION_TTL).map(|(_, d)| d.clone());
-            let dev = match cached {
+            match cached {
                 Some(d) => d,
-                None => {
-                    let d = describe(&self.http, &self.soap, &loc).await;
-                    self.seen.lock().insert(loc, (Instant::now(), d.clone()));
-                    d
-                }
-            };
-            if let Some(d) = dev
-                && !out.iter().any(|o| o.id == d.id)
-            {
+                None => match tokio::time::timeout(DESCRIBE_WAIT, describe(&self.http, &self.soap, &loc)).await {
+                    Ok(d) => {
+                        self.seen.lock().insert(loc, (Instant::now(), d.clone()));
+                        d
+                    }
+                    Err(_) => None,
+                },
+            }
+        }))
+        .await;
+        let mut out: Vec<DlnaDevice> = Vec::new();
+        for d in found.into_iter().flatten() {
+            if !out.iter().any(|o| o.id == d.id) {
                 out.push(d);
             }
         }
-        out
+        let mut groups = if out.iter().any(|d| d.topology.is_some()) { sonos::groups(&self.layout, &out).await } else { Vec::new() };
+        if groups.is_empty() {
+            if let Some((at, g)) = self.last_layout.lock().as_ref()
+                && at.elapsed() < LAYOUT_TTL
+                && out.iter().any(DlnaDevice::is_sonos)
+            {
+                groups = g.clone();
+            }
+        } else {
+            *self.last_layout.lock() = Some((Instant::now(), groups.clone()));
+        }
+        sonos::arrange(out, &groups)
     }
 
     fn stop(&self) {
         self.seen.lock().clear();
+        self.last_layout.lock().take();
     }
 }
 

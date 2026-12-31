@@ -227,3 +227,34 @@
 .session-card__title { font-weight: var(--font-weight-bold); font-size: var(--font-size-md); }
 .session-card__text { margin: var(--space-1) 0 var(--space-3); color: var(--color-text-secondary); font-size: var(--font-size-sm); }
 .invite-dialog__renewed { margin: var(--space-2) 0 0; font-size: var(--font-size-sm); color: var(--color-text-secondary); }
+
+/* "Search <host>'s music" (session strip dialog, phone session sheet). */
+.session-add { display: flex; flex-direction: column; gap: var(--space-2); }
+.session-add__search { display: flex; gap: var(--space-2); }
+.session-add__input { flex: 1; min-width: 0; }
+.session-add__go { flex: none; }
+.session-add__note { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.session-add__note--error { color: var(--color-error-text); }
+.session-add__rows { list-style: none; margin: 0; padding: 0; max-height: min(360px, 50vh); overflow-y: auto; }
+.session-add__row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-top: 1px solid color-mix(in srgb, var(--color-ink) 6%, transparent); }
+.session-add__row:first-child { border-top: 0; }
+.session-add__text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.session-add__sub { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.session-add__add {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 50%;
+  border: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+.session-add__add:hover:not(:disabled) { background: color-mix(in srgb, var(--color-ink) 14%, transparent); }
+.session-add__add:disabled { color: var(--color-success); cursor: default; }
+.session-add__add:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.confirm.session-add-dialog { width: min(520px, calc(100vw - 48px)); }
+.session-add { min-width: 0; width: 100%; }
+.session-add__input::-webkit-search-cancel-button { display: none; }

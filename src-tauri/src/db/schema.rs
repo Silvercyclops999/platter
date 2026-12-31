@@ -1532,6 +1532,28 @@ CREATE TABLE lyrics_auto_tried (
     heard    INTEGER NOT NULL
 ) WITHOUT ROWID;
 "#,
+    // v60: "Ye" folds to "kanye west" (identity::fold::RENAMED), so what was
+    // brought over under the new name finds the music filed under the old
+    // one. Plays are folded again by import::played::fill_folds.
+    r#"
+UPDATE import_songs SET artist_fold = 'kanye west' WHERE artist_fold = 'ye';
+UPDATE OR REPLACE import_albums SET artist_fold = 'kanye west' WHERE artist_fold = 'ye';
+UPDATE OR REPLACE song_index SET artist_fold = 'kanye west' WHERE artist_fold = 'ye';
+UPDATE imported_plays SET title_fold = NULL WHERE artist_fold = 'ye';
+-- The other artists a song or album credits (a JSON list), to find music
+-- filed under one of them.
+ALTER TABLE import_songs ADD COLUMN also TEXT;
+ALTER TABLE import_albums ADD COLUMN also TEXT;
+-- One artist under several names in one library: the name each of the others
+-- shows as there (db::merge).
+CREATE TABLE IF NOT EXISTS artist_shown (
+    id    TEXT PRIMARY KEY,
+    shown TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS artist_shown_as ON artist_shown (shown);
+-- The library's own tables are worked out again at the next sync.
+DELETE FROM kv WHERE key = 'library.derived';
+"#,
 ];
 
 #[cfg(test)]
@@ -1557,6 +1579,26 @@ mod tests {
         migrate(&mut c).unwrap();
         let ours = |t: &str| c.query_row("SELECT ours FROM import_bring_applied WHERE track_id = ?1", [t], |r| r.get::<_, bool>(0)).unwrap();
         assert_eq!((ours("t1"), ours("t2")), (true, false));
+    }
+
+    #[test]
+    fn v60_files_a_changed_name_with_the_old_one() {
+        let mut c = Connection::open_in_memory().unwrap();
+        migrate_to(&mut c, 59).unwrap();
+        for artist in ["ye", "kanye west", "yearling"] {
+            c.execute("INSERT INTO import_albums (source, artist_fold, album_fold, artist, album) VALUES ('lists', ?1, 'night engine', 'x', 'x')", [artist]).unwrap();
+        }
+        c.execute(
+            "INSERT INTO song_index (track_id, artist_fold, title_fold, version_fold, album_fold, artist_id) VALUES ('t', 'ye', 'a', '', 'b', 'r')",
+            [],
+        )
+        .unwrap();
+        c.execute("INSERT INTO kv (key, value) VALUES ('library.derived', '1')", []).unwrap();
+        migrate(&mut c).unwrap();
+        let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(n("SELECT count(*) FROM import_albums"), 2, "the two rows of one album are one");
+        assert_eq!(n("SELECT count(*) FROM song_index WHERE artist_fold = 'kanye west'"), 1);
+        assert_eq!(n("SELECT count(*) FROM kv WHERE key = 'library.derived'"), 0, "worked out again at the next sync");
     }
 
     #[test]

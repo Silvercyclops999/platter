@@ -141,6 +141,33 @@ pub fn set_just_show(store: &dyn FollowStore, id: &str, just_show: bool) -> AppR
     Ok(all)
 }
 
+/// The list with each library artist as it shows (`db::merge::shown_as`),
+/// once each: one followed under an older name is followed.
+pub fn as_shown(db: &DbHandle, all: Vec<FollowedArtist>) -> Vec<FollowedArtist> {
+    let mut seen = HashSet::new();
+    all.into_iter()
+        .map(|mut f| {
+            f.id = the_shown(db, &f.id);
+            f
+        })
+        .filter(|f| seen.insert(f.id.clone()))
+        .collect()
+}
+
+fn the_shown(db: &DbHandle, id: &str) -> String {
+    crate::db::merge::names_shown_first(db, id).swap_remove(0)
+}
+
+/// The id an artist is followed under already, when it's another of its
+/// names in the library; else its own.
+pub fn followed_as(db: &DbHandle, all: &[FollowedArtist], id: &str) -> String {
+    if all.iter().any(|f| f.id == id) {
+        return id.to_string();
+    }
+    let names = crate::db::merge::names_shown_first(db, id);
+    all.iter().find(|f| names.contains(&f.id)).map_or_else(|| id.to_string(), |f| f.id.clone())
+}
+
 // ---- What's New -------------------------------------------------------------
 
 /// One row on What's New.
@@ -181,7 +208,7 @@ fn releases_from(c: &Connection, follows: &[FollowedArtist], since: i64, limit: 
         return Ok(st.query_map(params![since, limit as i64], row_album)?.collect::<Result<Vec<_>, _>>()?);
     }
     let mut by_artist = c.prepare_cached(&format!(
-        "SELECT {ALBUM_COLS} FROM albums al WHERE al.artist_id = ?1 AND al.added_at >= ?2 ORDER BY al.added_at DESC LIMIT ?3"
+        "SELECT {ALBUM_COLS} FROM albums al WHERE al.artist_id IN (SELECT value FROM json_each(?1)) AND al.added_at >= ?2 ORDER BY al.added_at DESC LIMIT ?3"
     ))?;
     let mut by_id = c.prepare_cached(&format!("SELECT {ALBUM_COLS} FROM albums al WHERE al.id = ?1 AND al.added_at >= ?2"))?;
     for f in follows {
@@ -196,7 +223,8 @@ fn releases_from(c: &Connection, follows: &[FollowedArtist], since: i64, limit: 
                 }
             }
         } else {
-            for a in by_artist.query_map(params![f.id, since, limit as i64], row_album)? {
+            let ids = serde_json::to_string(&crate::db::merge::names_of(c, &f.id)?).map_err(|e| AppError::Internal(e.to_string()))?;
+            for a in by_artist.query_map(params![ids, since, limit as i64], row_album)? {
                 let a = a?;
                 if seen.insert(a.id.clone()) {
                     out.push(a);

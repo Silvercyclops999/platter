@@ -1,7 +1,9 @@
-//! Finding other Platters on the phone. iOS doesn't let an app send raw
-//! multicast without a special entitlement, so `mdns-sd` stays silent there;
-//! Apple's own Bonjour (`NSNetService`) is allowed for the types listed in
-//! Info.plist (`_platter._tcp`). Same [`PeerDirectory`] as [`super::directory`].
+//! Finding other Platters, and Sonos speakers, on the phone. iOS doesn't let
+//! an app send raw multicast without a special entitlement, so `mdns-sd`
+//! (and the network player search) stay silent there; Apple's own Bonjour
+//! (`NSNetService`) is allowed for the types listed in Info.plist
+//! (`_platter._tcp`, `_sonos._tcp`). Same [`PeerDirectory`] as
+//! [`super::directory`].
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -20,16 +22,18 @@ use super::directory::{Announce, PeerDirectory, ip_of};
 use crate::remote::lan::{FIRST_SCAN, MdnsAnswer};
 
 const TYPE: &str = "_platter._tcp.";
+const SONOS_TYPE: &str = "_sonos._tcp.";
 const DOMAIN: &str = "local.";
 
-/// Resolved Platters, by instance name.
+/// Resolved services, by type and instance name ("_platter._tcp.|Desk").
 static SEEN: Mutex<Option<HashMap<String, MdnsAnswer>>> = Mutex::new(None);
 
 /// The Bonjour objects, which live on the main thread.
 struct Live {
-    /// Held so the browse keeps running (Bonjour doesn't keep it).
-    _browser: Retained<AnyObject>,
-    _delegate: Retained<BrowseDelegate>,
+    /// One browser per type, held so the browse keeps running (Bonjour
+    /// doesn't keep it).
+    browsers: Vec<(&'static str, Retained<AnyObject>)>,
+    delegate: Retained<BrowseDelegate>,
     /// Services found and being resolved (Bonjour needs them kept).
     resolving: Vec<Retained<AnyObject>>,
     published: Option<Retained<AnyObject>>,
@@ -63,10 +67,10 @@ define_class!(
 
         #[unsafe(method(netServiceBrowser:didRemoveService:moreComing:))]
         fn removed(&self, _browser: &AnyObject, service: &AnyObject, _more: bool) {
-            // SAFETY: reading the name of a Bonjour service.
-            let name = unsafe { service_name(service) };
+            // SAFETY: reading the name and type of a Bonjour service.
+            let key = unsafe { format!("{}|{}", service_type(service), service_name(service)) };
             if let Some(seen) = SEEN.lock().as_mut() {
-                seen.remove(&name);
+                seen.remove(&key);
             }
         }
 
@@ -74,8 +78,8 @@ define_class!(
         fn resolved(&self, service: &AnyObject) {
             // SAFETY: reading a resolved service's name, port, addresses and TXT.
             let answer = unsafe { answer_of(service) };
-            if let Some(a) = answer {
-                SEEN.lock().get_or_insert_with(HashMap::new).insert(a.instance.clone(), a);
+            if let Some((key, a)) = answer {
+                SEEN.lock().get_or_insert_with(HashMap::new).insert(key, a);
             }
         }
     }
@@ -86,9 +90,18 @@ unsafe fn service_name(service: &AnyObject) -> String {
     if name.is_null() { String::new() } else { unsafe { (*name).to_string() } }
 }
 
-unsafe fn answer_of(service: &AnyObject) -> Option<MdnsAnswer> {
+/// The service's type as Bonjour gives it ("_sonos._tcp."). Read by key:
+/// the property's name is a Rust keyword.
+unsafe fn service_type(service: &AnyObject) -> String {
+    let ty: *mut AnyObject = unsafe { msg_send![service, valueForKey: &*NSString::from_str("type")] };
+    if ty.is_null() { String::new() } else { unsafe { (*(ty as *mut NSString)).to_string() } }
+}
+
+/// A resolved service, and its key in [`SEEN`].
+unsafe fn answer_of(service: &AnyObject) -> Option<(String, MdnsAnswer)> {
     unsafe {
         let instance = service_name(service);
+        let ty = service_type(service);
         let port: isize = msg_send![service, port];
         let addresses: *mut NSArray<NSData> = msg_send![service, addresses];
         let mut addrs: Vec<IpAddr> = Vec::new();
@@ -113,13 +126,69 @@ unsafe fn answer_of(service: &AnyObject) -> Option<MdnsAnswer> {
                 }
             }
         }
-        (port > 0 && !addrs.is_empty()).then(|| MdnsAnswer {
-            service: super::SERVICE.to_string(),
-            instance,
-            addrs,
-            port: port as u16,
-            txt,
+        let service = if ty.starts_with(SONOS_TYPE) { crate::remote::dlna::SONOS_SERVICE } else { super::SERVICE };
+        (port > 0 && !addrs.is_empty()).then(|| {
+            (format!("{ty}|{instance}"), MdnsAnswer { service: service.to_string(), instance, addrs, port: port as u16, txt })
         })
+    }
+}
+
+/// Start browsing `ty` on the main thread, once (made with the delegate
+/// the first time anything is browsed).
+fn browse(ty: &'static str) {
+    DispatchQueue::main().exec_async(move || {
+        // SAFETY: Bonjour objects made and scheduled on the main thread's
+        // run loop, kept in LIVE for the app's life.
+        unsafe {
+            let Some(class) = AnyClass::get(c"NSNetServiceBrowser") else { return };
+            LIVE.with(|l| {
+                let mut l = l.borrow_mut();
+                if l.is_none() {
+                    let delegate: Retained<BrowseDelegate> = msg_send![BrowseDelegate::alloc(), init];
+                    *l = Some(Live { browsers: Vec::new(), delegate, resolving: Vec::new(), published: None });
+                }
+                let Some(live) = l.as_mut() else { return };
+                if live.browsers.iter().any(|(t, _)| *t == ty) {
+                    return;
+                }
+                let browser: Retained<AnyObject> = msg_send![class, new];
+                let _: () = msg_send![&*browser, setDelegate: &*live.delegate];
+                let _: () = msg_send![&*browser, searchForServicesOfType: &*NSString::from_str(ty), inDomain: &*NSString::from_str(DOMAIN)];
+                live.browsers.push((ty, browser));
+            });
+        }
+    });
+}
+
+/// What's been resolved of one kind.
+fn seen_of(service: &str) -> Vec<MdnsAnswer> {
+    SEEN.lock().as_ref().map(|m| m.values().filter(|a| a.service == service).cloned().collect()).unwrap_or_default()
+}
+
+/// Sonos speakers announcing themselves, as hints for the network player
+/// search. Browsing starts the first time they're asked for (only while
+/// network players are shown), so the Local Network question comes when it
+/// means something.
+#[derive(Default)]
+pub struct BonjourSonos {
+    started: Mutex<Option<Instant>>,
+}
+
+#[async_trait]
+impl crate::remote::dlna::Hints for BonjourSonos {
+    async fn hosts(&self) -> Vec<IpAddr> {
+        let started = *self.started.lock().get_or_insert_with(|| {
+            browse(SONOS_TYPE);
+            Instant::now()
+        });
+        let waited = started.elapsed();
+        if waited < FIRST_SCAN {
+            tokio::time::sleep(FIRST_SCAN - waited).await;
+        }
+        seen_of(crate::remote::dlna::SONOS_SERVICE)
+            .into_iter()
+            .filter_map(|a| a.addrs.iter().find(|ip| ip.is_ipv4()).or_else(|| a.addrs.first()).copied())
+            .collect()
     }
 }
 
@@ -130,18 +199,7 @@ pub struct BonjourPeers {
 
 impl BonjourPeers {
     pub fn new() -> Arc<Self> {
-        DispatchQueue::main().exec_async(|| {
-            // SAFETY: Bonjour objects made and scheduled on the main thread's
-            // run loop, kept in LIVE for the app's life.
-            unsafe {
-                let Some(class) = AnyClass::get(c"NSNetServiceBrowser") else { return };
-                let browser: Retained<AnyObject> = msg_send![class, new];
-                let delegate: Retained<BrowseDelegate> = msg_send![BrowseDelegate::alloc(), init];
-                let _: () = msg_send![&*browser, setDelegate: &*delegate];
-                let _: () = msg_send![&*browser, searchForServicesOfType: &*NSString::from_str(TYPE), inDomain: &*NSString::from_str(DOMAIN)];
-                LIVE.with(|l| *l.borrow_mut() = Some(Live { _browser: browser, _delegate: delegate, resolving: Vec::new(), published: None }));
-            }
-        });
+        browse(TYPE);
         Arc::new(Self { started: Instant::now() })
     }
 }
@@ -205,6 +263,6 @@ impl PeerDirectory for BonjourPeers {
         if waited < FIRST_SCAN {
             tokio::time::sleep(FIRST_SCAN - waited).await;
         }
-        SEEN.lock().as_ref().map(|m| m.values().cloned().collect()).unwrap_or_default()
+        seen_of(super::SERVICE)
     }
 }

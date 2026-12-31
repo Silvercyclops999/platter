@@ -21,6 +21,8 @@ pub mod fold;
 pub mod index;
 
 #[cfg(test)]
+mod names_tests;
+#[cfg(test)]
 mod tests;
 
 use crate::model::Track;
@@ -70,8 +72,10 @@ impl SongKey {
     /// A song known only by names and length (an import row, a guest's song).
     pub fn from_names(artist: &str, title: &str, album: &str, duration_ms: u64) -> Self {
         let t = fold::fold_title(title);
+        let artist_fold = fold::fold_artist(artist);
         Self {
-            artist_fold: fold::fold_artist(artist),
+            album_artist_fold: fold::filed_under(&artist_fold).map(str::to_string),
+            artist_fold,
             title_fold: t.title,
             version_fold: t.version,
             album_fold: fold::fold_album(album),
@@ -148,6 +152,16 @@ pub struct Match {
     pub confidence: u8,
     pub kind: MatchKind,
 }
+
+impl Match {
+    /// Artist, title and version notes agree and only the length doesn't.
+    pub fn is_other_length(&self) -> bool {
+        self.tier == Tier::TextOtherVersion && self.confidence == OTHER_LENGTH
+    }
+}
+
+/// [`Match::confidence`] of two songs only their lengths tell apart.
+const OTHER_LENGTH: u8 = 50;
 
 /// Where the songs are compared, which sets the length slack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -230,5 +244,5 @@ pub fn compare(a: &SongKey, b: &SongKey, ctx: Context) -> Option<Match> {
         let exact_version = a.version_fold == b.version_fold;
         return same(Tier::Text, if exact_version { 90 } else { 85 });
     }
-    other(50)
+    other(OTHER_LENGTH)
 }

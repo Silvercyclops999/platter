@@ -27,6 +27,7 @@ use std::collections::HashSet;
 
 use super::hunt::{HuntItem, HuntState};
 use super::mbpick::Candidate;
+use super::modes::ArtistMode;
 use super::shared::ClaimState;
 use super::upgrade::{FolderSong, Upgrades};
 use crate::error::AppResult;
@@ -193,6 +194,15 @@ impl Upgrades {
         self.day_use().swapped
     }
 
+    /// Library artists whose files Platter doesn't replace on its own: they
+    /// have curated files and better copies isn't turned on for the artist,
+    /// or Lidarr has a folder of its own for them.
+    pub(super) fn curated_artists(&self, modes: &[ArtistMode]) -> HashSet<String> {
+        let prefs = self.lidarr().artist_prefs();
+        let hunts = |m: &ArtistMode| prefs.get(&m.key).is_some_and(|p| p.hunt);
+        modes.iter().filter(|m| m.beside || (m.curated_files > 0 && !hunts(m))).filter_map(|m| m.artist_id.clone()).collect()
+    }
+
     /// Count a swap made on its own.
     pub(super) fn count_swap(&self) {
         let mut d = self.day_use();
@@ -224,10 +234,12 @@ impl Upgrades {
         self.start_better();
         let me = shared.device();
         // Albums of artists Lidarr manages get better copies from Lidarr's
-        // own profile, and excluded artists are left alone.
+        // own profile, and excluded artists are left alone. So are artists
+        // with curated files, unless the user turned better copies on for
+        // the artist, and always when Lidarr has a folder of its own for them.
         let cx = self.lidarr().ctx().await?;
-        let skip: HashSet<String> =
-            cx.modes.iter().filter(|m| m.excluded || (!m.protected() && m.lidarr_id.is_some())).filter_map(|m| m.artist_id.clone()).collect();
+        let mut skip = self.curated_artists(&cx.modes);
+        skip.extend(cx.modes.iter().filter(|m| m.excluded || (!m.protected() && m.lidarr_id.is_some())).filter_map(|m| m.artist_id.clone()));
         let ids: Vec<String> = self
             .inner_db()
             .read_async(|c| {

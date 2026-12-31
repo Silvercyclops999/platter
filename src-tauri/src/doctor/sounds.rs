@@ -35,8 +35,9 @@ fn mislabelled(s: &Identified) -> bool {
 /// it sounds like.
 pub fn findings(c: &Connection) -> AppResult<Vec<Finding>> {
     let mut out = Vec::new();
+    let curated = super::checks::curated(c, None)?;
     for s in identified(c)? {
-        if s.unreleased || !mislabelled(&s) {
+        if s.unreleased || curated.contains(&s.album_id) || !mislabelled(&s) {
             continue;
         }
         let rec = &s.sounds;

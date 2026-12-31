@@ -695,6 +695,10 @@ fn eras_group_date_and_sort() {
     assert_eq!((glass.start.as_deref(), glass.end.as_deref()), (Some("2018-11-02"), Some("2019-02")), "from ARCHIVE_DATE");
     assert_eq!((glass.track_count, glass.album_count), (4, 3), "released and unreleased, one spelling");
     assert_eq!(glass.cover_album_id.as_deref(), Some("glass"), "the most played album");
+    // The same from the page of another name of theirs.
+    c.execute("INSERT INTO artists (id, title, sort_title) VALUES ('ar:Other', 'Other', 'Other')", []).unwrap();
+    c.execute("INSERT INTO artist_shown (id, shown) VALUES ('ar:Other', 'ar:Artist')", []).unwrap();
+    assert_eq!(eras::artist_eras(&c, "ar:Other", false).unwrap(), eras);
     // An unreadable date: the album years.
     assert_eq!((eras[1].start.as_deref(), eras[1].end.as_deref()), (Some("2021"), Some("2021")));
     // No dates or years: last.

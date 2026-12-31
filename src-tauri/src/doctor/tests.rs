@@ -105,6 +105,31 @@ fn unreleased_songs_are_never_called_duplicates() {
     assert!(of(&check(&c, "Ana"), Kind::Duplicate).is_empty());
 }
 
+#[test]
+fn albums_tagged_by_hand_are_left_alone() {
+    let (_d, c) = db();
+    for al in ["a1", "a2"] {
+        album(&c, al, "Ana", if al == "a1" { "Night Drive" } else { "Day Drive" }, Some(2016));
+        for n in 1..=2 {
+            let id = format!("{al}t{n}");
+            song(&c, &id, al, "Ana", "Low Light", n, 200_000, "flac", 900);
+            file(&c, &id, Some(&format!("Copy {n}")), Some("Ana"), Some(2016));
+        }
+    }
+    let on = |found: &[Finding], al: &str| found.iter().filter(|f| f.album_id == al).count();
+    let found = check(&c, "Ana");
+    assert!(on(&found, "a1") > 0 && on(&found, "a2") > 0, "{found:#?}");
+    // One file with a STATUS tag of its own says the album was curated, a
+    // released one too.
+    c.execute("UPDATE file_tags SET tag_status = 'Released', release = 'released' WHERE part_key = '/p/a1t1'", []).unwrap();
+    let found = check(&c, "Ana");
+    assert_eq!(on(&found, "a1"), 0, "{found:#?}");
+    assert!(on(&found, "a2") > 0);
+    // Tags any tagger writes aren't that.
+    c.execute("UPDATE file_tags SET release = 'released', version_note = 'Album Version' WHERE part_key = '/p/a2t1'", []).unwrap();
+    assert!(on(&check(&c, "Ana"), "a2") > 0);
+}
+
 // ------------------------------------------------------------------ album tags
 
 #[test]

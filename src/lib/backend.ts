@@ -203,6 +203,7 @@ import type {
   FollowedArtist,
   WhatsNew,
   ListenView,
+  ListenFound,
   InviteAccepted,
   PersonWithAccess,
   ReceivedInvite,
@@ -971,7 +972,11 @@ export interface Backend {
   /** End the session you host, or leave the one you're in. */
   listenStop(): Promise<void>;
   /** Join from an invite link. */
-  listenJoin(link: string): Promise<ListenView>;
+  listenJoin(link: string, room?: boolean): Promise<ListenView>;
+  /** A guest: in the room with the host (nothing plays here) or somewhere else (play along). */
+  listenSetRoom(room: boolean): Promise<ListenView>;
+  /** Search the host's music for songs to add (songs only, best first). */
+  listenFind(query: string): Promise<ListenFound[]>;
   /** Add songs to the session's queue (a guest's go to the host). */
   listenAdd(trackIds: string[]): Promise<void>;
   /** Play, pause, skip, seek or reorder for everyone (a guest's go to the host). */
@@ -1849,7 +1854,9 @@ export function createTauriBackend(): Backend {
     listenState: () => call("listen_state"),
     listenStart: () => call("listen_start"),
     listenStop: () => call("listen_stop"),
-    listenJoin: (link) => call("listen_join", { link }),
+    listenJoin: (link, room) => call("listen_join", { link, room: room ?? false }),
+    listenSetRoom: (room) => call("listen_set_room", { room }),
+    listenFind: (query) => call("listen_find", { query }),
     listenAdd: (trackIds) => call("listen_add", { trackIds }),
     listenInvite: (fresh) => call("listen_invite", { fresh: fresh ?? false }),
     listenControl: (op) => call("listen_control", { op }),

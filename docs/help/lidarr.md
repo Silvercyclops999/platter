@@ -22,7 +22,7 @@ Common red findings:
 
 - Lidarr has no root folder. Add a separate one in Lidarr.
 - Lidarr and Plex name a folder differently. Give both the same path (in Docker, mount it at the same place).
-- A protected artist is in your Plex music, or inside a Lidarr root folder. Change the artist's path in Lidarr. Platter never moves artists itself.
+- Lidarr's folder for a protected artist is in your Plex music and touches your own copies, or your copies are inside a Lidarr root folder. Change the artist's path in Lidarr. Platter never moves artists itself.
 - Lidarr writes tags while protected artists are under its root folders. Set Write Audio Tags to Never.
 - The staging folder is missing, isn't a Lidarr root folder, or Plex scans it.
 
@@ -33,9 +33,11 @@ Amber findings include no recycling bin, Rename Tracks on, and an away address t
 Each artist gets a mode, listed under **Managed and protected artists**.
 
 - Managed (the default). Lidarr owns the artist's folder and imports, renames and upgrades there.
-- Protected. The files are curated. Lidarr only downloads into the staging folder, and Platter adds albums to your library itself, using the names and tags the artist's other albums use.
+- Protected. The files are curated, and Lidarr never downloads into their folder. A new release goes into the staging folder, and Platter adds it to your library itself, using the names and tags the artist's other albums use. If Lidarr already has a folder of its own for the artist, new releases go there instead (see below).
 
 An artist is Protected when its files are tagged as anything but released, when an album is a demo, unreleased, leak or bootleg, or when it's on Lidarr's import list exclusions. You can change the mode yourself. Switching to Managed asks twice, because files Lidarr changes stay changed.
+
+Say your own copies of an artist are in `/music/Northlight` and Lidarr has the same artist in `/music/Lidarr/Northlight`. Lidarr can't reach your copies from there, so Platter lets new releases download into Lidarr's folder. It only does this when it can tell the two folders are separate. If one is inside the other, if a Lidarr root folder holds your copies, or if Platter can't see where your copies are, it won't. It also won't ask for an album you already have, or a single when you have the song.
 
 Protected artists also have **Add new official albums automatically** and **Look for better copies**.
 
@@ -53,7 +55,7 @@ With a staging folder set, an album's menu has **Find a better copy**. When the 
 
 ## Better copies
 
-With **Better copies** on, Platter finds better copies of your released albums by itself, a few a day, lowest quality first, up to **Aim for**. They download into the staging folder, and each song swaps in only when it's proven the same recording. An album with anything unreleased in it, even one song, is never touched. For the first week Platter only lists what it would swap in the changes log. After that at most 10 albums swap a day, and a swap that fails or that you undo stops swaps for a day. An album you undo stays as it is. Albums Lidarr got for you get better copies from Lidarr itself.
+With **Better copies** on, Platter finds better copies of your released albums by itself, a few a day, lowest quality first, up to **Aim for**. They download into the staging folder, and each song swaps in only when it's proven the same recording. An album with anything unreleased in it, even one song, is never touched. Neither is any album by an artist with curated files, unless you turn on **Look for better copies** for that artist. For the first week Platter only lists what it would swap in the changes log. After that at most 10 albums swap a day, and a swap that fails or that you undo stops swaps for a day. An album you undo stays as it is. Albums Lidarr got for you get better copies from Lidarr itself.
 
 ## Requests
 

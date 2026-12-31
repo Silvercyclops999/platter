@@ -334,6 +334,9 @@ struct FakeGetter {
 
 #[async_trait]
 impl Getter for FakeGetter {
+    fn waiting(&self) -> Vec<QueuedGet> {
+        Vec::new()
+    }
     fn ready(&self) -> bool {
         true
     }

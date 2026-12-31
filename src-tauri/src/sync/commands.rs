@@ -216,7 +216,8 @@ pub fn spawn_listener(store: SyncStore, a: Appliers) {
             if has(super::store::FOLLOWS.name()) {
                 use crate::social::follows::FollowStore;
                 let f = super::follows::SyncFollows { store: store.clone() };
-                if let Ok(Ok(all)) = tokio::task::spawn_blocking(move || f.list()).await {
+                let list = move || f.list().map(|all| crate::social::follows::as_shown(f.store.db(), all));
+                if let Ok(Ok(all)) = tokio::task::spawn_blocking(list).await {
                     let _ = a.app.emit(crate::social::EVENT_FOLLOWS, &all);
                 }
             }

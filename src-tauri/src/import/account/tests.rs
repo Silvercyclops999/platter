@@ -1113,6 +1113,11 @@ fn track_objects_become_import_songs() {
     assert!(song_of(&json!({ "name": "No Artist", "artists": [] })).is_none());
     assert!(song_of(&json!({ "name": "", "artists": [{ "name": "X" }] })).is_none());
 
+    // Everyone it credits is kept: the library may file it under another.
+    let joint = json!({ "name": "Two Crowns", "artists": [{ "name": "First" }, { "name": " " }, { "name": "Second" }], "album": { "name": "Joint" } });
+    let s = song_of(&joint).unwrap();
+    assert_eq!((s.artist.as_str(), s.also), ("First", vec!["Second".to_string()]));
+
     let mut skipped = crate::import::Skipped::default();
     let old_style = json!({ "track": track("Older", "Low Tide", None) });
     let songs = songs_of(&[old_style, item(json!({ "type": "episode", "name": "Ep" })), json!({})], &mut skipped);

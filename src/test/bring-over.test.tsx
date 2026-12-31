@@ -10,9 +10,11 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { backend } from "../lib/backend";
+import type { BringAlbum } from "../lib/importTypes";
 import type { MockBackend } from "../lib/mock";
+import { MockBring } from "../lib/mock/bring";
 import { DEFAULT_SETTINGS } from "../lib/types";
-import { paceLine } from "../pages/BringAlbums";
+import { BringAlbums, paceLine } from "../pages/BringAlbums";
 import { BringPage } from "../pages/BringPage";
 import { BringWaiting } from "../pages/BringWaiting";
 import { HomeExplore } from "../pages/HomeExplore";
@@ -386,6 +388,21 @@ describe("what the button gets", () => {
     await userEvent.click(out.getByRole("button", { name: "Get Second Bloom" }));
     await waitFor(() => expect(screen.getByTestId("bring-progress")).toHaveTextContent("7 albums on the way"));
     expect(screen.queryByRole("listitem", { name: /Undertow/ })).toHaveTextContent("Blocked in Lidarr");
+  });
+
+  it("says a protected artist's album is here already, and has no Get for it", async () => {
+    const reason = "Your library has music from this album already, so it's left alone.";
+    const st = MockBring.empty();
+    const row = (album: string, why: string | null): BringAlbum => ({
+      key: album, artist: "Mira Vale", album, songs: 1, liked: 1, saved: false, group: "protected", state: "missing", reason: why, releaseGroupId: null, thumb: null,
+    });
+    st.albums = [row("Second Bloom", reason), row("Third Bloom", null)];
+    render(<BringAlbums st={st} asking={false} onGet={() => {}} onGetSingles={() => {}} />);
+    await userEvent.click(screen.getByRole("button", { name: /^Left out/ }));
+    const have = screen.getByRole("listitem", { name: "Second Bloom by Mira Vale, Already here" });
+    expect(have).toHaveTextContent(reason);
+    expect(within(have).queryByRole("button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Get Third Bloom" })).toBeEnabled();
   });
 
   it("sets Lidarr up first, then gets the ones that were asked for", async () => {

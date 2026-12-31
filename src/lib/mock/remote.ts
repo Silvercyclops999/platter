@@ -90,6 +90,9 @@ export function mockLanDevices(): RemotePlayer[] {
       unsupported: "Needs AirPlay encryption Platter doesn't support",
     },
     { id: "dlna:hall", name: "Hall Receiver", product: "AV-100", kind: "speaker", ...lan("dlna") },
+    { id: "dlna:den", name: "Den", product: "Sonos One SL stereo pair", kind: "speaker", ...lan("dlna") },
+    { id: "dlna:porch", name: "Porch + Garden", product: "2 Sonos rooms together", kind: "group", ...lan("dlna") },
+    { id: "dlna:lounge-tv", name: "Lounge TV", product: "Samsung TV", kind: "tv", ...lan("dlna") },
   ];
 }
 

@@ -583,6 +583,17 @@ describe("devices and search", () => {
     resetRouteWatch();
   });
 
+  it("network speakers show their room name with the model under it", async () => {
+    // The demo's network players include a Sonos pair and two grouped rooms.
+    mock.remote.resetLan();
+    await mock.settingsSet({ ...DEFAULT_SETTINGS, showDlnaDevices: true });
+    render(<DeviceSheet />);
+    const den = await screen.findByRole("button", { name: /^Den\s*Sonos/ }, SLOW);
+    expect(den).toHaveTextContent("Sonos One SL stereo pair");
+    expect(den).not.toHaveTextContent("Network player");
+    expect(await screen.findByRole("button", { name: /^Porch \+ Garden/ })).toHaveTextContent("2 Sonos rooms together");
+  });
+
   it("a page that's switched off turns on with one tap, right there", async () => {
     const off = [
       [{ name: "newToYou" }, "homeNewToYou"],

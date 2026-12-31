@@ -124,6 +124,10 @@ pub(super) struct State {
     pub(super) refuse_clear: bool,
     /// Releases sent to the download client (guids).
     pub(super) grabbed: Vec<String>,
+    /// What Lidarr sees in any folder it's asked about (`GET /filesystem`).
+    pub(super) folders: Vec<String>,
+    /// The artist's folder isn't there yet: Lidarr lists the one above.
+    pub(super) no_folder: bool,
     /// Imported files (`GET /trackfile`).
     pub(super) track_files: Vec<Value>,
 }
@@ -144,7 +148,7 @@ impl FakeLidarr {
     }
 
     fn catalog(rgid: &str) -> Option<&'static str> {
-        [(RG_SECOND, "Second Wind"), (RG_EP, "Small Hours"), ("10000000-0000-0000-0000-000000000001", "First Light")]
+        [(RG_SECOND, "Second Wind"), (RG_EP, "Small Hours"), (super::mbpick::tests::RG_SINGLE, "Second Wind"), ("10000000-0000-0000-0000-000000000001", "First Light")]
             .into_iter()
             .find(|(id, _)| *id == rgid)
             .map(|(_, t)| t)
@@ -182,7 +186,11 @@ impl FakeLidarr {
             (Method::Get, "/qualityprofile") => (200, json!([{"id": 2, "name": "Lossless", "upgradeAllowed": false}])),
             (Method::Get, "/importlist") => (200, json!([])),
             (Method::Get, "/metadataprofile") => (200, json!([{"id": 3, "name": "Standard"}])),
-            (Method::Get, "/filesystem") => (200, json!({"directories": [], "files": []})),
+            (Method::Get, "/filesystem") => {
+                let asked = q("path").unwrap_or_default();
+                let at = if st.no_folder { super::modes::parent_raw(&asked).unwrap_or_default() } else { asked.trim_end_matches('/').to_string() };
+                (200, json!({"directories": st.folders.iter().map(|n| json!({"type": "folder", "name": n, "path": format!("{at}/{n}/")})).collect::<Vec<_>>(), "files": []}))
+            }
             (Method::Get, "/album/lookup") => {
                 if st.lookup_down {
                     return (503, json!({"message": "Search failed. Unable to communicate with metadata service."}));
@@ -247,6 +255,7 @@ impl FakeLidarr {
                 let stuck: Vec<Value> = (0..st.queue_stuck).map(|i| json!({"id": 900 + i, "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": "importFailed"})).chain(st.queue.iter().cloned()).collect();
                 (200, json!({"page": 1, "pageSize": 500, "totalRecords": st.queue_total + stuck.len() as u64, "records": stuck}))
             }
+            (Method::Get, "/history/since") => (200, json!([])),
             (Method::Get, "/history") => (200, json!({"records": st.history.clone()})),
             (Method::Post, "/artist") => {
                 let b: Value = serde_json::from_str(body).unwrap();

@@ -344,6 +344,7 @@ fn decide_rules() {
         track_id: id.into(),
         matched: Match { tier, confidence, kind },
         same_album,
+        leak: false,
     };
     assert_eq!(decide(&[], true).status, Status::Missing);
     let one = [cand("x", Tier::Text, 70, MatchKind::SameRecording, false)];
