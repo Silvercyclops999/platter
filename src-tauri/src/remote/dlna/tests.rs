@@ -378,15 +378,15 @@ async fn the_last_layout_is_used_when_no_speaker_answers_for_it() {
 #[tokio::test]
 async fn a_kept_layout_still_goes_stale_while_the_list_refreshes() {
     let fakes = sonos_system(Some(LAYOUT)).await;
-    let src = source(&fakes).with_layout_ttl(Duration::from_millis(400));
+    let src = source(&fakes).with_layout_ttl(Duration::from_millis(700));
     let first = rows(&src.renderers().await);
     for f in &fakes {
         f.state.lock().zone_state = None;
     }
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(rows(&src.renderers().await), first);
     // Refreshing didn't renew it: past its time, the rooms show one by one.
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(rows(&src.renderers().await).len() > first.len());
 }
 

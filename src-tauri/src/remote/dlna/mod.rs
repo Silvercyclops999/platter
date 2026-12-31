@@ -400,9 +400,9 @@ pub struct Ssdp {
 /// How long a Sonos layout is used once no speaker tells it any more.
 const LAYOUT_TTL: Duration = Duration::from_secs(600);
 /// The longest the Sonos layout may take to read.
-const LAYOUT_WAIT: Duration = Duration::from_millis(2500);
+const LAYOUT_WAIT: Duration = Duration::from_millis(1200);
 /// The longest one device's description may take.
-const DESCRIBE_WAIT: Duration = Duration::from_secs(6);
+const DESCRIBE_WAIT: Duration = Duration::from_secs(5);
 
 /// The client for devices on this network: never through a proxy, and a
 /// redirect is never followed (a device can't send Platter elsewhere).
