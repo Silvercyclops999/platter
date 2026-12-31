@@ -304,8 +304,9 @@ pub fn sink_types(sink: &str) -> Vec<String> {
 pub async fn describe(http: &reqwest::Client, soap: &soap::Soap, location: &Url) -> Option<DlnaDevice> {
     let body = http.get(location.clone()).timeout(Duration::from_secs(4)).send().await.ok()?.text().await.ok()?;
     let mut dev = parse_description(&body, location)?;
+    // A device slow to say what it plays is still listed (as MP3 only).
     if let Some(cm) = &dev.connection
-        && let Ok(r) = soap.call(cm, "GetProtocolInfo", &[]).await
+        && let Ok(Ok(r)) = tokio::time::timeout(Duration::from_secs(2), soap.call(cm, "GetProtocolInfo", &[])).await
     {
         dev.sinks = sink_types(&text(&r, "Sink").unwrap_or_default());
     }
@@ -333,6 +334,15 @@ pub fn sonos_location(ip: IpAddr, port: u16) -> Option<Url> {
         IpAddr::V6(v6) => format!("[{v6}]"),
     };
     Url::parse(&format!("http://{host}:{port}/xml/device_description.xml")).ok()
+}
+
+/// An address a hint may point at: a private or link-local IPv4 address
+/// on this network (Bonjour answers aren't checked against who sent them).
+pub fn hint_allowed(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(_) => false,
+    }
 }
 
 /// The search's description URLs, then one for each hinted address no
@@ -381,6 +391,8 @@ pub struct Ssdp {
 
 /// How long a Sonos layout is used once no speaker tells it any more.
 const LAYOUT_TTL: Duration = Duration::from_secs(600);
+/// The longest the Sonos layout may take to read.
+const LAYOUT_WAIT: Duration = Duration::from_millis(2500);
 /// The longest one device's description may take.
 const DESCRIBE_WAIT: Duration = Duration::from_secs(5);
 
@@ -492,17 +504,23 @@ impl DlnaSource for Ssdp {
                 out.push(d);
             }
         }
-        let mut groups = if out.iter().any(|d| d.topology.is_some()) { sonos::groups(&self.layout, &out).await } else { Vec::new() };
-        if groups.is_empty() {
-            if let Some((at, g)) = self.last_layout.lock().as_ref()
-                && at.elapsed() < LAYOUT_TTL
-                && out.iter().any(DlnaDevice::is_sonos)
-            {
-                groups = g.clone();
-            }
+        // The layout is asked for briefly; without an answer the last one
+        // read stands in.
+        let fresh = if out.iter().any(|d| d.topology.is_some()) {
+            tokio::time::timeout(LAYOUT_WAIT, sonos::groups(&self.layout, &out)).await.unwrap_or_default()
         } else {
-            *self.last_layout.lock() = Some((Instant::now(), groups.clone()));
-        }
+            Vec::new()
+        };
+        let groups = {
+            let mut last = self.last_layout.lock();
+            let cached: Vec<sonos::Group> =
+                last.as_ref().filter(|(at, _)| at.elapsed() < LAYOUT_TTL).map(|(_, g)| g.clone()).unwrap_or_default();
+            let groups = sonos::merge_layouts(fresh, cached);
+            if !groups.is_empty() {
+                *last = Some((Instant::now(), groups.clone()));
+            }
+            groups
+        };
         sonos::arrange(out, &groups)
     }
 

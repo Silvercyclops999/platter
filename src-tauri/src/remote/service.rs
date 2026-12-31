@@ -1390,7 +1390,8 @@ impl RemoteService {
                 tracks.extend(st.queue.next_up.iter().map(|i| i.track.clone()));
                 let token = cast::plan::device_token(cast::plan::transient_token(&self.inner.http, &server).await, &name)?;
                 let items = super::dlna::plan(&server, &token, &self.inner.own_id, &dev, &tracks);
-                let soap = super::dlna::soap::Soap::new(self.inner.http.clone(), self.inner.cfg.timeout);
+                // Devices on this network: no proxy, and a redirect is never followed.
+                let soap = super::dlna::soap::Soap::new(super::dlna::lan_client(), self.inner.cfg.timeout);
                 let at = self.position_now(&track.id, st.position_ms).await;
                 let link = super::dlna::DlnaLink::start(*dev, items, 0, at, st.repeat, soap).await.map_err(|e| match e {
                     AppError::Invalid(why) => AppError::Invalid(format!("Can't play on {name}: {}.", why.to_lowercase())),
