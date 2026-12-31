@@ -77,6 +77,7 @@ sha2 = "0.10"
 # Copying keys between devices: a password-authenticated key exchange over
 # the 6-digit code, then the keys sealed with an AEAD, and the code as a QR.
 spake2 = "0.4.0"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 chacha20poly1305 = "0.11.0"
 # Listen along: sealed messages through the relay are base64 text.
 base64 = "0.22.1"

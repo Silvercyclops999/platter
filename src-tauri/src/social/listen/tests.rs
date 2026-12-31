@@ -193,6 +193,19 @@ impl ListenLibrary for FakeLib {
     async fn find(&self, song: &Song) -> Option<Found> {
         matching::best(song, &self.here.lock())
     }
+    async fn search(&self, q: &str, limit: usize) -> Vec<(String, Song)> {
+        // Every described song whose title or artist has the words, by id.
+        let q = q.to_lowercase();
+        let all = self.songs.lock();
+        let mut hits: Vec<(String, Song)> = all
+            .iter()
+            .filter(|(_, s)| format!("{} {}", s.n.as_deref().unwrap_or(""), s.a.as_deref().unwrap_or("")).to_lowercase().contains(&q))
+            .map(|(k, s)| (k.clone(), s.clone()))
+            .collect();
+        hits.sort_by(|a, b| a.0.cmp(&b.0));
+        hits.truncate(limit);
+        hits
+    }
 }
 
 /// Plex sharing: what the host's invites did, and the guest's answers.
@@ -426,7 +439,8 @@ fn a_full_state_still_fits_the_relay_limit() {
         pl: true,
         q: (0..UP_NEXT).map(|i| Queued { k: format!("{i:064}"), by: Some("f".repeat(16)), s: None }).collect(),
         ctl: true,
-        ppl: (0..=MAX_GUESTS).map(|i| Person { id: format!("{i:016}"), name: "N".repeat(NAME_MAX), av: None }).collect(),
+        at: u64::MAX / 4,
+        ppl: (0..=MAX_GUESTS).map(|i| Person { id: format!("{i:016}"), name: "N".repeat(NAME_MAX), av: None, rm: i % 2 == 0 }).collect(),
     };
     fit(&mut st, MAX_GUESTS);
     assert!(!st.q.is_empty() && st.q.len() < UP_NEXT);
@@ -600,6 +614,7 @@ fn st(track: Option<&str>, pos: u64, playing: bool) -> State {
         q: vec![Queued { k: "b".into(), by: None, s: None }, Queued { k: "c".into(), by: Some("g1".into()), s: None }],
         ctl: true,
         ppl: Vec::new(),
+        at: 0,
     }
 }
 
@@ -641,7 +656,7 @@ fn guests_follow_the_host_with_latency_compensation() {
 async fn a_session_from_start_to_end_through_the_relay() {
     let relay = FakeNtfy::start().await;
     let (h, link) = hosting(&relay).await;
-    assert_eq!(h.listen.subscribe_party().borrow().as_ref().map(|p| (p.size, p.max)), Some((1, 11)));
+    assert_eq!(h.listen.subscribe_party().borrow().as_ref().map(|p| (p.size, p.max)), Some((1, 17)));
     let g = joined(&relay, "Alex", &link).await;
 
     // The guest plays the host's song at about its spot, with what's next queued.
@@ -682,7 +697,7 @@ async fn a_session_from_start_to_end_through_the_relay() {
     // turned away, the same as one the host doesn't have.
     g.listen.add(vec!["x9".into()]).await.unwrap();
     g.listen.add(vec!["nope".into()]).await.unwrap();
-    let denied = || h.player.user().is_empty() && g.events.notices().iter().filter(|m| m.contains("couldn't be added")).count() == 2;
+    let denied = || h.player.user().is_empty() && g.events.notices().iter().filter(|m| m.contains("Sam doesn't have that one")).count() == 2;
     eventually("both refused alike", denied).await;
     g.listen.add(vec!["z1".into(), "z2".into()]).await.unwrap();
     eventually("host queued them", || h.player.user() == ["z1", "z2"]).await;
@@ -743,31 +758,45 @@ async fn a_guest_can_be_refused_control_requests_by_the_host_too() {
 }
 
 #[tokio::test]
-async fn an_invite_works_once_and_not_after_it_runs_out() {
+async fn one_link_lets_everyone_in_until_a_new_one_replaces_it() {
     let relay = FakeNtfy::start().await;
     let (h, link) = hosting(&relay).await;
     let _a = joined(&relay, "Alex", &link).await;
-    // The same link again: used.
-    let b = peer("Bo", &relay);
-    let e = b.listen.join(&link).await.unwrap_err();
-    assert!(e.to_string().contains("already used"), "{e}");
-    assert_eq!(b.listen.view().role, Role::None);
-    // The host offers a fresh one; it works.
-    let v = h.listen.invite(false).unwrap();
-    let fresh = v.invite.unwrap();
-    assert_ne!(fresh.link, link);
-    assert!(fresh.qr.is_some());
-    let hours = fresh.expires_at.saturating_sub(now_ms()) / 3_600_000;
+    // The same link lets the next people in too, from either form of it.
+    let app_link = h.listen.invite(false).unwrap().invite.unwrap().app_link;
+    assert!(link.starts_with(invite::WEB_JOIN) && app_link.starts_with("platter://join/"));
+    let b = joined(&relay, "Bo", &app_link).await;
+    let _c = joined(&relay, "Cy", &link).await;
+    eventually("all three in", || h.listen.view().people.len() == 4).await;
+    let v = h.listen.invite(false).unwrap().invite.unwrap();
+    assert_eq!(v.link, link, "still the same link");
+    assert!(v.qr.is_some());
+    let hours = v.expires_at.saturating_sub(now_ms()) / 3_600_000;
     assert!((23..=24).contains(&hours), "24 hours by default, got {hours}");
-    b.listen.join(&fresh.link).await.unwrap();
-    eventually("Bo in", || h.listen.view().people.len() == 3).await;
+    // A new link stops the old one; the people already in stay.
+    let fresh = h.listen.invite(true).unwrap().invite.unwrap();
+    assert_ne!(fresh.link, link);
+    let d = peer("Di", &relay);
+    let e = d.listen.join(&link).await.unwrap_err();
+    assert!(e.to_string().contains("No answer from the host"), "{e}");
+    d.listen.join(&fresh.link).await.unwrap();
+    eventually("Di in with the new one", || h.listen.view().people.len() == 5).await;
+    assert_eq!(status(&b), Some(SessionStatus::Live));
 
+    // Removing someone makes a new link, so they can't walk back in.
+    let bid = b.listen.view().people.iter().find(|p| p.me).unwrap().id.clone();
+    let v = h.listen.remove(&bid).await.unwrap();
+    let after = v.invite.unwrap().link;
+    assert_ne!(after, fresh.link);
+    eventually("Bo told", || status(&b) == Some(SessionStatus::Removed)).await;
+    b.listen.stop().await.unwrap();
+    assert!(b.listen.join(&fresh.link).await.is_err(), "the old link is gone");
     // A token past its time is refused before anything is sent.
     let mut t = invite::parse(&h.listen.invite(true).unwrap().invite.unwrap().link).unwrap();
+    let c = peer("Cy", &relay);
     t.expires = (now_ms() / 1000) as u32 - 10;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let sent = relay.requests().iter().filter(|r| r.starts_with("POST")).count();
-    let c = peer("Cy", &relay);
     let e = c.listen.join(&t.link()).await.unwrap_err();
     assert!(e.to_string().contains("expired"), "{e}");
     assert_eq!(c.listen.view().role, Role::None);
@@ -832,8 +861,10 @@ async fn removing_a_guest_revokes_their_keys() {
 async fn an_ended_session_refuses_everyone() {
     let relay = FakeNtfy::start().await;
     let (h, link) = hosting(&relay).await;
-    let spare = h.listen.invite(true).unwrap().invite.unwrap().link;
     let g = joined(&relay, "Alex", &link).await;
+    // The same link, still open for more people until the end.
+    let spare = h.listen.invite(false).unwrap().invite.unwrap().link;
+    assert_eq!(spare, link);
     h.listen.stop().await.unwrap();
     eventually("guest sees the end", || status(&g) == Some(SessionStatus::Ended)).await;
     assert!(g.listen.control(Op::Next).await.is_err());
@@ -1020,6 +1051,7 @@ fn a_long_queue_drops_who_the_songs_are_before_the_songs() {
         q: (0..UP_NEXT).map(|i| Queued { k: format!("0a1b2c3d:{i}"), by: None, s: Some(song(Some(MB), &"T".repeat(60), &"A".repeat(40))) }).collect(),
         ctl: true,
         ppl: Vec::new(),
+        at: 0,
     };
     fit(&mut st, 2);
     assert_eq!(st.q.len(), UP_NEXT, "every song still goes");
@@ -1069,12 +1101,11 @@ async fn an_unreachable_or_busy_relay_is_said_so() {
     let e = g.listen.join(&link).await.unwrap_err();
     assert!(e.to_string().contains("relay is busy"), "{e}");
     // The host reconnects (a new invite changes what it listens on) and is refused too.
-    let spare = h.listen.invite(true).unwrap();
-    assert!(spare.invite.is_some());
+    let spare = h.listen.invite(true).unwrap().invite.unwrap().link;
     eventually("the host shows the limit", || h.listen.view().relay == RelayHealth::Limited).await;
     relay.set_limited(false);
     eventually("and recovers", || h.listen.view().relay == RelayHealth::Ok).await;
-    g.listen.join(&link).await.unwrap();
+    g.listen.join(&spare).await.unwrap();
 }
 
 #[tokio::test]
@@ -1142,15 +1173,16 @@ async fn nothing_identifying_reaches_the_relay_or_the_invite() {
     let late = h.listen.invite(true).unwrap().invite.unwrap();
     h.listen.stop().await.unwrap();
 
-    // The invite: only the random token (the scheme aside).
-    for l in [&link, &late.link] {
-        let token = l.strip_prefix("platter://join/").unwrap();
+    // The invite: only the random token, after the join page's # (so the
+    // web host never gets it), and the same token as a platter:// link.
+    for l in [&link, &late.link, &late.app_link] {
+        let token = l.strip_prefix(&format!("{}#", invite::WEB_JOIN)).or_else(|| l.strip_prefix("platter://join/")).unwrap();
         assert!(token.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'), "{l}");
         assert!(token.len() < 64);
         // Decoded: version, 32 random bytes and the expiry; nothing more.
         let t = invite::parse(l).unwrap();
         assert_eq!(t.relay, None);
-        assert_eq!(Token { relay: None, ..t.clone() }.link(), *l);
+        assert!([t.web_link(), t.link()].contains(l));
     }
     // What the relay was asked for: topics (random hex) and nothing else.
     let reqs = relay.requests();
@@ -1195,7 +1227,14 @@ async fn nothing_identifying_reaches_the_relay_or_the_invite() {
         }
     }
     // The views the UI gets don't carry them either (the invite links aside).
-    let links: Vec<String> = h.events.0.lock().iter().filter_map(|(_, v)| v["invite"]["link"].as_str().map(str::to_string)).collect();
+    let links: Vec<String> = h
+        .events
+        .0
+        .lock()
+        .iter()
+        .flat_map(|(_, v)| [v["invite"]["link"].as_str().map(str::to_string), v["invite"]["appLink"].as_str().map(str::to_string)])
+        .flatten()
+        .collect();
     let views: Vec<String> = h.events.0.lock().iter().chain(a.events.0.lock().iter()).map(|e| e.1.to_string()).collect();
     for s in views {
         let rest = links.iter().fold(s.clone(), |acc, l| acc.replace(l, ""));
@@ -1459,4 +1498,384 @@ fn a_relay_pause_follows_the_latest_reason_and_a_burst_counts_once() {
     c.turned_away_by(host, Why::Today, t0);
     c.turned_away_by(host, Why::AtOnce, t0 + relay::BACKUP_COOL_FIRST);
     assert!(c.waiting(t0 + relay::COOL_FIRST - relay::BACKUP_COOL_FIRST));
+}
+
+// ---- everyone: one link, the room, the web page, searching the host -----------------
+
+#[test]
+fn one_link_answers_a_burst_of_joins_then_one_every_little_while() {
+    let t0 = 1_000_000;
+    let mut b = JoinBudget::new(t0);
+    for _ in 0..JOIN_BURST as usize {
+        assert!(b.take(t0));
+    }
+    // Someone hammering the link gets nothing more for now.
+    assert!(!b.take(t0 + 1));
+    assert!(b.take(t0 + JOIN_REFILL_MS + 1));
+    assert!(!b.take(t0 + JOIN_REFILL_MS + 2));
+    // A quiet while fills it back up, never past the burst.
+    let later = t0 + JOIN_REFILL_MS * 1000;
+    for _ in 0..JOIN_BURST as usize {
+        assert!(b.take(later));
+    }
+    assert!(!b.take(later));
+}
+
+#[test]
+fn sixteen_people_with_long_names_still_fit_in_one_message() {
+    let mut s = st(Some("a"), 1, true);
+    let long = "Ω".repeat(40);
+    s.ppl = std::iter::once(Person { id: HOST_ID.into(), name: long.clone(), av: None, rm: false })
+        .chain((0..MAX_GUESTS).map(|i| Person { id: format!("{i:016x}"), name: format!("{long}{i}"), av: None, rm: i % 2 == 0 }))
+        .collect();
+    fit(&mut s, MAX_GUESTS);
+    let plain = serde_json::to_vec(&Msg::State(s.clone())).unwrap().len() + 96;
+    let sealed = 2 + (12 + plain + 16).div_ceil(3) * 4 + 1 + (MAX_GUESTS * 16).div_ceil(3) * 4;
+    assert!(sealed <= seal::MAX_BODY, "{sealed}");
+    assert_eq!(s.ppl.len(), MAX_GUESTS + 1);
+    assert!(s.ppl.iter().all(|p| !p.name.is_empty()));
+}
+
+#[test]
+fn a_state_heard_minutes_ago_catches_up_to_now_before_playing_along() {
+    // Switching from the room to playing here uses the last state heard.
+    let mut s = st(Some("a"), 10_000, true);
+    s.d = 600_000;
+    s.at = 5_000_000 - 1_000;
+    let now = 5_000_000 + 90_000;
+    let a = aged(s.clone(), 5_000_000, now);
+    assert_eq!((a.p, a.at), (101_000, now));
+    // So the spot reads right at once.
+    assert_eq!(target_at(&a, 400, now), 101_000);
+    // Paused stays put; never past the end; nothing heard leaves it alone.
+    s.pl = false;
+    assert_eq!(aged(s.clone(), 5_000_000, now).p, 10_000);
+    s.pl = true;
+    s.d = 50_000;
+    assert_eq!(aged(s.clone(), 5_000_000, now).p, 50_000);
+    assert_eq!(aged(s.clone(), 0, now), s);
+}
+
+#[test]
+fn a_guest_works_out_the_hosts_spot_from_its_clock_when_the_clocks_agree() {
+    let mut s = st(Some("a"), 10_000, true);
+    // No stamp (a host from before it): half the round trip.
+    assert_eq!(target_at(&s, 400, 5_000_000), 10_200);
+    // Stamped 1.2 s ago: 1.2 s on.
+    s.at = 5_000_000 - 1_200;
+    assert_eq!(target_at(&s, 400, 5_000_000), 11_200);
+    // A stamp from the future or far in the past (a wrong clock): the guess.
+    s.at = 5_000_000 + 50;
+    assert_eq!(target_at(&s, 400, 5_000_000), 10_200);
+    s.at = 5_000_000 - 60_000;
+    assert_eq!(target_at(&s, 400, 5_000_000), 10_200);
+    // Paused: where it is.
+    s.pl = false;
+    s.at = 5_000_000 - 1_200;
+    assert_eq!(target_at(&s, 400, 5_000_000), 10_000);
+    // The stamp travels, and a state without it still reads.
+    let text = serde_json::to_string(&Msg::State(st(Some("a"), 1, true))).unwrap();
+    assert!(!text.contains("\"at\""));
+    let old = r#"{"k":"state","srv":"s","t":"a","p":1,"d":2,"pl":true,"q":[],"ctl":true,"ppl":[{"id":"host","name":"Sam"}]}"#;
+    let Msg::State(back) = serde_json::from_str::<Msg>(old).unwrap() else { panic!() };
+    assert_eq!((back.at, back.ppl[0].rm), (0, false));
+}
+
+#[test]
+fn a_web_page_and_the_host_agree_a_key_only_they_know() {
+    let seed = [7u8; 32];
+    let (guest, guest_pub) = seal::web_guest_start();
+    let (host_pub, host_key) = seal::web_host(&seed, &guest_pub).unwrap();
+    assert_eq!(seal::web_guest_finish(guest, &seed, &host_pub).unwrap(), host_key);
+    // Someone who saw both keys and has the link but not a secret key: another key.
+    let (other, _) = seal::web_guest_start();
+    assert_ne!(seal::web_guest_finish(other, &seed, &host_pub).unwrap(), host_key);
+    // A key of the wrong size, or one that makes nothing (all zeros), is refused.
+    assert!(seal::web_host(&seed, &[1, 2, 3]).is_err());
+    assert!(seal::web_host(&seed, &[0; 32]).is_err());
+}
+
+/// A web page in the room: joins over X25519 through the relay, as the page does.
+struct WebGuest {
+    relay: Arc<dyn relay::Relay>,
+    up: Channel,
+    down: Channel,
+    bcast: Channel,
+    tag: [u8; 32],
+    me: String,
+    rx: tokio::sync::mpsc::Receiver<RelayEvent>,
+    c: u64,
+}
+
+impl WebGuest {
+    async fn join(url: &str, link: &str, name: &str) -> Result<Self, String> {
+        use super::relay::RelayFactory;
+        let token = invite::parse(link).ok_or("not a link")?;
+        let r = Ntfy::new().unwrap().relay(url);
+        let (iup, idown) = invite_channels(&token);
+        let mut rx = r.subscribe(std::slice::from_ref(&idown.topic), None).await.map_err(|e| format!("{e:?}"))?;
+        while !matches!(rx.recv().await, Some(RelayEvent::Open)) {}
+        let (state, x) = seal::web_guest_start();
+        let n = hex(&seal::random16()[..8]);
+        let hi = Envelope { r: Sender::Guest, f: n.clone(), c: 1, x: now_ms() + 60_000, m: Msg::Hi { n: n.clone(), x: seal::b64(&x), name: name.into() } };
+        r.publish(&iup.topic, &seal::seal(&iup, &hi, &[]).unwrap()).await.map_err(|e| format!("{e:?}"))?;
+        let welcome = loop {
+            let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.map_err(|_| "no answer")?.ok_or("closed")?;
+            let RelayEvent::Message { body, .. } = ev else { continue };
+            let Ok(env) = seal::open(&idown, &body, now_ms(), None) else { continue };
+            match env.m {
+                Msg::Greeted { n: an, x: hx, sealed } if an == n => {
+                    let key = seal::web_guest_finish(state, &token.seed(), &seal::unb64(&hx).unwrap()).map_err(|e| e.to_string())?;
+                    let plain = seal::open_with(&key, &welcome_aad(&n), &sealed).map_err(|e| e.to_string())?;
+                    break serde_json::from_slice::<Welcome>(&plain).unwrap();
+                }
+                Msg::Refused { n: an, why } if an == n => return Err(format!("refused {why:?}")),
+                _ => continue,
+            }
+        };
+        let g = seal::key32(&welcome.g).unwrap();
+        let (up, down, tag) = guest_channels(&g);
+        let bcast = Channel::new(&seal::key32(&welcome.b).unwrap(), "broadcast");
+        let mut rx = r.subscribe(&[bcast.topic.clone(), down.topic.clone()], None).await.map_err(|e| format!("{e:?}"))?;
+        while !matches!(rx.recv().await, Some(RelayEvent::Open)) {}
+        let mut w = Self { relay: r, up, down, bcast, tag, me: welcome.id, rx, c: 0 };
+        w.send(Msg::Hello { name: name.into(), rm: true }).await;
+        Ok(w)
+    }
+
+    async fn send(&mut self, m: Msg) {
+        self.c += 1;
+        let env = Envelope { r: Sender::Guest, f: self.me.clone(), c: self.c, x: now_ms() + 60_000, m };
+        self.relay.publish(&self.up.topic, &seal::seal(&self.up, &env, &[]).unwrap()).await.unwrap();
+    }
+
+    /// The next message from the host that `want` takes.
+    async fn next<T>(&mut self, mut want: impl FnMut(Msg) -> Option<T>) -> T {
+        loop {
+            let ev = tokio::time::timeout(Duration::from_secs(5), self.rx.recv()).await.expect("a host message").expect("open");
+            let RelayEvent::Message { topic, body, .. } = ev else { continue };
+            let env = if topic == self.bcast.topic { seal::open(&self.bcast, &body, now_ms(), Some(&self.tag)) } else { seal::open(&self.down, &body, now_ms(), None) };
+            if let Ok(env) = env
+                && let Some(t) = want(env.m)
+            {
+                return t;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn someone_without_platter_joins_from_the_web_page_searches_the_hosts_music_and_adds() {
+    let relay = FakeNtfy::start().await;
+    let (h, link) = hosting(&relay).await;
+    h.lib.song("a", song(None, "Night Drive", "The Band"));
+    h.lib.song("t1", song(Some(MB), "Tidal Wave", "The Band"));
+    h.lib.song("t2", song(None, "Tidal Pool", "Another Band"));
+    let mut w = WebGuest::join(&relay.url, &link, "Robin").await.unwrap();
+
+    // The host sees them, in the room: nothing plays on their device, so
+    // they never "can't hear" a song.
+    eventually("Robin in the room", || h.listen.view().people.iter().any(|p| p.name == "Robin" && p.room)).await;
+    // The page gets the song playing, who it is, and everyone.
+    let st = w.next(|m| if let Msg::State(st) = m { Some(st) } else { None }).await;
+    assert_eq!(st.t.as_deref(), Some("a"));
+    assert_eq!(st.ts.and_then(|s| s.n).as_deref(), Some("Night Drive"));
+    assert!(st.at > 0 && st.ppl.iter().any(|p| p.name == "Robin" && p.rm));
+
+    // Searching the host's music.
+    w.send(Msg::Cmd(Op::Find { q: "tidal".into() })).await;
+    let hits = w.next(|m| if let Msg::Found { q, r } = m { (q == "tidal").then_some(r) } else { None }).await;
+    assert_eq!(hits.iter().map(|x| x.k.as_str()).collect::<Vec<_>>(), ["t1", "t2"]);
+    // Adding one says who it is in the host's own words: it goes in.
+    let pick = hits[0].clone();
+    w.send(Msg::Cmd(Op::Add { ids: vec![pick.k.clone()], songs: vec![pick.s.clone()] })).await;
+    eventually("queued at the host", || h.player.user() == ["t1"]).await;
+    eventually("with Robin's name on it", || h.listen.view().queue.first().and_then(|q| q.by.clone()) == Some(w.me.clone())).await;
+    // And it can change what's playing when the host allows it.
+    w.send(Msg::Cmd(Op::Pause)).await;
+    eventually("paused by the page", || !h.player.playing()).await;
+
+    // A song the host doesn't have is turned down in words.
+    w.send(Msg::Cmd(Op::Add { ids: vec!["zz".into()], songs: vec![song(None, "Not Here", "Nobody")] })).await;
+    let msg = w.next(|m| if let Msg::Denied { msg } = m { Some(msg) } else { None }).await;
+    assert_eq!(msg, "Sam doesn't have that one.");
+
+    // Leaving takes them off the list.
+    w.send(Msg::Leave).await;
+    eventually("Robin gone", || !h.listen.view().people.iter().any(|p| p.name == "Robin")).await;
+}
+
+#[tokio::test]
+async fn a_search_of_the_hosts_music_leaves_unreleased_songs_out_while_their_titles_are_hidden() {
+    let relay = FakeNtfy::start().await;
+    let (h, link) = hosting(&relay).await;
+    h.lib.song("v1", Song { u: true, ..song(None, "Vault Song", "The Band") });
+    h.lib.song("v2", song(None, "Vault Door", "The Band"));
+    let g = elsewhere(&relay, "Alex", &link, |_| {}).await;
+    let found = g.listen.find("vault").await.unwrap();
+    assert_eq!(found.iter().map(|f| f.track_id.as_str()).collect::<Vec<_>>(), ["v1", "v2"]);
+    h.settings.hide_unreleased.store(true, Ordering::SeqCst);
+    let found = g.listen.find("vault").await.unwrap();
+    assert_eq!(found.iter().map(|f| (f.track_id.as_str(), f.title.as_str())).collect::<Vec<_>>(), [("v2", "Vault Door")]);
+    // Too short to search: nothing asked.
+    assert!(g.listen.find("v").await.unwrap().is_empty());
+    // The host can search its own too.
+    assert_eq!(h.listen.find("door").await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_guest_on_another_server_adds_a_song_found_on_the_host_or_its_own_copy_of_one_the_host_has() {
+    let relay = FakeNtfy::start().await;
+    let (h, link) = hosting(&relay).await;
+    h.lib.song("h1", song(Some(MB), "Night Drive", "The Band"));
+    h.lib.copy("h1", "Night Drive", "The Band", 200_000, Some(MB));
+    h.lib.song("h2", song(None, "Morning", "The Band"));
+    let g = elsewhere(&relay, "Alex", &link, |lib| {
+        // Their own copy of the host's h1, under their own server's id.
+        lib.song("mine1", song(Some(MB), "Night Drive", "The Band"));
+        lib.song("mine2", song(None, "Only Mine", "Someone"));
+    })
+    .await;
+    // Their own copy goes in as the host's.
+    g.listen.add(vec!["mine1".into()]).await.unwrap();
+    eventually("the host's copy queued", || h.player.user() == ["h1"]).await;
+    // A song found by searching the host goes in as it is.
+    let found = g.listen.find("morning").await.unwrap();
+    g.listen.add(vec![found[0].track_id.clone()]).await.unwrap();
+    eventually("queued", || h.player.user() == ["h1", "h2"]).await;
+    // One the host doesn't have: said so, and nothing goes in.
+    g.listen.add(vec!["mine2".into()]).await.unwrap();
+    eventually("told", || g.events.notices().iter().any(|m| m == "Sam doesn't have that one.")).await;
+    assert_eq!(h.player.user(), ["h1", "h2"]);
+}
+
+#[tokio::test]
+async fn in_the_room_nothing_plays_here_and_somewhere_else_catches_up_at_the_hosts_spot() {
+    let relay = FakeNtfy::start().await;
+    let (h, link) = hosting(&relay).await;
+    h.lib.song("a", song(None, "Night Drive", "The Band"));
+    // Joining in the room, with nothing to play from (no server here).
+    let g = peer("Alex", &relay);
+    *g.server.0.lock() = None;
+    g.lib.has_only(&[]);
+    g.listen.join_as(&link, true).await.unwrap();
+    eventually("live", || status(&g) == Some(SessionStatus::Live)).await;
+    eventually("the song shows", || g.listen.view().now.as_ref().and_then(|n| n.title.clone()).as_deref() == Some("Night Drive")).await;
+    let v = g.listen.view();
+    assert!(v.room && v.missing.is_none(), "{v:?}");
+    let now = v.now.unwrap();
+    assert!(now.playing && now.position_ms >= 30_000 && now.duration_ms == 200_000);
+    eventually("the host sees them in the room", || h.listen.view().people.iter().any(|p| p.name == "Alex" && p.room)).await;
+    // Nothing plays or loads here, and the host never hears "can't hear this".
+    h.player.set("b", 0, true, &[]);
+    eventually("next song shows", || g.listen.view().now.map(|n| n.track_id) == Some("b".into())).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(g.player.log.lock().is_empty(), "{:?}", g.player.log.lock());
+    assert!(h.listen.view().cant_hear.is_empty());
+    // Still a remote: control and adding go to the host.
+    g.listen.control(Op::Pause).await.unwrap();
+    eventually("paused", || !h.player.playing()).await;
+    g.listen.control(Op::Play).await.unwrap();
+    eventually("playing", || h.player.playing()).await;
+
+    // Somewhere else (with the host's server now): plays along from the host's spot.
+    *g.server.0.lock() = Some(MACHINE_ID.into());
+    g.lib.has_only(&["a", "b"]);
+    h.player.p.lock().pos = 42_000;
+    let v = g.listen.set_room(false).await.unwrap();
+    assert!(!v.room);
+    eventually("plays b here", || g.player.track().as_deref() == Some("b") && g.player.playing()).await;
+    assert!(g.player.p.lock().pos >= 41_000, "{}", g.player.p.lock().pos);
+    eventually("the host sees them elsewhere", || h.listen.view().people.iter().any(|p| p.name == "Alex" && !p.room)).await;
+    // And back in the room: this device goes quiet.
+    g.listen.set_room(true).await.unwrap();
+    assert!(!g.player.playing());
+    // Opening the link again the other way round switches, without rejoining.
+    let me = g.listen.view().people.iter().find(|p| p.me).unwrap().id.clone();
+    g.listen.join_as(&link, false).await.unwrap();
+    assert!(!g.listen.view().room);
+    assert_eq!(g.listen.view().people.iter().find(|p| p.me).unwrap().id, me);
+}
+
+#[tokio::test]
+async fn sixteen_people_fit_and_the_seventeenth_is_turned_away() {
+    let relay = FakeNtfy::start().await;
+    let (h, link) = hosting(&relay).await;
+    let mut pages = Vec::new();
+    for i in 0..MAX_GUESTS {
+        pages.push(WebGuest::join(&relay.url, &link, &format!("Guest {i}")).await.unwrap());
+    }
+    eventually("everyone in", || h.listen.view().people.len() == MAX_GUESTS + 1).await;
+    let e = WebGuest::join(&relay.url, &link, "One more").await.err().unwrap();
+    assert!(e.contains("Full"), "{e}");
+    // Everyone still gets the state.
+    let st = pages[MAX_GUESTS - 1].next(|m| if let Msg::State(st) = m { Some(st) } else { None }).await;
+    assert_eq!(st.ppl.len(), MAX_GUESTS + 1);
+}
+
+// ---- the join page speaks the same (src/join/protocol.ts) ---------------------------
+// The page's test (src/test/join-protocol.test.ts) opens what this side sealed;
+// this one opens what the page sealed. Fixed keys, so both can be checked.
+
+const PAGE_SECRET: [u8; 32] = {
+    let mut s = [0u8; 32];
+    let mut i = 0;
+    while i < 32 {
+        s[i] = i as u8 + 1;
+        i += 1;
+    }
+    s
+};
+const PAGE_SEALED: &str = "1.AAECAwQFBgcICQoLR7KivRQijvVb0wkha84pT9WqDaZnxAdbXSA5Tdo1eOYwzFDNUIX_JCMd40aAlKzWgqduWD5sPqotJVcDHM7jp4Zui-Hgknl6Xfi-p2Pe7dgqtsHtyJCIH4pz89cGSN0USQMC54VFeFxqcD3yUTGUIlaiRhRgvOgI";
+const PAGE_X25519_PUBLIC: &str = "u1D_noKldM-_gg6X9g-5wUPsdBXPUU-M_Zjv9Z4FlhQ";
+
+fn page_guest_secret() -> [u8; 32] {
+    std::array::from_fn(|i| ((i * 7 + 3) & 255) as u8)
+}
+
+#[test]
+fn what_the_join_page_seals_opens_here() {
+    let ch = Channel::new(&PAGE_SECRET, "invite up");
+    assert_eq!(ch.topic, "37225933683c695694af276fab7bab6367d30117");
+    let env = seal::open(&ch, PAGE_SEALED, 4102444800000 - 60_000, None).unwrap();
+    assert_eq!((env.r, env.f.as_str(), env.c), (Sender::Guest, "webnonce", 7));
+    assert_eq!(env.m, Msg::Hi { n: "webnonce".into(), x: "AAAA".into(), name: "Robin".into() });
+    // The page's X25519 key from its secret is the same here.
+    let p = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(page_guest_secret()));
+    assert_eq!(seal::b64(p.as_bytes()), PAGE_X25519_PUBLIC);
+}
+
+/// Prints what the page's test opens (run with --nocapture to refresh it).
+#[test]
+fn what_this_side_seals_for_the_join_page() {
+    let seed: Vec<u8> = (0u8..32).map(|i| 100 + i).collect();
+    let guest_pub = seal::unb64(PAGE_X25519_PUBLIC).unwrap();
+    let (host_pub, key) = seal::web_host_with(&seed, &guest_pub, [9; 32]).unwrap();
+    let welcome = Welcome { id: "0011223344556677".into(), g: seal::b64(&[5; 32]), b: seal::b64(&[6; 32]), e: 0, host: Person { id: "host".into(), name: "Sam".into(), av: None, rm: false }, srv: "abc".into() };
+    let sealed = seal::seal_with(&key, &welcome_aad("n1"), &serde_json::to_vec(&welcome).unwrap()).unwrap();
+    let bcast = Channel::new(&[6; 32], "broadcast");
+    let (_, _, tag) = guest_channels(&[5; 32]);
+    let st = State {
+        srv: "abc".into(),
+        t: Some("a".into()),
+        ts: Some(Song { n: Some("Night Drive".into()), a: Some("The Band".into()), d: 200_000, ..Default::default() }),
+        tby: None,
+        p: 30_000,
+        d: 200_000,
+        pl: true,
+        q: vec![Queued { k: "b".into(), by: Some("0011223344556677".into()), s: None }],
+        ctl: true,
+        ppl: vec![Person { id: "host".into(), name: "Sam".into(), av: None, rm: false }],
+        at: 1_700_000_000_000,
+    };
+    let env = Envelope { r: Sender::Host, f: "host".into(), c: 3, x: 4102444800000, m: Msg::State(st) };
+    let state = seal::seal(&bcast, &env, &[[1; 32], tag]).unwrap();
+    let found = Envelope { r: Sender::Host, f: "host".into(), c: 4, x: 4102444800000, m: Msg::Found { q: "ni".into(), r: vec![wire::Hit { k: "a".into(), s: Song { n: Some("Night Drive".into()), a: Some("The Band".into()), d: 200_000, ..Default::default() } }] } };
+    let found = seal::seal(&guest_channels(&[5; 32]).1, &found, &[]).unwrap();
+    let cmd = serde_json::to_string(&Msg::Cmd(Op::Add { ids: vec!["a".into()], songs: vec![Song { n: Some("x".into()), ..Default::default() }] })).unwrap();
+    println!("HOST_PUBLIC={}\nWELCOME={sealed}\nSTATE={state}\nFOUND={found}\nCMD={cmd}\nKEY={}", seal::b64(&host_pub), seal::b64(&key));
+    // The page's own key agreement takes the same key.
+    let mut g = page_guest_secret();
+    let shared = x25519_dalek::StaticSecret::from(std::mem::take(&mut g)).diffie_hellman(&x25519_dalek::PublicKey::from(host_pub));
+    assert_eq!(seal::derive(&[seed.as_slice(), shared.as_bytes()].concat(), "web join"), key);
 }

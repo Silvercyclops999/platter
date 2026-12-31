@@ -10,7 +10,7 @@
  *
  * Invites look like the real ones: a random token and nothing else.
  */
-import type { ActivityPanel, Album, FollowedArtist, FriendActivity, ListenInvite, ListenOffer, ListenOp, ListenView, ShareStatus, Track, WhatsNew } from "../types";
+import type { ActivityPanel, Album, FollowedArtist, FriendActivity, ListenFound, ListenInvite, ListenOffer, ListenOp, ListenView, ShareStatus, Track, WhatsNew } from "../types";
 import type { Fixtures } from "./fixtures";
 import { mockQr } from "./sync";
 
@@ -56,6 +56,8 @@ const NONE: ListenView = {
   offerServer: false,
 };
 export const MOCK_INVITE = "platter://join/AV8MKp57HUw4puL5CxfT5EXMOOHwS3stlqDkyLHT9XopaPBRgA";
+/** The same invite as the web link a host shares. */
+export const MOCK_WEB_INVITE = `https://silvercyclops999.github.io/platter/join/#${MOCK_INVITE.slice("platter://join/".length)}`;
 
 export class MockSocial {
   access: "ok" | "notAdmin" | "offline" = "ok";
@@ -191,9 +193,10 @@ export class MockSocial {
       ...this.listen,
       people: this.listen.people.map((p) => ({ ...p, offer: p.offer ? { ...p.offer } : null })),
       listeners: [...this.listen.listeners],
-      queue: [...this.listen.queue],
+      queue: this.listen.queue.map((q) => ({ ...q })),
       cantHear: [...this.listen.cantHear],
       missing: this.listen.missing && { ...this.listen.missing },
+      now: this.listen.now ? { ...this.listen.now } : (this.listen.now ?? null),
     };
   }
 
@@ -206,8 +209,9 @@ export class MockSocial {
 
   private newInvite(): ListenInvite {
     this.invites += 1;
-    const link = this.invites === 1 ? MOCK_INVITE : `${MOCK_INVITE.slice(0, -2)}${String(this.invites).padStart(2, "0")}`;
-    return { link, qr: mockQr(link), expiresAt: Date.now() + this.hooks.settings().listenInviteHours * HOUR * 1000 };
+    const appLink = this.invites === 1 ? MOCK_INVITE : `${MOCK_INVITE.slice(0, -2)}${String(this.invites).padStart(2, "0")}`;
+    const link = `https://silvercyclops999.github.io/platter/join/#${appLink.slice("platter://join/".length)}`;
+    return { link, appLink, qr: mockQr(link), expiresAt: Date.now() + this.hooks.settings().listenInviteHours * HOUR * 1000 };
   }
 
   start(): ListenView {
@@ -238,17 +242,18 @@ export class MockSocial {
     return this.listenState();
   }
 
-  /** A guest joins the session this computer hosts (test hook); the invite is used up. */
-  guestJoins(name: string) {
+  /** A guest joins the session this computer hosts (test hook); the link stays open for more. `room`: from the room (a web page always is). */
+  guestJoins(name: string, room = false) {
     if (this.listen.role !== "host" || this.listen.people.some((p) => p.name === name)) return;
     const id = `g${this.listen.people.length}0c4e1a7b9d2f3`;
-    this.setListen({ ...this.listen, invite: null, people: [...this.listen.people, { id, name, avatar: null, host: false, me: false, cantHear: false }] });
+    this.setListen({ ...this.listen, people: [...this.listen.people, { id, name, avatar: null, host: false, me: false, cantHear: false, room }] });
   }
 
   remove(personId: string): ListenView {
     if (this.listen.role !== "host") throw { kind: "invalid", message: "Only the host can remove people." };
     if (!this.listen.people.some((p) => p.id === personId && !p.host)) throw { kind: "notFound", message: "They're not in the session anymore." };
-    this.setListen({ ...this.listen, people: this.listen.people.filter((p) => p.id !== personId) });
+    // Their link stops working: a new one takes its place.
+    this.setListen({ ...this.listen, invite: this.newInvite(), people: this.listen.people.filter((p) => p.id !== personId) });
     return this.listenState();
   }
 
@@ -256,8 +261,10 @@ export class MockSocial {
     if (this.listen.role !== "none") this.setListen({ ...NONE, people: [] });
   }
 
-  join(link: string): ListenView {
-    if (!link.startsWith("platter://join/")) throw { kind: "invalid", message: "That isn't a listening session link." };
+  join(link: string, room = false): ListenView {
+    if (!link.startsWith("platter://join/") && !link.startsWith("https://silvercyclops999.github.io/platter/join/#"))
+      throw { kind: "invalid", message: "That isn't a listening session link." };
+    if (this.listen.role === "guest" && this.listen.status === "live") return this.setRoom(room);
     if (this.listen.role === "host") throw { kind: "invalid", message: "End your own listening session first." };
     if (this.failNextJoin) {
       const message = this.failNextJoin;
@@ -275,18 +282,38 @@ export class MockSocial {
       people: [
         { id: "host", name: host, avatar: null, host: true, me: false, cantHear: false },
         other,
-        { id: "me", name: this.hooks.settings().listenName || "listener", avatar: null, host: false, me: true, cantHear: false },
+        { id: "me", name: this.hooks.settings().listenName || "listener", avatar: null, host: false, me: true, cantHear: false, room },
       ],
       guestsCanControl: this.hostControl,
       nowBy: other.id,
       queue: [
-        { trackId: t[11].id, by: null },
-        { trackId: t[12].id, by: other.id },
+        { trackId: t[11].id, by: null, title: t[11].title, artist: t[11].artistTitle },
+        { trackId: t[12].id, by: other.id, title: t[12].title, artist: t[12].artistTitle },
       ],
       status: "live",
       relay: "ok",
+      room,
+      now: { trackId: t[10].id, title: t[10].title, artist: t[10].artistTitle, unreleased: false, positionMs: 42_000, at: Date.now(), durationMs: t[10].durationMs, playing: true },
     });
     return this.listenState();
+  }
+
+  /** A guest: in the room with the host, or somewhere else. */
+  setRoom(room: boolean): ListenView {
+    if (this.listen.role !== "guest") throw { kind: "invalid", message: "You're not in a listening session." };
+    this.setListen({ ...this.listen, room, people: this.listen.people.map((p) => (p.me ? { ...p, room } : p)) });
+    return this.listenState();
+  }
+
+  /** Search the host's music (the demo searches this library's songs). */
+  find(query: string): ListenFound[] {
+    const q = query.trim().toLowerCase();
+    if (this.listen.role === "none") throw { kind: "invalid", message: "You're not in a listening session." };
+    if ([...q].length < 2) return [];
+    return this.fx.tracks
+      .filter((t) => `${t.title} ${t.artistTitle}`.toLowerCase().includes(q))
+      .slice(0, 12)
+      .map((t) => ({ trackId: t.id, title: t.title, artist: t.artistTitle, durationMs: t.durationMs }));
   }
 
   control(op: ListenOp) {

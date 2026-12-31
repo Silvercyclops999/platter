@@ -56,7 +56,9 @@ export type Sheet =
   /** A followed artist: get their new albums or just show them, or unfollow. */
   | { kind: "following"; artist: ArtistRef }
   /** Change the mood: the next songs lean toward a mood picked here. */
-  | { kind: "turn"; track: Track; choices: TurnChoice[] };
+  | { kind: "turn"; track: Track; choices: TurnChoice[] }
+  /** The listening session: invite, people, where it plays, adding songs. */
+  | { kind: "session" };
 
 interface PhoneUi {
   tab: PhoneTab;

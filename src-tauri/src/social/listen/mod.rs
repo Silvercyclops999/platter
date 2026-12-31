@@ -3,8 +3,8 @@
 //!
 //! Everyone connects only to a relay (an ntfy server, [`relay`]), never to
 //! each other. Every message is sealed end to end ([`seal`]); the relay sees
-//! random topic names and ciphertext. Invites are random single-use tokens
-//! ([`invite`]). Guests play from their own access to the host's server, so
+//! random topic names and ciphertext. Invites are random tokens
+//! ([`invite`]), one link for everyone until it runs out or is replaced. Guests play from their own access to the host's server, so
 //! songs travel as rating keys, with who each song is (MusicBrainz id,
 //! title, artist, length) for guests without the host's copy, who play the
 //! same song from their own library when they have it ([`matching`]). No
@@ -12,9 +12,10 @@
 //!
 //! Channels (each a topic and a key from a secret only participants hold):
 //! - per invite: `invite up` (guest → host) and `invite down` (host →
-//!   guest), from the token. The first guest to answer agrees a key with the
-//!   host (SPAKE2 over the invite secret) and gets, sealed with it, its own
-//!   secret and the broadcast secret. The token is then used up.
+//!   guest), from the token. Each guest who answers agrees a key with the
+//!   host (SPAKE2 over the invite secret from Platter, X25519 from the join
+//!   web page) and gets, sealed with it, its own secret and the broadcast
+//!   secret.
 //! - per guest: `guest up` and `guest down`, from the guest's secret.
 //! - `broadcast` (host → all guests), from a secret that changes whenever
 //!   someone leaves or is removed, so they can't keep listening in.
@@ -55,7 +56,7 @@ use invite::Token;
 use relay::{Relay, RelayError, RelayEvent, RelayFactory, RelayHealth};
 use seal::{Channel, Envelope, ReplayGuard, Sender};
 use matching::Found;
-use wire::{Msg, Op, Person, Queued, Song, State, Welcome, Why};
+use wire::{Hit, Msg, Op, Person, Queued, Song, State, Welcome, Why};
 
 pub const EVENT: &str = "listen://state";
 /// A guest's request was turned down, or something else worth a toast.
@@ -68,8 +69,14 @@ pub const DEFAULT_RELAY: &str = "https://ntfy.sh";
 /// sealed, the same as on ntfy.sh.
 pub const BACKUP_RELAYS: &[&str] = &["https://ntfy.envs.net", "https://ntfy.adminforge.de"];
 
-/// Guests one session takes.
-pub const MAX_GUESTS: usize = 10;
+/// Guests one session takes (everyone fits in one 4 KB state).
+pub const MAX_GUESTS: usize = 16;
+/// Songs one search of the host's music sends back.
+pub const FIND_MAX: usize = 12;
+/// Longest search a guest may send.
+pub const FIND_TEXT_MAX: usize = 100;
+/// A host clock stamp further off than this (a wrong clock) isn't used.
+const CLOCK_TRUST_MS: u64 = 10_000;
 /// A guest this far from the host's spot seeks to it.
 pub const DRIFT_MS: u64 = 1500;
 /// Songs after the current one a guest is sent (fewer if the message would
@@ -231,6 +238,9 @@ pub trait ListenLibrary: Send + Sync {
     async fn has(&self, id: &str) -> bool;
     /// The same song here by the multi-server rules; never an unreleased one.
     async fn find(&self, song: &Song) -> Option<Found>;
+    /// Songs here matching what a guest typed, best first, at most `limit`
+    /// (the host's side, for guests adding songs).
+    async fn search(&self, q: &str, limit: usize) -> Vec<(String, Song)>;
 }
 
 /// What sharing the host's Plex server did ("Let them listen from my
@@ -288,11 +298,31 @@ pub enum Step {
     Resume,
 }
 
-/// Where the host is by the time its state arrives: half the round trip
-/// later while playing, never past the end.
-pub fn target_ms(st: &State, rtt_ms: u64) -> u64 {
-    let at = if st.pl { st.p + rtt_ms / 2 } else { st.p };
+/// Where the host is now: from its clock stamp when the clocks agree
+/// (within [`CLOCK_TRUST_MS`]), else half the round trip after it sent the
+/// state. Never past the end.
+pub fn target_at(st: &State, rtt_ms: u64, now_ms: u64) -> u64 {
+    let since = if st.at > 0 && now_ms >= st.at && now_ms - st.at <= CLOCK_TRUST_MS { now_ms - st.at } else { rtt_ms / 2 };
+    let at = if st.pl { st.p + since } else { st.p };
     if st.d > 0 { at.min(st.d) } else { at }
+}
+
+/// A state heard at `heard` (this clock) as it stands at `now`: the spot
+/// moved on while playing, stamped now. For catching up on an old state.
+pub fn aged(mut st: State, heard: u64, now: u64) -> State {
+    if heard == 0 || now <= heard {
+        return st;
+    }
+    let base = target_at(&st, 0, heard);
+    let at = if st.pl { base + (now - heard) } else { base };
+    st.p = if st.d > 0 { at.min(st.d) } else { at };
+    st.at = now;
+    st
+}
+
+/// [`target_at`] now.
+pub fn target_ms(st: &State, rtt_ms: u64) -> u64 {
+    target_at(st, rtt_ms, now_ms())
 }
 
 /// What a guest does to match the host.
@@ -379,6 +409,8 @@ pub struct PersonView {
     pub cant_hear: bool,
     /// The host's view: where "Let them listen from my server" is for them.
     pub offer: Option<OfferState>,
+    /// In the room with the host (nothing plays on their device).
+    pub room: bool,
 }
 
 /// "Let them listen from my server", for one guest (the host's view).
@@ -404,12 +436,47 @@ pub struct QueuedView {
     pub track_id: String,
     /// Who added it (a person id), when a guest did.
     pub by: Option<String>,
+    /// Who the song is, as the host sent it (for showing it without a copy
+    /// here). None for the tail of a long queue, or a hidden unreleased song.
+    pub title: Option<String>,
+    pub artist: Option<String>,
+}
+
+/// The song playing in the session, as the host sent it (a guest in the
+/// room shows this; nothing plays on their device).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSong {
+    pub track_id: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub unreleased: bool,
+    /// Where the host is, and when (unix ms here) that was.
+    pub position_ms: u64,
+    pub at: u64,
+    pub duration_ms: u64,
+    pub playing: bool,
+}
+
+/// One song a search of the host's music found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundSong {
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub duration_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteView {
+    /// The web link (opens the join page in any browser; the page offers
+    /// Platter to people who have it). The one to share.
     pub link: String,
+    /// The same invite as a platter:// link.
+    pub app_link: String,
+    /// The QR code of the web link.
     pub qr: Option<Qr>,
     /// Unix ms.
     pub expires_at: u64,
@@ -453,6 +520,10 @@ pub struct ListenView {
     pub another_version: bool,
     /// Host: "Let them listen from my server" can be offered.
     pub offer_server: bool,
+    /// Guest: in the room with the host, nothing plays here.
+    pub room: bool,
+    /// The song playing in the session (guests).
+    pub now: Option<SessionSong>,
 }
 
 impl ListenView {
@@ -473,6 +544,8 @@ impl ListenView {
             missing: None,
             another_version: false,
             offer_server: false,
+            room: false,
+            now: None,
         }
     }
 }
@@ -538,9 +611,52 @@ struct HostInvite {
     up: Channel,
     down: Channel,
     link: String,
+    app_link: String,
     expires_ms: u64,
-    /// Answered: the attempt's nonce and the answer (sent again if asked).
-    redeemed: Option<(String, Msg)>,
+    /// Join attempts answered: each one's nonce and the answer (sent again
+    /// if asked). One link lets anyone in until it runs out or is replaced.
+    answers: Vec<(String, Msg)>,
+    /// New join attempts it may still answer now (refills over time), so
+    /// someone holding the link can't spend the relay's daily allowance.
+    joins: JoinBudget,
+}
+
+/// Turning down a request for going too fast. Not sent back: an answer to
+/// each would spend the relay's allowance just the same.
+const TOO_MANY: &str = "Too many requests at once. Try again in a moment.";
+
+/// Answers an invite remembers (a lost answer is sent again).
+const ANSWERS_KEPT: usize = 4 * MAX_GUESTS;
+
+/// New join attempts one link answers in a burst, and how often one more
+/// is allowed after that.
+pub const JOIN_BURST: f64 = 24.0;
+pub const JOIN_REFILL_MS: u64 = 30_000;
+
+/// A small token bucket for join attempts.
+#[derive(Debug, Clone, Copy)]
+pub struct JoinBudget {
+    left: f64,
+    at: u64,
+}
+
+impl JoinBudget {
+    pub fn new(now: u64) -> Self {
+        Self { left: JOIN_BURST, at: now }
+    }
+    /// Take one if there's one left.
+    pub fn take(&mut self, now: u64) -> bool {
+        if now > self.at {
+            self.left = (self.left + (now - self.at) as f64 / JOIN_REFILL_MS as f64).min(JOIN_BURST);
+            self.at = now;
+        }
+        if self.left >= 1.0 {
+            self.left -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 struct HostGuest {
@@ -554,6 +670,8 @@ struct HostGuest {
     /// The song (host id) they said they have no copy of.
     cant: Option<String>,
     offer: Option<OfferState>,
+    /// In the room with the host.
+    room: bool,
 }
 
 /// The last state broadcast.
@@ -606,7 +724,7 @@ impl Hosting {
     }
 
     fn current_invite(&self, now: u64) -> Option<&HostInvite> {
-        self.invites.iter().rev().find(|i| i.redeemed.is_none() && i.expires_ms > now)
+        self.invites.iter().rev().find(|i| i.expires_ms > now)
     }
 }
 
@@ -624,6 +742,8 @@ struct Following {
     health: RelayHealth,
     replay: ReplayGuard,
     last: Option<State>,
+    /// When `last` arrived (unix ms here).
+    last_at: u64,
     heard: Instant,
     topics: watch::Sender<Vec<String>>,
     /// The host's songs and their copies here (None: none).
@@ -633,6 +753,11 @@ struct Following {
     other_version: bool,
     /// The song we last told the host we can't hear.
     told: Option<String>,
+    /// In the room with the host: nothing plays here, it's a remote.
+    room: bool,
+    /// Songs searches of the host's music found, by the host's id (adding
+    /// one says who it is in the host's own words).
+    hits: HashMap<String, Song>,
 }
 
 impl Following {
@@ -689,6 +814,9 @@ struct Inner {
     offered: AtomicBool,
     /// When each guest last asked for something (the host's side).
     op_rate: Mutex<HashMap<String, Vec<std::time::Instant>>>,
+    /// Searches of the host's music waiting for its answer (a guest's side),
+    /// by what was typed.
+    finds: Mutex<HashMap<String, Vec<tokio::sync::oneshot::Sender<Vec<Hit>>>>>,
 }
 
 /// Requests one guest may make per [`GUEST_OPS_WINDOW`].
@@ -734,6 +862,7 @@ impl ListenAlong {
                 party: watch::channel(None).0,
                 offered: AtomicBool::new(false),
                 op_rate: Mutex::new(HashMap::new()),
+                finds: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -780,7 +909,7 @@ impl ListenAlong {
             },
             Mode::Host(h) => {
                 let me = self.my_name();
-                let mut people = vec![PersonView { id: HOST_ID.into(), name: me.clone(), avatar: None, host: true, me: true, cant_hear: false, offer: None }];
+                let mut people = vec![PersonView { id: HOST_ID.into(), name: me.clone(), avatar: None, host: true, me: true, cant_hear: false, offer: None, room: false }];
                 people.extend(h.guests.iter().map(|g| PersonView {
                     id: g.id.clone(),
                     name: g.name.clone(),
@@ -789,8 +918,9 @@ impl ListenAlong {
                     me: false,
                     cant_hear: g.cant.is_some(),
                     offer: g.offer.clone(),
+                    room: g.room,
                 }));
-                let invite = h.current_invite(now_ms()).map(|i| InviteView { link: i.link.clone(), qr: qr_for(&i.link), expires_at: i.expires_ms });
+                let invite = h.current_invite(now_ms()).map(|i| InviteView { link: i.link.clone(), app_link: i.app_link.clone(), qr: qr_for(&i.link), expires_at: i.expires_ms });
                 ListenView {
                     role: Role::Host,
                     session_id: Some(hex(&h.session)),
@@ -807,16 +937,27 @@ impl ListenAlong {
                     missing: None,
                     another_version: false,
                     offer_server: self.inner.offered.load(Ordering::Relaxed),
+                    room: false,
+                    now: None,
                 }
             }
             Mode::Guest(f) => {
                 let ppl: Vec<Person> = match &f.last {
                     Some(st) if !st.ppl.is_empty() => st.ppl.clone(),
-                    _ => vec![f.host.clone(), Person { id: f.me.clone(), name: self.my_name(), av: None }],
+                    _ => vec![f.host.clone(), Person { id: f.me.clone(), name: self.my_name(), av: None, rm: f.room }],
                 };
                 let people: Vec<PersonView> = ppl
                     .iter()
-                    .map(|p| PersonView { id: p.id.clone(), name: p.name.clone(), avatar: None, host: p.id == HOST_ID, me: p.id == f.me, cant_hear: false, offer: None })
+                    .map(|p| PersonView {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                        avatar: None,
+                        host: p.id == HOST_ID,
+                        me: p.id == f.me,
+                        cant_hear: false,
+                        offer: None,
+                        room: if p.id == f.me { f.room } else { p.rm },
+                    })
                     .collect();
                 ListenView {
                     role: Role::Guest,
@@ -845,6 +986,8 @@ impl ListenAlong {
                     missing: if f.status == SessionStatus::Live { f.missing.clone() } else { None },
                     another_version: f.status == SessionStatus::Live && f.other_version,
                     offer_server: false,
+                    room: f.room,
+                    now: f.last.as_ref().and_then(|st| session_song(st, f.last_at)),
                 }
             }
         }
@@ -969,11 +1112,11 @@ impl ListenAlong {
     async fn on_open(&self, generation: u64) {
         // A guest (re)connected: ask for the state.
         let hello = match &*self.inner.mode.lock() {
-            Mode::Guest(f) if self.current(generation) => Some((f.relay.clone(), f.up.clone(), f.me.clone())),
+            Mode::Guest(f) if self.current(generation) => Some((f.relay.clone(), f.up.clone(), f.me.clone(), f.room)),
             _ => None,
         };
-        if let Some((relay, up, me)) = hello
-            && let Err(e) = self.send(&relay, &up, Sender::Guest, &me, Msg::Hello { name: self.my_name() }, &[]).await
+        if let Some((relay, up, me, rm)) = hello
+            && let Err(e) = self.send(&relay, &up, Sender::Guest, &me, Msg::Hello { name: self.my_name(), rm }, &[]).await
         {
             self.set_health(generation, e.into());
         }
@@ -1078,20 +1221,29 @@ impl ListenAlong {
         let expires_ms = now + hours * 3_600_000;
         let token = Token { session: h.session, secret: seal::random16(), expires: (expires_ms / 1000) as u32, relay: h.relay_in_link.clone() };
         let (up, down) = invite_channels(&token);
-        let link = token.link();
-        h.invites.push(HostInvite { token, up, down, link, expires_ms, redeemed: None });
+        let link = token.web_link();
+        let app_link = token.link();
+        h.invites.push(HostInvite { token, up, down, link, app_link, expires_ms, answers: Vec::new(), joins: JoinBudget::new(now_ms()) });
         h.refresh_topics();
     }
 
-    /// The invite to send (host only): the open one, or a new one when
-    /// `fresh` or when the last was used or ran out.
+    /// A new link in place of the old ones, which stop working.
+    fn replace_invite(&self, h: &mut Hosting) {
+        h.invites.clear();
+        self.add_invite(h);
+    }
+
+    /// The invite to send (host only): the open one, or a new one when it
+    /// ran out. `fresh` makes a new one and stops the old one.
     pub fn invite(&self, fresh: bool) -> AppResult<ListenView> {
         {
             let mut mode = self.inner.mode.lock();
             let Mode::Host(h) = &mut *mode else {
                 return Err(AppError::Invalid("Start a listening session first.".into()));
             };
-            if fresh || h.current_invite(now_ms()).is_none() {
+            if fresh {
+                self.replace_invite(h);
+            } else if h.current_invite(now_ms()).is_none() {
                 self.add_invite(h);
             }
         }
@@ -1099,7 +1251,8 @@ impl ListenAlong {
         Ok(self.view())
     }
 
-    /// A guest answered an invite.
+    /// Someone answered an invite: from Platter (SPAKE2) or a web page
+    /// (X25519). One link lets anyone in until it runs out or is replaced.
     async fn on_join(&self, generation: u64, topic: &str, body: &str) {
         let now = now_ms();
         let reply = {
@@ -1110,51 +1263,79 @@ impl ListenAlong {
                 Ok(e) => e,
                 Err(r) => return tracing::debug!(reason = ?r, "dropped an invite message"),
             };
-            let (Sender::Guest, Msg::Join { n, pake, name }) = (env.r, env.m) else { return };
-            if n.len() > 64 {
+            // Platter's join, or a web page's.
+            let (n, name, web, theirs) = match (env.r, env.m) {
+                (Sender::Guest, Msg::Join { n, pake, name }) => (n, name, false, pake),
+                (Sender::Guest, Msg::Hi { n, x, name }) => (n, name, true, x),
+                _ => return,
+            };
+            if n.is_empty() || n.len() > 64 {
                 return;
             }
             let full = h.guests.len() >= MAX_GUESTS;
-            let inv = &mut h.invites[idx];
+            let cached = h.invites[idx].answers.iter().find(|(nonce, _)| *nonce == n).map(|(_, a)| a.clone());
+            // Past the budget, new attempts get no answer at all.
+            if cached.is_none() && !h.invites[idx].joins.take(now) {
+                return tracing::debug!("too many join attempts on one link; not answering");
+            }
+            let inv = &h.invites[idx];
             let down = inv.down.clone();
-            match &inv.redeemed {
-                Some((nonce, answer)) if *nonce == n => Some((down, answer.clone(), false)),
-                Some(_) => Some((down, Msg::Refused { n, why: Why::Used }, false)),
-                None if inv.expires_ms <= now => Some((down, Msg::Refused { n, why: Why::Expired }, false)),
-                None if full => Some((down, Msg::Refused { n, why: Why::Full }, false)),
-                None => {
-                    let Some(msg_a) = seal::unb64(&pake) else { return };
-                    let Ok((msg_b, key)) = seal::pake_host(&inv.token.seed(), &msg_a) else { return };
-                    let gid = hex(&seal::random16()[..8]);
-                    let gsecret = seal::random32();
-                    let welcome = Welcome {
-                        id: gid.clone(),
-                        g: seal::b64(&gsecret),
-                        b: seal::b64(&h.bcast_secret),
-                        e: h.epoch,
-                        host: Person { id: HOST_ID.into(), name: self.my_name(), av: None },
-                        srv: h.srv.clone(),
-                    };
-                    let Ok(sealed) = seal::seal_with(&key, &welcome_aad(&n), &serde_json::to_vec(&welcome).unwrap_or_default()) else { return };
-                    let answer = Msg::Accepted { n: n.clone(), pake: seal::b64(&msg_b), sealed };
-                    let inv = &mut h.invites[idx];
-                    inv.redeemed = Some((n, answer.clone()));
-                    let (up, gdown, tag) = guest_channels(&gsecret);
-                    let name = clean_name(&name);
-                    h.guests.push(HostGuest {
-                        id: gid,
-                        name: if name.is_empty() { "Guest".into() } else { name },
-                        up,
-                        down: gdown,
-                        tag,
-                        seen: Instant::now(),
-                        hello_at: None,
-                        cant: None,
-                        offer: None,
-                    });
-                    h.refresh_topics();
-                    Some((down, answer, true))
+            if let Some(answer) = cached {
+                Some((down, answer, false))
+            } else if inv.expires_ms <= now {
+                Some((down, Msg::Refused { n, why: Why::Expired }, false))
+            } else if full {
+                Some((down, Msg::Refused { n, why: Why::Full }, false))
+            } else {
+                let Some(theirs) = seal::unb64(&theirs) else { return };
+                let seed = inv.token.seed();
+                // The key both sides now share, and what the guest needs to
+                // take it too.
+                let (mine, key) = if web {
+                    let Ok((mine, key)) = seal::web_host(&seed, &theirs) else { return };
+                    (mine.to_vec(), key)
+                } else {
+                    let Ok((mine, key)) = seal::pake_host(&seed, &theirs) else { return };
+                    (mine, key)
+                };
+                let gid = hex(&seal::random16()[..8]);
+                let gsecret = seal::random32();
+                let welcome = Welcome {
+                    id: gid.clone(),
+                    g: seal::b64(&gsecret),
+                    b: seal::b64(&h.bcast_secret),
+                    e: h.epoch,
+                    host: Person { id: HOST_ID.into(), name: self.my_name(), av: None, rm: false },
+                    srv: h.srv.clone(),
+                };
+                let Ok(sealed) = seal::seal_with(&key, &welcome_aad(&n), &serde_json::to_vec(&welcome).unwrap_or_default()) else { return };
+                let answer = if web {
+                    Msg::Greeted { n: n.clone(), x: seal::b64(&mine), sealed }
+                } else {
+                    Msg::Accepted { n: n.clone(), pake: seal::b64(&mine), sealed }
+                };
+                let inv = &mut h.invites[idx];
+                if inv.answers.len() >= ANSWERS_KEPT {
+                    inv.answers.remove(0);
                 }
+                inv.answers.push((n, answer.clone()));
+                let (up, gdown, tag) = guest_channels(&gsecret);
+                let name = clean_name(&name);
+                h.guests.push(HostGuest {
+                    id: gid,
+                    name: if name.is_empty() { "Guest".into() } else { name },
+                    up,
+                    down: gdown,
+                    tag,
+                    seen: Instant::now(),
+                    hello_at: None,
+                    cant: None,
+                    offer: None,
+                    // A web page plays nothing: it's in the room.
+                    room: web,
+                });
+                h.refresh_topics();
+                Some((down, answer, true))
             }
         };
         let Some((down, msg, joined)) = reply else { return };
@@ -1166,6 +1347,8 @@ impl ListenAlong {
         if joined {
             tracing::info!("someone joined the listening session");
             self.changed();
+            // Everyone's list of people changes.
+            self.inner.poke.notify_one();
         }
     }
 
@@ -1177,6 +1360,7 @@ impl ListenAlong {
             Op(String, Op),
             Rekey(Vec<(Channel, Msg)>),
             Invite(String, String),
+            Find(String, Channel, String),
         }
         let now = now_ms();
         let (then, relay, renamed) = {
@@ -1197,10 +1381,21 @@ impl ListenAlong {
             h.guests[i].seen = Instant::now();
             let mut renamed = false;
             let then = match env.m {
-                Msg::Hello { name } => {
+                Msg::Hello { name, rm } => {
                     let name = clean_name(&name);
+                    // A change is told to everyone, so it costs like a request.
+                    let changes = (!name.is_empty() && name != h.guests[i].name) || h.guests[i].room != rm;
+                    let (name, rm) = if changes && !self.guest_op_allowed(&gid) { (String::new(), h.guests[i].room) } else { (name, rm) };
                     if !name.is_empty() && name != h.guests[i].name {
                         h.guests[i].name = name;
+                        renamed = true;
+                    }
+                    if h.guests[i].room != rm {
+                        h.guests[i].room = rm;
+                        // Someone in the room hears the host's speaker.
+                        if rm {
+                            h.guests[i].cant = None;
+                        }
                         renamed = true;
                     }
                     let g = &mut h.guests[i];
@@ -1213,7 +1408,7 @@ impl ListenAlong {
                 }
                 Msg::Ping => Then::Nothing,
                 Msg::CantHear { t } => {
-                    let t = t.filter(|t| ok_song(t));
+                    let t = t.filter(|t| ok_song(t) && !h.guests[i].room);
                     if h.guests[i].cant != t {
                         h.guests[i].cant = t;
                         renamed = true;
@@ -1238,6 +1433,7 @@ impl ListenAlong {
                         }
                     }
                 }
+                Msg::Cmd(Op::Find { q }) => Then::Find(gid, h.guests[i].down.clone(), q),
                 Msg::Cmd(op) => Then::Op(gid, op),
                 Msg::Leave => {
                     h.guests.remove(i);
@@ -1262,7 +1458,9 @@ impl ListenAlong {
                 }
             }
             Then::Op(gid, op) => {
-                if let Err(msg) = self.run_op(&gid, op).await {
+                if let Err(msg) = self.run_op(&gid, op).await
+                    && msg != TOO_MANY
+                {
                     let down = match &*self.inner.mode.lock() {
                         Mode::Host(h) => h.guests.iter().find(|g| g.id == gid).map(|g| g.down.clone()),
                         _ => None,
@@ -1272,6 +1470,15 @@ impl ListenAlong {
                     }
                 }
                 self.inner.poke.notify_one();
+            }
+            Then::Find(gid, down, q) => {
+                let q: String = q.chars().take(FIND_TEXT_MAX).collect();
+                let msg = match self.find_here(&gid, &q).await {
+                    Ok(r) => Msg::Found { q, r },
+                    Err(msg) if msg == TOO_MANY => return,
+                    Err(msg) => Msg::Denied { msg },
+                };
+                self.send_host(generation, &relay, &down, msg, &[]).await;
             }
             Then::Rekey(msgs) => {
                 tracing::info!("someone left the listening session");
@@ -1382,7 +1589,7 @@ impl ListenAlong {
     async fn run_op(&self, gid: &str, op: Op) -> Result<(), String> {
         let host = self.my_name();
         if gid != HOST_ID && !self.guest_op_allowed(gid) {
-            return Err("Too many requests at once. Try again in a moment.".into());
+            return Err(TOO_MANY.into());
         }
         if !self.can_control() && !matches!(op, Op::Add { .. }) {
             return Err(format!("{host} only lets others add songs."));
@@ -1400,36 +1607,87 @@ impl ListenAlong {
                 if ids.is_empty() || ids.len() > MAX_ADD || !ids.iter().all(|t| ok_song(t)) {
                     return Err(refused());
                 }
-                // A guest says who each song is in its own library; only ids
-                // this library describes the same way go in. Someone trying
-                // ids learns nothing: any mismatch, or an id that isn't
-                // here, gets the same answer.
-                if gid != HOST_ID {
+                // A guest says who each song is: one of this library's (from a
+                // search here, or the same server), or its own copy. An id
+                // this library describes the same way goes in as it is; else
+                // the same song here by the multi-server rules (never an
+                // unreleased one); else it's left out.
+                let mut left_out = 0;
+                let ids = if gid == HOST_ID {
+                    ids
+                } else {
                     if songs.len() != ids.len() {
                         return Err(refused());
                     }
                     let here = self.inner.deps.library.songs(ids.clone()).await;
-                    if !ids.iter().zip(&songs).all(|(id, s)| here.get(id).is_some_and(|h| same_song(h, s))) {
-                        return Err(refused());
+                    let mut mapped = Vec::with_capacity(ids.len());
+                    for (id, s) in ids.iter().zip(&songs) {
+                        if here.get(id).is_some_and(|h| same_song(h, s)) {
+                            mapped.push(id.clone());
+                        } else if let Some(f) = if s.u { None } else { self.inner.deps.library.find(s).await } {
+                            mapped.push(f.id);
+                        } else {
+                            left_out += 1;
+                        }
                     }
-                }
+                    if mapped.is_empty() {
+                        return Err(if ids.len() == 1 { format!("{host} doesn't have that one.") } else { format!("{host} doesn't have those songs.") });
+                    }
+                    mapped
+                };
                 p.queue_add(ids.clone()).await.map_err(|_| "Those songs couldn't be added.".to_string())?;
                 if let Mode::Host(h) = &mut *self.inner.mode.lock() {
                     h.added.extend(ids.into_iter().map(|k| (k, gid.to_string())));
                 }
+                // The rest went in; the guest still hears what didn't.
+                if left_out > 0 {
+                    return Err(format!("{left_out} of those songs aren't in {host}'s music. The rest were added."));
+                }
                 Ok(())
             }
+            // Answered on its own (it needs a reply): see `find_here`.
+            Op::Find { .. } => Ok(()),
             Op::Move { from, to } => {
                 let now = p.now().await.map_err(failed)?;
                 let steps = move_steps(&now.up_next_items, now.user_queue.len(), from, to)
                     .ok_or_else(|| "That song isn't in the queue anymore.".to_string())?;
                 // Each step is a request: the one already counted, and the rest.
                 if gid != HOST_ID && !self.guest_ops_take(gid, steps.len().saturating_sub(1)) {
-                    return Err("Too many requests at once. Try again in a moment.".into());
+                    return Err(TOO_MANY.into());
                 }
                 p.queue_moves(steps).await.map_err(failed)
             }
         }
+    }
+
+    /// Search this library for a guest: songs only, at most [`FIND_MAX`],
+    /// cut to fit one relay message. Unreleased songs are left out while
+    /// the host hides their titles. Err: why not, in words for them.
+    async fn find_here(&self, gid: &str, q: &str) -> Result<Vec<Hit>, String> {
+        if gid != HOST_ID && !self.guest_op_allowed(gid) {
+            return Err(TOO_MANY.into());
+        }
+        let q: String = q.chars().filter(|c| !c.is_control()).take(FIND_TEXT_MAX).collect::<String>().trim().to_string();
+        if q.chars().count() < 2 {
+            return Ok(Vec::new());
+        }
+        let hide = self.inner.deps.settings.hide_unreleased.load(Ordering::Relaxed);
+        let mut hits: Vec<Hit> = self
+            .inner
+            .deps
+            .library
+            .search(&q, FIND_MAX * 2)
+            .await
+            .into_iter()
+            .filter(|(k, s)| ok_song(k) && !(hide && s.u))
+            .map(|(k, s)| Hit { k, s: matching::shown(s, hide) })
+            .take(FIND_MAX)
+            .collect();
+        let size = |r: &[Hit]| 2 + (12 + serde_json::to_vec(&Msg::Found { q: q.clone(), r: r.to_vec() }).map(|v| v.len()).unwrap_or(usize::MAX) + 96 + 16).div_ceil(3) * 4;
+        while !hits.is_empty() && size(&hits) > seal::MAX_BODY {
+            hits.pop();
+        }
+        Ok(hits)
     }
 
     /// The state to send, from the player now. None when nobody's listening.
@@ -1438,6 +1696,7 @@ impl ListenAlong {
             return None;
         }
         let now = self.inner.deps.player.now().await.unwrap_or_default();
+        let stamp = now_ms();
         let ctl = self.can_control();
         let me = self.my_name();
         let hide = self.inner.deps.settings.hide_unreleased.load(Ordering::Relaxed);
@@ -1472,9 +1731,9 @@ impl ListenAlong {
         let q: Vec<Queued> = now.up_next.iter().take(UP_NEXT).map(|k| Queued { k: k.clone(), by: take(k), s: song(k) }).collect();
         let ts = now.track_id.as_deref().and_then(song);
         h.added = kept;
-        let mut ppl = vec![Person { id: HOST_ID.into(), name: me, av: None }];
-        ppl.extend(h.guests.iter().map(|g| Person { id: g.id.clone(), name: g.name.clone(), av: None }));
-        let mut st = State { srv: h.srv.clone(), t: now.track_id, ts, tby, p: now.position_ms, d: now.duration_ms, pl: now.playing, q, ctl, ppl };
+        let mut ppl = vec![Person { id: HOST_ID.into(), name: me, av: None, rm: false }];
+        ppl.extend(h.guests.iter().map(|g| Person { id: g.id.clone(), name: g.name.clone(), av: None, rm: g.room }));
+        let mut st = State { srv: h.srv.clone(), t: now.track_id, ts, tby, p: now.position_ms, d: now.duration_ms, pl: now.playing, q, ctl, ppl, at: stamp };
         fit(&mut st, h.guests.len());
         h.shown = Some(st.clone());
         Some(st)
@@ -1530,7 +1789,7 @@ impl ListenAlong {
                         let elapsed = last.at.elapsed().as_millis() as u64;
                         let expected = if a.pl { a.p + elapsed } else { a.p };
                         let jumped = a.t == b.t && b.p.abs_diff(expected) > SEEK_JUMP_MS;
-                        (a.p, b.p) = (0, 0);
+                        (a.p, b.p, a.at, b.at) = (0, 0, 0, 0);
                         a != b || jumped || last.at.elapsed() >= cfg.heartbeat
                     }
                 }
@@ -1565,6 +1824,9 @@ impl ListenAlong {
             let g = h.guests.remove(i);
             h.replay.forget(&g.id);
             h.added.retain(|(_, by)| by != &g.id);
+            // The link they came in with stops working, so they can't walk
+            // back in. Everyone else is still in.
+            self.replace_invite(h);
             h.refresh_topics();
             (self.inner.generation.load(Ordering::SeqCst), h.relay.clone(), g.down, h.rekey())
         };
@@ -1606,8 +1868,14 @@ impl ListenAlong {
 
     // ---- following --------------------------------------------------------
 
-    /// Join a session from its invite link.
+    /// Join a session from its invite link, playing along here.
     pub async fn join(&self, link: &str) -> AppResult<ListenView> {
+        self.join_as(link, false).await
+    }
+
+    /// Join a session from its invite link. `room`: in the room with the
+    /// host, so nothing plays here (it's a remote for the session).
+    pub async fn join_as(&self, link: &str, room: bool) -> AppResult<ListenView> {
         let token = invite::parse(link).ok_or_else(|| AppError::Invalid("That isn't a listening session link.".into()))?;
         if u64::from(token.expires) * 1000 <= now_ms() {
             return Err(AppError::Invalid("That invite has expired. Ask for a new one.".into()));
@@ -1618,7 +1886,7 @@ impl ListenAlong {
         let now = match &*self.inner.mode.lock() {
             Mode::Host(_) => Err("End your own listening session first."),
             Mode::Joining { .. } => Err("Already joining a listening session."),
-            Mode::Guest(f) if f.session == token.session && f.status == SessionStatus::Live => Ok(None),
+            Mode::Guest(f) if f.session == token.session && f.status == SessionStatus::Live && f.room == room => Ok(None),
             Mode::Guest(_) => Ok(Some(true)),
             Mode::Idle => Ok(Some(false)),
         };
@@ -1627,16 +1895,20 @@ impl ListenAlong {
             Ok(None) => return Ok(self.view()),
             Ok(Some(b)) => b,
         };
+        // Already in this one, the other way round: just switch.
+        let same = matches!(&*self.inner.mode.lock(), Mode::Guest(f) if f.session == token.session && f.status == SessionStatus::Live);
+        if same {
+            return self.set_room(room).await;
+        }
         if leave_first {
             self.stop().await?;
         }
-        let machine = self
-            .inner
-            .deps
-            .server
-            .machine_id()
-            .await
-            .ok_or_else(|| AppError::Invalid("Connect to your Plex server first.".into()))?;
+        // In the room nothing plays here, so no server is needed.
+        let machine = match self.inner.deps.server.machine_id().await {
+            Some(m) => m,
+            None if room => String::new(),
+            None => return Err(AppError::Invalid("Connect to your Plex server first.".into())),
+        };
         let generation = {
             let mut mode = self.inner.mode.lock();
             if !matches!(&*mode, Mode::Idle) {
@@ -1648,7 +1920,7 @@ impl ListenAlong {
         self.changed();
         let base = token.relay.clone().unwrap_or_else(|| self.inner.deps.default_relay.clone());
         let relay = self.inner.deps.relays.relay(&base);
-        let result = self.redeem(&relay, &token, &machine).await;
+        let result = self.redeem(&relay, &token, &machine, room).await;
         let fail = |e: AppError| {
             if self.current(generation) {
                 *self.inner.mode.lock() = Mode::Idle;
@@ -1668,6 +1940,10 @@ impl ListenAlong {
             }
             *mode = Mode::Guest(f);
         }
+        if room {
+            // The host's speaker plays it; what was playing here stops.
+            self.pause_here().await;
+        }
         tokio::spawn(self.clone().pump(generation, relay, topics_rx));
         tokio::spawn(self.clone().guest_tick(generation));
         tracing::info!("joined a listening session");
@@ -1676,12 +1952,12 @@ impl ListenAlong {
     }
 
     /// Answer the invite and wait for the host to let us in.
-    async fn redeem(&self, relay: &Arc<dyn Relay>, token: &Token, machine: &str) -> AppResult<Following> {
+    async fn redeem(&self, relay: &Arc<dyn Relay>, token: &Token, machine: &str, room: bool) -> AppResult<Following> {
         let cfg = self.cfg();
         let (up, down) = invite_channels(token);
         let mut rx = relay.subscribe(std::slice::from_ref(&down.topic), None).await.map_err(relay_err)?;
         let deadline = Instant::now() + cfg.answer_timeout;
-        let no_answer = || AppError::NotFound("No answer from the host. The invite may have been used or run out, or the session ended.".into());
+        let no_answer = || AppError::NotFound("No answer from the host. The link may have been replaced or run out, or the session ended.".into());
         loop {
             match tokio::time::timeout_at(deadline, rx.recv()).await {
                 Ok(Some(RelayEvent::Open)) => break,
@@ -1718,7 +1994,7 @@ impl ListenAlong {
                 Msg::Refused { n: an, why } if an == n => {
                     return Err(AppError::Invalid(
                         match why {
-                            Why::Used => "That invite was already used. Ask for a new one.",
+                            Why::Used => "That link was replaced. Ask for the new one.",
                             Why::Expired => "That invite has expired. Ask for a new one.",
                             Why::Full => "That listening session is full.",
                         }
@@ -1736,11 +2012,11 @@ impl ListenAlong {
             return Err(bad());
         }
         let (gup, gdown, tag) = guest_channels(&gsecret);
-        let host = Person { id: HOST_ID.into(), name: clean_name(&welcome.host.name), av: None };
+        let host = Person { id: HOST_ID.into(), name: clean_name(&welcome.host.name), av: None, rm: false };
         // Another server than the host's is fine: each song plays from the
         // host's copy when this library has it, else the same song here, else
         // waits for the next one.
-        if seal::server_hash(&token.session, machine) != welcome.srv {
+        if !room && seal::server_hash(&token.session, machine) != welcome.srv {
             tracing::info!("listening along from another server");
         }
         let bcast = Channel::new(&bsecret, "broadcast");
@@ -1759,12 +2035,15 @@ impl ListenAlong {
             health: RelayHealth::Ok,
             replay: ReplayGuard::default(),
             last: None,
+            last_at: 0,
             heard: Instant::now(),
             topics,
             found: HashMap::new(),
             missing: None,
             other_version: false,
             told: None,
+            room,
+            hits: HashMap::new(),
         })
     }
 
@@ -1776,6 +2055,7 @@ impl ListenAlong {
         let mut denied = None;
         // The host offers its server (true) or says it shared it (false).
         let mut offer = None;
+        let mut found = None;
         let changed = {
             let mut mode = self.inner.mode.lock();
             let Mode::Guest(f) = &mut *mode else { return };
@@ -1795,6 +2075,8 @@ impl ListenAlong {
                 return tracing::debug!(reason = ?r, "dropped a host message");
             }
             f.heard = Instant::now();
+            // In the room the song and its spot show here, so any state counts.
+            let room_state = f.room && matches!(env.m, Msg::State(_));
             let before = (f.status, f.last.as_ref().map(|s| (s.ppl.clone(), s.ctl, s.q.clone(), s.tby.clone())));
             match env.m {
                 Msg::State(st) => {
@@ -1803,6 +2085,7 @@ impl ListenAlong {
                     }
                     follow = Some(st.clone());
                     f.last = Some(st);
+                    f.last_at = now;
                 }
                 Msg::Ended => {
                     f.status = SessionStatus::Ended;
@@ -1823,10 +2106,25 @@ impl ListenAlong {
                 Msg::Denied { msg } => denied = Some(msg),
                 Msg::Offer => offer = Some(true),
                 Msg::Shared => offer = Some(false),
+                Msg::Found { q, r } => {
+                    let r: Vec<Hit> = r.into_iter().filter(|h| ok_song(&h.k) && h.s.n.is_some()).take(FIND_MAX).collect();
+                    if f.hits.len() + r.len() > 2000 {
+                        f.hits.clear();
+                    }
+                    f.hits.extend(r.iter().map(|h| (h.k.clone(), h.s.clone())));
+                    found = Some((q, r));
+                }
                 _ => {}
             }
-            before != (f.status, f.last.as_ref().map(|s| (s.ppl.clone(), s.ctl, s.q.clone(), s.tby.clone())))
+            room_state || before != (f.status, f.last.as_ref().map(|s| (s.ppl.clone(), s.ctl, s.q.clone(), s.tby.clone())))
         };
+        if let Some((q, r)) = found
+            && let Some(waiting) = self.inner.finds.lock().remove(&q)
+        {
+            for w in waiting {
+                let _ = w.send(r.clone());
+            }
+        }
         if stopped && self.current(generation) {
             self.bump();
             tracing::info!("the listening session stopped");
@@ -1878,6 +2176,12 @@ impl ListenAlong {
             return;
         }
         let player = &self.inner.deps.player;
+        // In the room it plays on the host's speaker: nothing to do here.
+        if matches!(&*self.inner.mode.lock(), Mode::Guest(f) if f.room) {
+            self.set_here(generation, None, false);
+            self.tell_host(generation, None).await;
+            return;
+        }
         let Ok(local) = player.now().await else { return };
         let here = self.localize(&st).await;
         let mut cant = None;
@@ -2031,6 +2335,82 @@ impl ListenAlong {
         }
     }
 
+    /// A guest: in the room with the host (nothing plays here) or somewhere
+    /// else (play along). Tells the host, and pauses or catches up here.
+    pub async fn set_room(&self, room: bool) -> AppResult<ListenView> {
+        let got = match &mut *self.inner.mode.lock() {
+            Mode::Guest(f) if f.room == room => None,
+            Mode::Guest(f) => {
+                f.room = room;
+                f.told = None;
+                Some((self.inner.generation.load(Ordering::SeqCst), f.relay.clone(), f.up.clone(), f.me.clone(), f.last.clone().map(|st| aged(st, f.last_at, now_ms()))))
+            }
+            _ => return Err(AppError::Invalid("You're not in a listening session.".into())),
+        };
+        let Some((generation, relay, up, me, last)) = got else { return Ok(self.view()) };
+        if room {
+            // The host's speaker plays it now. Taken with the follow lock so
+            // a follow already under way can't start it again after.
+            let _one = self.inner.follow_lock.lock().await;
+            self.pause_here().await;
+        }
+        if let Err(e) = self.send(&relay, &up, Sender::Guest, &me, Msg::Hello { name: self.my_name(), rm: room }, &[]).await {
+            self.set_health(generation, e.into());
+        }
+        self.changed();
+        if let Some(st) = last {
+            // Catch up at the host's spot (or clear the marks in the room).
+            self.follow(generation, st).await;
+        }
+        Ok(self.view())
+    }
+
+    /// Pause this player if it's playing (a guest moving into the room).
+    async fn pause_here(&self) {
+        if self.inner.deps.player.now().await.is_ok_and(|n| n.playing) {
+            let _ = self.inner.deps.player.pause().await;
+        }
+    }
+
+    /// Search the host's music (a guest's search goes through the host; the
+    /// host's searches its own library). Songs only, best first.
+    pub async fn find(&self, q: &str) -> AppResult<Vec<FoundSong>> {
+        let q: String = q.chars().filter(|c| !c.is_control()).take(FIND_TEXT_MAX).collect::<String>().trim().to_string();
+        if q.chars().count() < 2 {
+            return Ok(Vec::new());
+        }
+        let target = match &*self.inner.mode.lock() {
+            Mode::Guest(f) if f.status == SessionStatus::Live => Some((f.relay.clone(), f.up.clone(), f.me.clone())),
+            Mode::Host(_) => None,
+            _ => return Err(AppError::Invalid("You're not in a listening session.".into())),
+        };
+        let hits = match target {
+            None => self.find_here(HOST_ID, &q).await.map_err(AppError::Invalid)?,
+            Some((relay, up, me)) => {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                {
+                    let mut finds = self.inner.finds.lock();
+                    if finds.len() > 32 {
+                        finds.clear();
+                    }
+                    finds.entry(q.clone()).or_default().push(tx);
+                }
+                self.send(&relay, &up, Sender::Guest, &me, Msg::Cmd(Op::Find { q: q.clone() }), &[]).await.map_err(relay_err)?;
+                match tokio::time::timeout(self.cfg().answer_timeout, rx).await {
+                    Ok(Ok(r)) => r,
+                    _ => {
+                        self.inner.finds.lock().remove(&q);
+                        return Err(AppError::Network("No answer from the host. Try again in a moment.".into()));
+                    }
+                }
+            }
+        };
+        Ok(hits
+            .into_iter()
+            .filter_map(|h| Some(FoundSong { track_id: h.k, title: h.s.n?, artist: h.s.a.unwrap_or_default(), duration_ms: h.s.d }))
+            .collect())
+    }
+
     /// Ask the host to do something (guest), or do it (host).
     pub async fn control(&self, op: Op) -> AppResult<()> {
         if let Op::Add { ids, .. } = &op
@@ -2053,8 +2433,14 @@ impl ListenAlong {
         // has too.
         let op = match op {
             Op::Add { ids, .. } => {
-                let known = self.inner.deps.library.songs(ids.clone()).await;
-                let songs = ids.iter().map(|id| known.get(id).cloned().unwrap_or_default()).collect();
+                // A song a search of the host's music found goes as the host
+                // said it; one of ours as our library says.
+                let hits: HashMap<String, Song> = match &*self.inner.mode.lock() {
+                    Mode::Guest(f) => ids.iter().filter_map(|id| f.hits.get(id).map(|s| (id.clone(), s.clone()))).collect(),
+                    _ => HashMap::new(),
+                };
+                let known = self.inner.deps.library.songs(ids.iter().filter(|id| !hits.contains_key(*id)).cloned().collect()).await;
+                let songs = ids.iter().map(|id| hits.get(id).or_else(|| known.get(id)).cloned().unwrap_or_default()).collect();
                 Op::Add { ids, songs }
             }
             other => other,
@@ -2077,7 +2463,32 @@ fn missing_song(s: Option<&Song>) -> MissingSong {
 }
 
 fn queue_view(st: &State) -> Vec<QueuedView> {
-    st.q.iter().map(|q| QueuedView { track_id: q.k.clone(), by: q.by.clone() }).collect()
+    st.q.iter()
+        .map(|q| QueuedView {
+            track_id: q.k.clone(),
+            by: q.by.clone(),
+            title: q.s.as_ref().and_then(|s| s.n.clone()),
+            artist: q.s.as_ref().and_then(|s| s.a.clone()),
+        })
+        .collect()
+}
+
+/// The song playing, from the host's last state and when it arrived here.
+fn session_song(st: &State, arrived_ms: u64) -> Option<SessionSong> {
+    let t = st.t.clone()?;
+    // Where the host was when the state arrived (its stamp when the clocks
+    // agree), so the UI can run the clock on from `at`.
+    let position_ms = target_at(st, LATENCY_MS, arrived_ms);
+    Some(SessionSong {
+        track_id: t,
+        title: st.ts.as_ref().and_then(|s| s.n.clone()),
+        artist: st.ts.as_ref().and_then(|s| s.a.clone()),
+        unreleased: st.ts.as_ref().is_some_and(|s| s.u),
+        position_ms,
+        at: arrived_ms,
+        duration_ms: st.d,
+        playing: st.pl,
+    })
 }
 
 /// Fit the sealed message in the relay's size limit: first drop who the
@@ -2098,5 +2509,21 @@ fn fit(st: &mut State, guests: usize) {
     while size(st) > seal::MAX_BODY && !st.q.is_empty() {
         let keep = st.q.len() / 2;
         st.q.truncate(keep);
+    }
+    // Long names of many people: shorter names, then pictures go.
+    for max in [16, 8] {
+        if size(st) <= seal::MAX_BODY {
+            return;
+        }
+        for p in &mut st.ppl {
+            if p.name.chars().count() > max {
+                p.name = p.name.chars().take(max).collect();
+            }
+        }
+    }
+    if size(st) > seal::MAX_BODY {
+        for p in &mut st.ppl {
+            p.av = None;
+        }
     }
 }
