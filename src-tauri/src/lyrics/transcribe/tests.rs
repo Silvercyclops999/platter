@@ -330,6 +330,7 @@ struct FakeEar {
     ready: AtomicBool,
     says: Mutex<String>,
     fail: AtomicBool,
+    no_room: AtomicBool,
     block: AtomicBool,
     runs: AtomicUsize,
     /// The model and whether the graphics card was asked for.
@@ -351,7 +352,10 @@ impl second::SecondEar for FakeEar {
             return Err(second::SecondError::Cancelled);
         }
         if self.fail.load(Ordering::SeqCst) {
-            return Err(second::SecondError::Failed("no memory".into()));
+            return Err(second::SecondError::Failed("no such thing".into()));
+        }
+        if self.no_room.load(Ordering::SeqCst) {
+            return Err(second::SecondError::NoRoom);
         }
         heard(ask.pieces.len());
         Ok(ask.pieces.iter().map(|_| Some(self.says.lock().clone())).collect())
@@ -1697,6 +1701,54 @@ async fn when_the_second_listener_fails_the_first_ones_words_stand() {
     *f.t.inner.second.off.lock() = None;
     assert!(f.t.redo_old().await > 0);
     until(&f.t, "done better", |s| idle(s) && heard_as(&f, "802") == Some(store::HEARD_SECOND)).await;
+}
+
+#[tokio::test]
+async fn a_song_the_second_listener_always_fails_on_doesnt_keep_the_others_from_theirs() {
+    let f = fx_twice().await;
+    for id in ["801", "802"] {
+        old_transcription(&f, id);
+        f.db.write(|c| store::set_heard(c, id, store::HEARD_BOTH_PIECES)).unwrap();
+    }
+    f.ear.fail.store(true, Ordering::SeqCst);
+    assert_eq!(f.t.redo_old().await, 2);
+    until(&f.t, "the first one", |s| idle(s) && f.events.done.lock().len() == 1).await;
+    assert_eq!((heard_as(&f, "801"), tried_as(&f, "801")), (Some(store::HEARD_BOTH_PIECES), Some(store::HEARD_SECOND)));
+    // The next day.
+    f.ear.fail.store(false, Ordering::SeqCst);
+    *f.t.inner.second.off.lock() = None;
+    assert_eq!(f.t.redo_old().await, 1);
+    until(&f.t, "the other one", |s| idle(s) && heard_as(&f, "802") == Some(store::HEARD_SECOND)).await;
+}
+
+#[tokio::test]
+async fn a_song_there_was_no_memory_for_gets_another_chance() {
+    let f = fx_twice().await;
+    old_transcription(&f, "801");
+    f.db.write(|c| store::set_heard(c, "801", store::HEARD_BOTH_PIECES)).unwrap();
+    f.ear.no_room.store(true, Ordering::SeqCst);
+    assert_eq!(f.t.redo_old().await, 1);
+    until(&f.t, "801", |s| idle(s) && f.events.done.lock().len() == 1).await;
+    f.ear.no_room.store(false, Ordering::SeqCst);
+    *f.t.inner.second.off.lock() = None;
+    assert_eq!(f.t.redo_old().await, 1);
+    until(&f.t, "801 again", |s| idle(s) && heard_as(&f, "801") == Some(store::HEARD_SECOND)).await;
+}
+
+#[tokio::test]
+async fn turning_the_second_listener_off_drops_its_work_and_its_model() {
+    let f = fx_twice().await;
+    for id in ["801", "802"] {
+        old_transcription(&f, id);
+        f.db.write(|c| store::set_heard(c, id, store::HEARD_BOTH_PIECES)).unwrap();
+    }
+    *f.cond.0.lock() = Some(PauseReason::Hours);
+    assert_eq!(f.t.redo_old().await, 2);
+    until(&f.t, "waiting for the night", |s| s.paused == Some(PauseReason::Hours)).await;
+    f.t.set_second(false);
+    assert!(f.t.status().queued <= 1, "only the one already begun");
+    assert!(f.second_models.installed(second::Size::Compact).is_none());
+    assert!(f.voice_models.installed(voice::Voice::Demucs).is_some());
 }
 
 #[tokio::test]

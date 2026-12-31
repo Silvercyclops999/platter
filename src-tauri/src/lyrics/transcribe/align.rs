@@ -78,7 +78,10 @@ pub fn agree(text: &str, heard: &[Segment], end: u32) -> Vec<Segment> {
     }
     let mut at: Vec<Vec<Option<(u32, u32)>>> = phrases.iter().map(|ws| vec![None; ws.len()]).collect();
     let pairs = align(&told, &sung);
-    if pairs.is_empty() {
+    // A few words where a whole verse was heard, and hardly any of them the
+    // same: it lost the thread, and the verse is worth more.
+    let lost = told.len() * 2 < sung.len() && pairs.len() * 4 < sung.len();
+    if pairs.is_empty() || lost {
         return Vec::new();
     }
     for (l, s) in pairs {
@@ -426,6 +429,10 @@ mod tests {
     #[test]
     fn two_listeners_with_nothing_in_common_give_nothing() {
         assert!(agree("red green blue", &[heard("one two three", 0)], 9000).is_empty());
+        // One word in common isn't enough to give up a verse for.
+        let verse = heard("the lanterns on the harbor wall are burning low tonight", 0);
+        assert!(agree("Oh the.", std::slice::from_ref(&verse), 9000).is_empty());
+        assert!(!agree("The lanterns on the wall.", &[verse], 9000).is_empty());
         assert!(agree("", &[heard("one", 0)], 9000).is_empty());
         assert!(agree("one", &[], 9000).is_empty());
     }

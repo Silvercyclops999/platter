@@ -62,6 +62,8 @@ pub struct Ask<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecondError {
     Cancelled,
+    /// Not enough memory free for its model.
+    NoRoom,
     Failed(String),
 }
 
@@ -124,6 +126,7 @@ enum Say {
     On(String),
     Piece(Told),
     Done,
+    NoRoom,
     Failed(String),
 }
 
@@ -159,6 +162,7 @@ fn answers(from: impl Read, pieces: usize, heard: &dyn Fn(usize)) -> Result<Vec<
                 heard(out.len());
             }
             Ok(Say::Done) if out.len() == pieces => return Ok(out),
+            Ok(Say::NoRoom) => return Err(SecondError::NoRoom),
             Ok(Say::Failed(m)) => return Err(SecondError::Failed(m)),
             Ok(Say::Done | Say::Piece(_)) => return Err(SecondError::Failed("the wrong number of pieces came back".into())),
             Err(e) => return Err(SecondError::Failed(format!("an answer made no sense: {e}"))),
@@ -308,6 +312,11 @@ mod tests {
     #[test]
     fn answers_are_read_in_order() {
         assert_eq!(say("{\"on\":\"CPU\"}\n{\"piece\":\"la\"}\n{\"piece\":null}\n\"done\"\n", 2), Ok(vec![Some("la".into()), None]));
+    }
+
+    #[test]
+    fn too_little_memory_is_told_apart() {
+        assert_eq!(say("\"noRoom\"\n", 1), Err(SecondError::NoRoom));
     }
 
     #[test]

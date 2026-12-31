@@ -69,7 +69,7 @@ On a computer with a graphics card, and on a Platter Bridge, a bigger speech mod
 
 A line where the two models heard different things shows in italics, because it may be wrong.
 
-To go back to one, turn off Settings, Library and lyrics, Lyrics transcription, Listen twice for better words.
+To go back to one, turn off Settings, Library and lyrics, Lyrics transcription, Listen twice for better words. The bigger model is deleted then.
 
 ### Sharing transcriptions
 

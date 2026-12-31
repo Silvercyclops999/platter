@@ -51,7 +51,7 @@ mod timing_tests;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -533,7 +533,21 @@ struct PartState {
     /// ([`Transcriber::off`]).
     off: Mutex<Option<Instant>>,
     fetching: AtomicBool,
+    /// Ends the download under way.
+    stop: AtomicBool,
     failed_at: Mutex<Option<Instant>>,
+    /// Failed downloads in a row.
+    failures: AtomicU32,
+}
+
+/// How the second listener did with a song.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Second {
+    /// It heard the song, or there's none to ask.
+    Fine,
+    /// It couldn't run just now, whatever the song.
+    NoRoom,
+    Failed,
 }
 
 /// The transcription queue and model manager. Cheap to clone.
@@ -840,6 +854,9 @@ impl Transcriber {
                 Self::stop_all(&mut st);
                 if let Some(d) = st.download.take() {
                     d.cancel.store(true, Ordering::Relaxed);
+                }
+                for part in [&self.inner.voice, &self.inner.second] {
+                    part.stop.store(true, Ordering::SeqCst);
                 }
             }
             if !changed {
@@ -1640,8 +1657,11 @@ impl Transcriber {
             return Some(p);
         }
         let state = part(&self.inner);
-        let recent = state.failed_at.lock().is_some_and(|t| t.elapsed() < VOICE_RETRY);
+        // Longer and longer between tries: each starts from the beginning.
+        let wait = VOICE_RETRY * (1 << state.failures.load(Ordering::SeqCst).clamp(1, 7) - 1);
+        let recent = state.failed_at.lock().is_some_and(|t| t.elapsed() < wait);
         if !recent && !state.fetching.swap(true, Ordering::SeqCst) {
+            state.stop.store(false, Ordering::SeqCst);
             let (me, models, fetch) = (self.clone(), models.clone(), self.inner.deps.fetch.clone());
             tokio::spawn(async move {
                 /// Clears `fetching` however the download ends.
@@ -1653,12 +1673,17 @@ impl Transcriber {
                 }
                 let me = Done(me, part);
                 tracing::info!("downloading the {what} model");
-                let never = AtomicBool::new(false);
-                match models.download(kind, &*fetch, &never, &|_, _| {}).await {
-                    Ok(_) => tracing::info!("the {what} model is ready"),
+                let state = part(&me.0.inner);
+                match models.download(kind, &*fetch, &state.stop, &|_, _| {}).await {
+                    Ok(_) => {
+                        state.failures.store(0, Ordering::SeqCst);
+                        tracing::info!("the {what} model is ready");
+                    }
+                    Err(model::DownloadError::Cancelled) => tracing::info!("the {what} model isn't wanted any more"),
                     Err(e) => {
                         tracing::warn!("the {what} model didn't download: {e:?}");
-                        *part(&me.0.inner).failed_at.lock() = Some(Instant::now());
+                        state.failures.fetch_add(1, Ordering::SeqCst);
+                        *state.failed_at.lock() = Some(Instant::now());
                     }
                 }
             });
@@ -2025,7 +2050,7 @@ impl Transcriber {
             });
             self.setup().hints(kind, song.as_ref().map(|s| s.0.as_str()), song.as_ref().and_then(|s| s.1.as_deref()))
         };
-        let (segments, whole) = match self.listen(&id, &model_path, kind, &heard_as, threads, hints, second.as_deref(), cancel).await {
+        let (segments, how) = match self.listen(&id, &model_path, kind, &heard_as, threads, hints, second.as_deref(), cancel).await {
             Ok(s) => s,
             Err(o) => {
                 // Stopped for a song asked for: keep the audio for later.
@@ -2039,9 +2064,22 @@ impl Transcriber {
                 return o;
             }
         };
-        // The second listener let it down: noted as tried, saved as what it is.
-        let heard = if whole { heard } else { store::heard_now(kind, heard_as.best, false) };
-        self.finish_song(job, kind, segments, seconds, started, threads, heard, cancel).await
+        // The second listener let it down: saved as what it is.
+        let heard = if how == Second::Fine { heard } else { store::heard_now(kind, heard_as.best, false) };
+        if let Some(r) = self.inner.st.lock().current.as_mut() {
+            r.heard = Some(heard);
+        }
+        let outcome = self.finish_song(job, kind, segments, seconds, started, threads, heard, cancel).await;
+        // It failed on a song done again for its words: that song had its
+        // chance, else it would come first every time and keep the others
+        // from theirs.
+        if how == Second::Failed && job.redo && job.batch && matches!(outcome, Outcome::Done) {
+            let best = store::heard_now(kind, heard_as.best, true);
+            if let Err(e) = d.db.write_async(move |c| store::set_tried(c, &id, model_name(kind), best)).await {
+                tracing::warn!("a song the second listener failed on wasn't noted: {e}");
+            }
+        }
+        outcome
     }
 
     /// The song's words. With the voice apart, both the voice and the whole
@@ -2049,7 +2087,7 @@ impl Transcriber {
     /// piece keeps the better hearing. The mix alone is heard the way that
     /// suits the model ([`ModelKind::mix_in_pieces`]). Lines found where the voice was quiet
     /// and unsure ones are left out. With a `second` listener's model, the
-    /// words are its own in the end; false when that didn't work out.
+    /// words are its own in the end, when that works out.
     #[allow(clippy::too_many_arguments)]
     async fn listen(
         &self,
@@ -2061,7 +2099,7 @@ impl Transcriber {
         mut hints: engine::Hints,
         second: Option<&std::path::Path>,
         cancel: &Stop,
-    ) -> Result<(Vec<lines::Segment>, bool), Outcome> {
+    ) -> Result<(Vec<lines::Segment>, Second), Outcome> {
         if heard.voiced || kind.mix_in_pieces() {
             hints.pieces = pieces::cut(&heard.pcm);
             hints.words_only = true;
@@ -2069,24 +2107,29 @@ impl Transcriber {
         }
         let Some(mix) = heard.mix.as_ref().filter(|_| heard.voiced) else {
             let all = self.recognize(id, model_path, kind, &heard.pcm, threads, &hints, cancel, (0, 100)).await?;
-            return Ok((lines::keep_sure(all, &hints.prompt), true));
+            return Ok((lines::keep_sure(all, &hints.prompt), Second::Fine));
         };
         let end = if second.is_some() { SECOND_FROM } else { 100 };
         let half = VOICE_SHARE + (end - VOICE_SHARE) / 2;
         let voice = self.recognize(id, model_path, kind, &heard.pcm, threads, &hints, cancel, (VOICE_SHARE, half)).await?;
         let whole = self.recognize(id, model_path, kind, mix, threads, &hints, cancel, (half, end)).await?;
         let first = pieces::both(&hints.pieces, &heard.pcm, voice, whole, &hints.prompt);
-        let Some(model) = second.filter(|_| !first.is_empty()) else { return Ok((first, true)) };
+        let Some(model) = second.filter(|_| !first.is_empty()) else { return Ok((first, Second::Fine)) };
         match self.second_words(model, mix, &hints.pieces, threads, cancel).await {
             Ok(told) => {
                 let quiet = quiet::spans(&heard.pcm);
-                Ok((quiet::drop_made_up(second::agree(&hints.pieces, first, &told), &quiet), true))
+                Ok((quiet::drop_made_up(second::agree(&hints.pieces, first, &told), &quiet), Second::Fine))
             }
             Err(second::SecondError::Cancelled) => Err(Outcome::Cancelled),
             Err(second::SecondError::Failed(m)) => {
                 tracing::warn!("the second listener didn't work, the first one's words are used: {m}");
                 self.second_went_wrong();
-                Ok((first, false))
+                Ok((first, Second::Failed))
+            }
+            Err(second::SecondError::NoRoom) => {
+                tracing::info!("not enough memory free for the second listener, the first one's words are used");
+                self.second_went_wrong();
+                Ok((first, Second::NoRoom))
             }
         }
     }
@@ -2119,10 +2162,27 @@ impl Transcriber {
         res
     }
 
-    /// Whether the second listener is used where there is one.
+    /// Whether the second listener is used where there is one. Off, its
+    /// model goes: it's big, and comes back by itself.
     pub fn set_second(&self, on: bool) {
         let was_off = std::mem::replace(&mut self.inner.st.lock().second_off, !on);
-        if on && was_off {
+        if !on {
+            self.inner.second.stop.store(true, Ordering::SeqCst);
+            if !was_off {
+                self.drop_better();
+            }
+            // Both sizes: which one it is here isn't known until the
+            // graphics card is.
+            for size in [second::Size::Full, second::Size::Compact] {
+                if let Some(s) = &self.inner.deps.second
+                    && s.models.installed(size).is_some()
+                    && let Err(e) = s.models.delete(size)
+                {
+                    // In use for a song: it goes when Platter next starts.
+                    tracing::info!("the second listener's model is still there: {e}");
+                }
+            }
+        } else if was_off {
             self.inner.wake.notify_one();
         }
     }
@@ -2131,6 +2191,11 @@ impl Transcriber {
     /// queued only for its words wait too: they stay due.
     fn second_went_wrong(&self) {
         *self.inner.second.off.lock() = Some(Instant::now());
+        self.drop_better();
+    }
+
+    /// Takes the songs queued only to be done better out again.
+    fn drop_better(&self) {
         let mut st = self.inner.st.lock();
         let before = st.queue.len();
         st.queue.retain(|j| !(j.redo && j.batch && j.better_only));
@@ -2278,7 +2343,7 @@ impl Transcriber {
                         // voice off for every other song each time.
                         if job.batch
                             && let Some(r) = self.inner.st.lock().current.as_mut() {
-                            r.heard = Some(store::heard_now(r.job.model, true, false));
+                            r.heard = Some(store::heard_now(r.job.model, true, self.setup().second.is_some()));
                         }
                         return Err(Outcome::Skipped);
                     }

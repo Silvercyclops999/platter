@@ -41,7 +41,22 @@ enum Say {
     /// The next piece's words. None: it couldn't be heard to its end.
     Piece(Option<String>),
     Done,
+    /// The computer is short of memory for the model.
+    NoRoom,
     Failed(String),
+}
+
+/// Why it gave up.
+#[derive(Debug, PartialEq)]
+enum Trouble {
+    NoRoom,
+    Other(String),
+}
+
+impl From<String> for Trouble {
+    fn from(e: String) -> Self {
+        Self::Other(e)
+    }
 }
 
 fn say(out: &mut impl Write, s: &Say) -> io::Result<()> {
@@ -113,12 +128,12 @@ fn fits(model: u64, free: Option<u64>) -> bool {
     free.is_none_or(|f| f >= model + ROOM)
 }
 
-fn hear(ask: &Ask, pcm: &[f32], out: &mut impl Write) -> Result<(), String> {
+fn hear(ask: &Ask, pcm: &[f32], out: &mut impl Write) -> Result<(), Trouble> {
     // On a graphics card the model lives in the card's memory.
     if !ask.gpu {
         let size = std::fs::metadata(&ask.model).map_err(|e| format!("its model can't be read: {e}"))?.len();
         if !fits(size, free_memory()) {
-            return Err("not enough memory free".into());
+            return Err(Trouble::NoRoom);
         }
     }
     let model = load(ask)?;
@@ -134,7 +149,7 @@ fn hear(ask: &Ask, pcm: &[f32], out: &mut impl Write) -> Result<(), String> {
                 eprintln!("a piece was skipped: {e}");
                 None
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.to_string().into()),
         };
         say(out, &Say::Piece(words)).map_err(told)?;
     }
@@ -163,9 +178,25 @@ fn end_with_platter() {
     });
 }
 
+/// Where the answers go. The libraries under this may print to standard
+/// output too: from here on that ends up with the errors.
+fn answers() -> Box<dyn Write> {
+    #[cfg(unix)]
+    // SAFETY: plain descriptor calls on this process's own outputs; the
+    // duplicate is owned by the File from here on.
+    unsafe {
+        use std::os::fd::FromRawFd;
+        let fd = libc::dup(1);
+        if fd >= 0 && libc::dup2(2, 1) >= 0 {
+            return Box::new(std::fs::File::from_raw_fd(fd));
+        }
+    }
+    Box::new(io::stdout())
+}
+
 fn main() {
-    let mut out = io::stdout().lock();
-    let song = read(&mut io::stdin().lock());
+    let mut out = answers();
+    let song = read(&mut io::stdin().lock()).map_err(Trouble::from);
     let res = song.and_then(|(ask, pcm)| {
         end_with_platter();
         step_back(ask.lowest);
@@ -173,7 +204,8 @@ fn main() {
     });
     let last = match res {
         Ok(()) => Say::Done,
-        Err(e) => Say::Failed(e),
+        Err(Trouble::NoRoom) => Say::NoRoom,
+        Err(Trouble::Other(e)) => Say::Failed(e),
     };
     // Platter may be gone already: nobody left to tell.
     let _ = say(&mut out, &last);
