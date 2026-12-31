@@ -1,9 +1,10 @@
 name: ios-widgets
 
-# Builds the iPhone widgets, the Apple Watch app and the app's Swift side,
-# and then the whole app for the simulator with both inside, so a break
-# shows up here instead of on the next phone build. Nothing is signed. The
-# watch app's pictures (made-up songs) are kept as a build artifact.
+# Builds the iPhone widgets (with the card in the car), the Apple Watch app
+# and the app's Swift side, and then the whole app for the simulator with
+# both inside, so a break shows up here instead of on the next phone build.
+# Nothing is signed. The watch app's pictures (made-up songs) are kept as a
+# build artifact.
 on:
   push:
     branches: [main, "check/**"]
@@ -12,6 +13,7 @@ on:
       - "scripts/ios-widgets.mjs"
       - "src-tauri/src/platform/widgets.rs"
       - "src-tauri/src/platform/ios_widgets.rs"
+      - "src-tauri/src/platform/widget_words.rs"
       - "src-tauri/src/platform/apple_watch.rs"
       - "src-tauri/src/platform/apple_watch_ios.rs"
       - "scripts/ios-watch.mjs"
@@ -24,6 +26,7 @@ on:
       - "scripts/ios-widgets.mjs"
       - "src-tauri/src/platform/widgets.rs"
       - "src-tauri/src/platform/ios_widgets.rs"
+      - "src-tauri/src/platform/widget_words.rs"
       - "src-tauri/src/platform/apple_watch.rs"
       - "src-tauri/src/platform/apple_watch_ios.rs"
       - "scripts/ios-watch.mjs"
@@ -55,6 +58,10 @@ jobs:
         with:
           workspaces: src-tauri
           key: ios-sim
+      - name: The words' line rule
+        run: |
+          swiftc src-tauri/ios/Shared/WordsSnapshot.swift src-tauri/ios/Tests/main.swift -o "$RUNNER_TEMP/words-tests"
+          "$RUNNER_TEMP/words-tests"
       - run: npm ci
       - run: xcodebuild -version
       - run: brew install xcodegen
@@ -140,6 +147,8 @@ jobs:
           nm "$app/Platter" 2>/dev/null | grep -q platter_widget_command || nm "$app/Platter.debug.dylib" | grep -q platter_widget_command
           # The bridge the Rust core looks up by name is there.
           strings "$app/Platter"* | grep -q PlatterWidgetsBridge
+          # The card with the song's words can start.
+          /usr/libexec/PlistBuddy -c "Print :NSSupportsLiveActivities" "$app/Info.plist" | grep -qx true
       - name: The watch app is inside the app, with the app's version
         run: |
           app=$(find src-tauri/gen/apple/build -name "Platter.app" -type d | head -1)

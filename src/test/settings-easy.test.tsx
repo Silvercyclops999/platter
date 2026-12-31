@@ -110,6 +110,7 @@ const SHOWN_WHEN: Record<string, string> = {
   phoneWidgetSong: "the phone layout (phone.test.tsx)",
   carplayResume: "the phone layout (phone.test.tsx)",
   carplayOfflineDownloads: "the phone layout (phone.test.tsx)",
+  carplayWords: "the phone layout (phone.test.tsx)",
   siriDislikeHides: "the phone layout (phone.test.tsx)",
   streamingRecheck: "the account import source turned on (account-import.test.tsx)",
   streamingLiked: "the account import source turned on (account-import.test.tsx)",

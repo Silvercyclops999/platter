@@ -7,7 +7,8 @@
 //
 // What it does: writes platter-widgets.yml next to project.yml, adds it to
 // project.yml's include list, and runs xcodegen. The extra spec adds the
-// widget extension (src-tauri/ios/Widgets), the app's Swift side
+// widget extension (src-tauri/ios/Widgets, which also draws the card with
+// the song's words that CarPlay shows), the app's Swift side
 // (src-tauri/ios/App), the files both share (src-tauri/ios/Shared), and the
 // App Group both need to share what's playing. The app's entitlements keep
 // everything already in them (CarPlay, Siri).
@@ -104,7 +105,12 @@ const extra = {
       platform: "iOS",
       deploymentTarget: "18.0",
       sources: [{ path: `${IOS}/Shared` }, { path: `${IOS}/Widgets` }],
-      dependencies: [{ sdk: "WidgetKit.framework" }, { sdk: "SwiftUI.framework" }, { sdk: "AppIntents.framework" }],
+      dependencies: [
+        { sdk: "WidgetKit.framework" },
+        { sdk: "SwiftUI.framework" },
+        { sdk: "AppIntents.framework" },
+        { sdk: "ActivityKit.framework" },
+      ],
       info: {
         path: "PlatterWidgets/Info.plist",
         properties: {

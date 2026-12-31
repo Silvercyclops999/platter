@@ -949,6 +949,9 @@ export interface ToastEvent {
 export type StreamQuality = "original" | "320" | "256" | "192" | "128";
 /** Phone streaming over mobile data: auto keeps lossless files under 1.5 Mbps, else 320 kbps. */
 export type MobileQuality = "auto" | StreamQuality;
+
+/** When the phone shows the playing song's words as a card in the car: only while CarPlay is connected, also on the Lock Screen, or never. */
+export type CarWords = "car" | "always" | "off";
 /** How many recently played songs a phone may keep for offline play (0 is off). */
 export const PHONE_KEEP_RECENT_CHOICES = [0, 25, 50, 100, 250, 500] as const;
 export type PopularSource = "global" | "myPlays";
@@ -1250,6 +1253,8 @@ export interface Settings {
   carplayResume: boolean;
   /** CarPlay: with no signal, lists show only what's downloaded. This device only. */
   carplayOfflineDownloads: boolean;
+  /** CarPlay: the playing song's words as a card on the car's screen. This device only. */
+  carplayWords: CarWords;
   /** Telling Siri "I don't like this song" also hides it (off: only skips). Synced. */
   siriDislikeHides: boolean;
   /** A tap or click on the cover in now playing opens the visualizer. Synced. */
@@ -1964,6 +1969,7 @@ export const DEFAULT_SETTINGS: Settings = {
   phoneWidgetSong: true,
   carplayResume: true,
   carplayOfflineDownloads: true,
+  carplayWords: "car",
   siriDislikeHides: true,
   visualizerCoverTap: true,
   visualizerStyle: "grooves",

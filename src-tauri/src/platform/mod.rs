@@ -47,6 +47,8 @@ pub mod apple_watch;
 #[cfg(target_os = "ios")]
 pub mod apple_watch_ios;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub mod widget_words;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub mod widgets;
 
 use std::path::PathBuf;
@@ -76,11 +78,13 @@ pub struct PlatformSettings {
     pub go_offline: bool,
     /// The iPhone's widgets show the song and cover (off: just the buttons).
     pub widget_song: bool,
+    /// When the iPhone shows the song's words as a card in the car.
+    pub car_words: crate::settings::CarWords,
 }
 
 impl Default for PlatformSettings {
     fn default() -> Self {
-        Self { media_keys: true, media_session: true, close_to_tray: false, launch_at_login: false, go_offline: false, widget_song: true }
+        Self { media_keys: true, media_session: true, close_to_tray: false, launch_at_login: false, go_offline: false, widget_song: true, car_words: crate::settings::CarWords::Car }
     }
 }
 
@@ -144,6 +148,28 @@ enum Msg {
     Position(PositionPayload),
     Settings(PlatformSettings),
     Cover(String, PathBuf),
+    /// A song's words, looked up for the phone's words widget and card.
+    #[cfg_attr(not(mobile), allow(dead_code))]
+    Words(String, widget_words::Words),
+    /// Some song's words changed (None: maybe any song's).
+    #[cfg_attr(not(mobile), allow(dead_code))]
+    WordsChanged(Option<String>),
+}
+
+/// The iPhone's widgets and the card in the car, fed by the media worker.
+struct PhoneWidgets {
+    widgets: Option<widgets::Feed>,
+    words: Option<widget_words::WordsFeed>,
+    /// Looks up a song's words; the answer comes back as [`Msg::Words`].
+    look_words: Box<dyn Fn(String) + Send>,
+    widget_song: bool,
+    car_words: crate::settings::CarWords,
+}
+
+impl PhoneWidgets {
+    fn any(&self) -> bool {
+        self.widgets.is_some() || self.words.is_some()
+    }
 }
 
 /// An [`EventSink`] that passes everything to the UI's sink and copies
@@ -279,7 +305,7 @@ impl Platform {
         let set_keys = move |on: bool| keys::apply(&keys_app, on, keys_cmd.clone());
         let _ = std::thread::Builder::new()
             .name("platter-media".into())
-            .spawn(move || run_worker(controller, rx, worker_tx, art, cover_dir, rt, set_keys, db, None, false));
+            .spawn(move || run_worker(controller, rx, worker_tx, art, cover_dir, rt, set_keys, db, None));
 
         // Seed the worker with the restored queue (the player doesn't emit
         // until something changes).
@@ -402,12 +428,34 @@ impl Platform {
             .name("platter-media".into())
             .spawn({
                 // Known before the first song, so a hidden song is never written.
-                let widget_song = switches.get().widget_song;
+                let first = switches.get();
+                let look_words = words_lookup(app, tx.clone());
                 move || {
-                    let feed = widgets::Feed::on_this_device();
-                    run_worker(controller, rx, worker_tx, art, cover_dir, rt, |_| {}, db, feed, widget_song)
+                    let phone = PhoneWidgets {
+                        widgets: widgets::Feed::on_this_device(),
+                        words: widget_words::WordsFeed::on_this_device(),
+                        look_words,
+                        widget_song: first.widget_song,
+                        car_words: first.car_words,
+                    };
+                    run_worker(controller, rx, worker_tx, art, cover_dir, rt, |_| {}, db, Some(phone))
                 }
             });
+        // A song's words changed: the words widget and card look again.
+        {
+            use tauri::Listener;
+            let t = tx.clone();
+            app.listen(crate::lyrics::commands::EV_CHECKED, move |e| {
+                let id = serde_json::from_str::<serde_json::Value>(e.payload())
+                    .ok()
+                    .and_then(|v| v["trackId"].as_str().map(str::to_owned));
+                let _ = t.send(Msg::WordsChanged(id));
+            });
+            let t = tx.clone();
+            app.listen(crate::lyrics::commands::EV_CHOICES, move |_| {
+                let _ = t.send(Msg::WordsChanged(None));
+            });
+        }
         {
             let tx = tx.clone();
             tauri::async_runtime::spawn(async move {
@@ -445,13 +493,12 @@ fn run_worker(
     rt: tauri::async_runtime::RuntimeHandle,
     set_keys: impl Fn(bool),
     db: DbHandle,
-    mut widgets: Option<widgets::Feed>,
-    mut widget_song: bool,
+    mut phone: Option<PhoneWidgets>,
 ) {
     loop {
         // With widgets, a short wait, so changes held back by fast skipping
         // still get written when the player goes quiet.
-        let msg = if widgets.is_some() {
+        let msg = if phone.as_ref().is_some_and(PhoneWidgets::any) {
             match rx.recv_timeout(std::time::Duration::from_secs(1)) {
                 Ok(m) => Some(m),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -465,8 +512,16 @@ fn run_worker(
         };
         let at = Instant::now();
         let Some(msg) = msg else {
-            if let Some(w) = widgets.as_mut() {
-                w.tick(at);
+            if let Some(p) = phone.as_mut() {
+                if let Some(w) = p.widgets.as_mut() {
+                    w.tick(at);
+                }
+                if let Some(w) = p.words.as_mut() {
+                    w.tick(at);
+                    if let Some(id) = w.wants_lookup(at) {
+                        (p.look_words)(id);
+                    }
+                }
             }
             continue;
         };
@@ -499,7 +554,10 @@ fn run_worker(
             }
             Msg::Position(p) => c.on_position(&p, at),
             Msg::Settings(s) => {
-                widget_song = s.widget_song;
+                if let Some(p) = phone.as_mut() {
+                    p.widget_song = s.widget_song;
+                    p.car_words = s.car_words;
+                }
                 c.set_enabled(s.media_session);
                 #[cfg(desktop)]
                 set_keys(keys::wants_shortcuts(&s, c.is_attached()));
@@ -507,11 +565,53 @@ fn run_worker(
                 set_keys(false);
             }
             Msg::Cover(id, path) => c.on_cover(&id, path),
+            Msg::Words(id, words) => {
+                if let Some(w) = phone.as_mut().and_then(|p| p.words.as_mut()) {
+                    w.set_words(&id, words, at);
+                }
+            }
+            Msg::WordsChanged(id) => {
+                if let Some(w) = phone.as_mut().and_then(|p| p.words.as_mut()) {
+                    w.words_changed(id.as_deref());
+                }
+            }
         }
-        if let Some(w) = widgets.as_mut() {
-            w.update(c.now(), c.playback(), widget_song, std::time::SystemTime::now(), at);
+        if let Some(p) = phone.as_mut() {
+            let wall = std::time::SystemTime::now();
+            if let Some(w) = p.widgets.as_mut() {
+                w.update(c.now(), c.playback(), p.widget_song, wall, at);
+            }
+            if let Some(w) = p.words.as_mut() {
+                let song = c.track_id().zip(c.now());
+                w.update(song, c.playback(), p.widget_song, p.car_words, wall, at);
+                if let Some(id) = w.wants_lookup(at) {
+                    (p.look_words)(id);
+                }
+            }
         }
     }
+}
+
+/// Looks up a song's words as the lyrics view would show them, off the
+/// worker's thread. A service not ready yet sends nothing: the feed asks
+/// again later.
+#[cfg(mobile)]
+fn words_lookup<R: Runtime>(app: &AppHandle<R>, tx: mpsc::Sender<Msg>) -> Box<dyn Fn(String) + Send> {
+    let app = app.clone();
+    Box::new(move |id: String| {
+        let (app, tx) = (app.clone(), tx.clone());
+        tauri::async_runtime::spawn(async move {
+            let Some(lyrics) = app.try_state::<crate::lyrics::LyricsService>() else { return };
+            let words = match lyrics.shown(&id).await {
+                Ok(s) => widget_words::Words::from_shown(s.as_ref()),
+                Err(e) => {
+                    tracing::debug!("widgets: no words for the playing song: {e}");
+                    widget_words::Words::None
+                }
+            };
+            let _ = tx.send(Msg::Words(id, words));
+        });
+    })
 }
 
 /// Creates the real session on the main thread (where the window lives) and
