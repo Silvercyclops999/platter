@@ -72,6 +72,7 @@ define_class!(
             if let Some(seen) = SEEN.lock().as_mut() {
                 seen.remove(&key);
             }
+            forget(service);
         }
 
         #[unsafe(method(netServiceDidResolveAddress:))]
@@ -81,9 +82,28 @@ define_class!(
             if let Some((key, a)) = answer {
                 SEEN.lock().get_or_insert_with(HashMap::new).insert(key, a);
             }
+            forget(service);
+        }
+
+        #[unsafe(method(netService:didNotResolve:))]
+        fn not_resolved(&self, service: &AnyObject, _errors: &AnyObject) {
+            forget(service);
         }
     }
 );
+
+/// Let go of a service once Bonjour is done with it. Later on the main
+/// queue, so it isn't released inside its own callback.
+fn forget(service: &AnyObject) {
+    let ptr = service as *const AnyObject as usize;
+    DispatchQueue::main().exec_async(move || {
+        LIVE.with(|l| {
+            if let Some(live) = l.borrow_mut().as_mut() {
+                live.resolving.retain(|r| &**r as *const AnyObject as usize != ptr);
+            }
+        });
+    });
+}
 
 unsafe fn service_name(service: &AnyObject) -> String {
     let name: *mut NSString = unsafe { msg_send![service, name] };
@@ -187,7 +207,7 @@ impl crate::remote::dlna::Hints for BonjourSonos {
         }
         seen_of(crate::remote::dlna::SONOS_SERVICE)
             .into_iter()
-            .filter_map(|a| a.addrs.iter().find(|ip| ip.is_ipv4()).or_else(|| a.addrs.first()).copied())
+            .filter_map(|a| a.addrs.iter().find(|ip| crate::remote::dlna::hint_allowed(ip)).copied())
             .collect()
     }
 }
