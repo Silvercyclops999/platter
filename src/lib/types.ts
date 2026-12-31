@@ -206,6 +206,8 @@ export interface ServerInfo {
   online: boolean;
   version?: string | null;
   connection?: ConnectionKind | null;
+  /** Whether it has a music library, once Platter has looked (choosing a server after sign-in). */
+  hasMusic?: boolean;
 }
 
 /** A music library on one of the account's servers (Settings, Library and lyrics). */
@@ -251,6 +253,10 @@ export interface AuthStatus {
   needsServerPick: boolean;
   /** Plex rejected the saved sign-in: keep the app open with a sign-in banner. */
   reauthRequired?: boolean;
+  /** Signed in with nothing to connect to: no Plex server on the account, or plex.tv didn't answer yet. */
+  problem?: "noServers" | "noServerList";
+  /** Why the last sign-in didn't finish, in plain words, until the next try. */
+  signInError?: string;
 }
 
 /** One Plex Home user (home_users). */
@@ -278,6 +284,8 @@ export interface PinInfo {
   code: string;
   authUrl: string;
   expiresAt: number;
+  /** False when the browser couldn't be opened: the link has to be opened by hand. */
+  opened?: boolean;
 }
 
 // ---------------------------------------------------------------- library

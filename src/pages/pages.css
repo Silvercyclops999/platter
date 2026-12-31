@@ -607,6 +607,7 @@
 .welcome__pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); animation: pulse 1.4s ease-in-out infinite; }
 .welcome__actions { display: flex; gap: var(--space-2); }
 .welcome__error { color: var(--color-error); }
+.welcome__steps { margin: 0; padding-left: var(--space-6); text-align: left; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: var(--space-2); max-width: 440px; }
 .server-list { list-style: none; padding: 0; margin: 0; width: 100%; display: flex; flex-direction: column; gap: var(--space-2); }
 .server-item {
   display: flex;
@@ -621,7 +622,9 @@
 }
 .server-item:hover:not(:disabled) { background: var(--color-bg-overlay); }
 .server-item:disabled { opacity: 0.5; cursor: default; }
-.server-item__name { flex: 1; font-weight: var(--font-weight-semibold); }
+.server-item__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: left; }
+.server-item__name { font-weight: var(--font-weight-semibold); }
+.server-item__note { font-size: var(--font-size-sm); color: var(--color-text-muted); }
 .server-item__state { font-size: var(--font-size-sm); color: var(--color-text-muted); }
 .server-item__state.is-online { color: var(--color-success); }
 
@@ -637,3 +640,17 @@
 .load-error__title { margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); color: var(--color-text-primary); }
 .load-error__why { margin: 0; max-width: 60ch; color: var(--color-text-secondary); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 .load-error__actions { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
+
+/* Home before the library has ever arrived (first sync, or the server out of reach). */
+.first-run__progress { width: min(360px, 100%); margin-top: var(--space-2); }
+.first-run__bar { display: block; width: 100%; height: 6px; border: 0; border-radius: var(--radius-pill); background: var(--color-state-selected); overflow: hidden; appearance: none; }
+.first-run__bar::-webkit-progress-bar { background: var(--color-state-selected); }
+.first-run__bar::-webkit-progress-value { background: var(--color-accent); border-radius: var(--radius-pill); transition: width var(--motion-medium) var(--motion-easing); }
+.first-run__bar::-moz-progress-bar { background: var(--color-accent); border-radius: var(--radius-pill); }
+.first-run__count { margin: var(--space-2) 0 0; font-size: var(--font-size-sm); color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.first-run__steps { margin: var(--space-2) 0 0; padding-left: var(--space-6); max-width: 440px; text-align: left; display: flex; flex-direction: column; gap: var(--space-2); color: var(--color-text-secondary); }
+.first-run__spin { animation: first-run-spin 2.4s linear infinite; }
+@keyframes first-run-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .first-run__spin { animation: none; }
+}

@@ -1825,6 +1825,7 @@ pub fn run() {
             plex::commands::auth_sign_out,
             plex::commands::servers_list,
             plex::commands::server_select,
+            plex::commands::server_check_now,
             plex::commands::health,
             plex::commands::open_local_network_settings,
             plex::commands::home_users,
