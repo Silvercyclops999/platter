@@ -94,6 +94,8 @@ pub trait Courier: Send + Sync {
     /// Whether that Bridge is linked and only left out of [`Self::sides`]
     /// because the server in use now isn't this user's.
     fn hidden(&self, link: &str) -> bool;
+    /// Whether some linked Bridge is left out of [`Self::sides`] that way.
+    fn hiding(&self) -> bool;
     fn sides(&self) -> Vec<Side>;
     async fn ask(&self, link: &str, ask: Request) -> Result<Value, Miss>;
     /// What a Bridge just answered about holding the account, ahead of its
@@ -238,7 +240,10 @@ impl AtServer {
     /// Everything there is to do now: finish or start a handover, and take
     /// the follows the Bridge found.
     pub async fn keep_up(&self) {
-        if !self.0.d.courier.known() {
+        // On a server that isn't this user's, the Bridges are only out of
+        // sight: one holding the account still does, and the data download
+        // here mustn't start counting again.
+        if !self.0.d.courier.known() || self.0.d.courier.hiding() {
             return;
         }
         self.set_away(self.holder().is_some() || self.pending().is_some());
