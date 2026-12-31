@@ -95,7 +95,7 @@ async fn until(rx: &mut UnboundedReceiver<EngineEvent>, stop: impl Fn(&EngineEve
 }
 
 fn drained(e: &EngineEvent) -> bool {
-    matches!(e, EngineEvent::Drained)
+    matches!(e, EngineEvent::Drained { .. })
 }
 
 async fn wait_for(what: &str, f: impl Fn() -> bool) {
