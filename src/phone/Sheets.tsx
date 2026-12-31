@@ -8,6 +8,7 @@ import {
   ArrowDownToLine,
   ArrowUpDown,
   CircleSlash,
+  CirclePlus,
   Bookmark,
   Check,
   Disc3,
@@ -67,6 +68,7 @@ import { useToasts } from "../stores/toasts";
 import { deleteSmartPlaylist, newSmartPlaylist } from "../stores/curate";
 import { SheetFrame, SheetLeaving, tap } from "./bits";
 import { TurnSheet } from "./TurnSheet";
+import { AddSongsSheet } from "./AddSongsSheet";
 import { FADE_MS, reduced } from "./motion";
 import { DeviceSheet } from "./DeviceSheet";
 import { SignalSheet } from "./SignalSheet";
@@ -154,6 +156,8 @@ const SheetFor = memo(function SheetFor({ sheet }: { sheet: Sheet }) {
       return <ArtistSheet artist={sheet.artist} />;
     case "addTo":
       return <AddToSheet track={sheet.track} />;
+    case "addSongs":
+      return <AddSongsSheet playlist={sheet.playlist} />;
     case "versions":
       return <VersionsSheet track={sheet.track} />;
     case "librarySort":
@@ -941,6 +945,7 @@ function PlaylistSheet({ playlist, onReorder }: { playlist: Playlist; onReorder?
   const items: Action[] = [
     ...(plex ? [downloadAction(dl, { kind: "playlist", id: playlist.id, title: playlist.title }, act)] : []),
     { label: "Add to queue", icon: ListEnd, run: act(() => queueList(playlist)) },
+    ...(plex && !playlist.smart ? [{ label: "Add songs", icon: CirclePlus, run: act(() => phone.push({ kind: "addSongs", playlist })) }] : []),
     ...(onReorder ? [{ label: "Change the order", icon: ArrowUpDown, run: act(onReorder) }] : []),
     ...(own && !playlist.smart ? [{ label: "Edit name and description", icon: Pencil, run: act(() => editDetails(playlist)) }] : []),
     ...(plex ? [{ label: "Share", icon: Share, run: act(() => openShareCard({ kind: "playlist", id: playlist.id, title: playlist.title, thumb: playlist.thumb })) }] : []),

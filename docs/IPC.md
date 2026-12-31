@@ -905,7 +905,7 @@ analysed.
 
 `LinkFind = { kind: "song"|"album"|"artist", title, artist, query }` (`query`: the lead artist and the title without featured artists or edition notes, for Search)
 
-`DeepLinkOpen = { status: "open"|"notInLibrary"|"invalid", kind?, id?, albumId?, atSeconds?, join? }` (`join`: a listening session invite to pass to `listen_join`)
+`DeepLinkOpen = { status: "open"|"notInLibrary"|"invalid", kind?, id?, albumId?, atSeconds?, join?, search? }` (`join`: a listening session invite to pass to `listen_join`; `search`: the music link or words an open link carries, for Search)
 
 `appLink` is a `platter://` link: `platter://<song|album|artist|playlist>/<id>`,
 plus `?t=<seconds>` for a song when `atSeconds` is given, and `s=<tag>`, eight
@@ -938,6 +938,13 @@ Opening a `platter://` link (the OS starts or focuses Platter with it) is
 resolved in the core, kept until the UI takes it with `deep_link_take`, and
 announced with event `deeplink://open` (no payload). A song opens its album;
 with `atSeconds`, the player seeks there once when that song starts playing.
+
+`platter://open?url=<link>` hands a music link from another app to Search, the
+same way pasting it does. The phone's Share menu can send one through a
+shortcut. The url runs to the end of the link, so one that wasn't encoded
+keeps its own `&` parts; `?text=<words>` searches for words instead. Line breaks
+become spaces, up to 2000 characters. The iPhone app registers the `platter`
+scheme too, so these links and shared `platter://` links open it.
 
 ## Share cards
 | Command | Args | Returns |

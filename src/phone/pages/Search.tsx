@@ -64,6 +64,12 @@ export function PhoneSearch() {
   const route = useRouter((s) => s.entries[s.index].route);
   const initial = route.name === "search" ? (route.query ?? "") : "";
   const [query, setQuery] = useState(initial);
+  // Opened again with other words (a link from another app, say): show those.
+  useEffect(() => {
+    if (route.name === "search" && route.query && route.query !== query.trim()) setQuery(route.query);
+    // Only a new route brings new words; typing must not be undone here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route]);
   const [res, setRes] = useState<SearchResults | null>(null);
   const [recents, setRecents] = useState<SearchHit[] | null>(null);
   const [kind, setKind] = useState<SearchKind>("all");
