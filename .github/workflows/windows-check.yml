@@ -94,9 +94,7 @@ jobs:
           "probe: $out"
           if ($LASTEXITCODE -ne 0) { throw "the probe failed" }
       # The second listener, as the release bundles it: it starts, and says
-      # so when its model isn't there. (It needs the Vulkan loader, which
-      # comes with the graphics driver it's for: the runner has none, so the
-      # SDK's copy stands in.)
+      # so when its model isn't there, also without a graphics driver.
       - name: The second listener
         shell: pwsh
         run: |
