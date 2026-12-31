@@ -916,7 +916,9 @@ impl Transcriber {
         let body = {
             let mut st = self.inner.st.lock();
             let body = Self::pause_snapshot(&st).and_then(|p| serde_json::to_string(&p).ok()).unwrap_or_default();
-            if st.pause_kept.as_deref() == Some(body.as_str()) {
+            // Nothing kept by this run yet: what's there is the last run's
+            // paused batch, which [`Self::restore_pause`] may still need.
+            if st.pause_kept.as_deref().unwrap_or_default() == body {
                 return;
             }
             st.pause_kept = Some(body.clone());
@@ -2121,8 +2123,9 @@ impl Transcriber {
                 Ok((quiet::drop_made_up(second::agree(&hints.pieces, first, &told), &quiet), Second::Fine))
             }
             Err(second::SecondError::Cancelled) => Err(Outcome::Cancelled),
-            // Switched off meanwhile, and its model with it: not its fault.
-            Err(second::SecondError::Failed(_)) if self.inner.st.lock().second_off => Ok((first, Second::NoRoom)),
+            // Switched off meanwhile, and its model with it (it may be on
+            // again by now): not its fault.
+            Err(second::SecondError::Failed(_)) if self.inner.st.lock().second_off || !model.is_file() => Ok((first, Second::NoRoom)),
             Err(second::SecondError::Failed(m)) => {
                 tracing::warn!("the second listener didn't work, the first one's words are used: {m}");
                 self.second_went_wrong();

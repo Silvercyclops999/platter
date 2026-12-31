@@ -1405,6 +1405,9 @@ async fn the_batch_pauses_and_resumes_and_a_pause_survives_a_restart() {
     // A restart: another transcriber on the same database comes back paused.
     let g = fx();
     g.db.write(|c| crate::db::store::kv_set(c, PAUSED_KEY, &kept)).unwrap();
+    // The settings are set, and said, before the batch is back.
+    g.t.set_second(false);
+    g.t.set_options(true, Some(ModelKind::Medium));
     g.t.restore_pause().await;
     let s = g.t.status();
     assert!(s.user_paused);
@@ -1761,6 +1764,23 @@ async fn switched_off_halfway_a_song_isnt_held_against_the_second_listener() {
     assert_eq!(f.t.redo_old().await, 1);
     until_true("listening", || f.ear.runs.load(Ordering::SeqCst) == 1).await;
     f.t.set_second(false);
+    f.ear.block.store(false, Ordering::SeqCst);
+    until(&f.t, "801", |s| idle(s) && f.events.done.lock().len() == 1).await;
+    assert_ne!(tried_as(&f, "801"), Some(store::HEARD_SECOND));
+    assert!(!f.t.off(&f.t.inner.second));
+}
+
+#[tokio::test]
+async fn a_model_gone_halfway_a_song_isnt_held_against_the_second_listener() {
+    let f = fx_twice().await;
+    old_transcription(&f, "801");
+    f.db.write(|c| store::set_heard(c, "801", store::HEARD_BOTH_PIECES)).unwrap();
+    f.ear.block.store(true, Ordering::SeqCst);
+    f.ear.fail.store(true, Ordering::SeqCst);
+    assert_eq!(f.t.redo_old().await, 1);
+    until_true("listening", || f.ear.runs.load(Ordering::SeqCst) == 1).await;
+    // Switched off and on again: its model is only being fetched.
+    f.second_models.delete(second::Size::Compact).unwrap();
     f.ear.block.store(false, Ordering::SeqCst);
     until(&f.t, "801", |s| idle(s) && f.events.done.lock().len() == 1).await;
     assert_ne!(tried_as(&f, "801"), Some(store::HEARD_SECOND));
