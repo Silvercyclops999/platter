@@ -26,7 +26,7 @@ xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
 
-for screen in signIn home library album artist search nowPlaying noLyrics settings; do
+for screen in signIn home library album artist search settings nowPlaying noLyrics; do
   xcrun simctl launch --terminate-running-process "$udid" com.silvercyclops999.platter \
     -PlatterDemo YES -PlatterScreen "$screen"
   sleep 8

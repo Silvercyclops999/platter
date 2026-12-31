@@ -80,7 +80,12 @@ struct DemoCover: View {
         (0x6B3A4E, 0xF0D9C0), (0x2C6E6A, 0xF4E7CF), (0x8A8F5A, 0x201C17), (0x4A4038, 0xD9B77A),
     ]
 
-    var hash: Int { seed.unicodeScalars.reduce(7) { ($0 &* 31 &+ Int($1.value)) & 0x7FFF_FFFF } }
+    /// FNV-1a, so similar titles still land far apart.
+    var hash: Int {
+        var h: UInt32 = 2_166_136_261
+        for b in seed.utf8 { h = (h ^ UInt32(b)) &* 16_777_619 }
+        return Int(h >> 1)
+    }
 
     var body: some View {
         GeometryReader { g in
@@ -90,7 +95,7 @@ struct DemoCover: View {
             let label = seed.split(separator: ":", maxSplits: 1).last.map(String.init) ?? seed
             ZStack(alignment: .bottomLeading) {
                 Color(hex: pair.0)
-                switch hash % 4 {
+                switch (hash / 8) % 4 {
                 case 0:
                     ForEach(0..<5, id: \.self) { i in
                         Circle().strokeBorder(fg.opacity(0.85), lineWidth: w * 0.012)
@@ -158,6 +163,8 @@ struct Record: View {
                 let w = g.size.width
                 ZStack {
                     Circle().fill(Studio.vinyl)
+                    // A lit rim, so the black reads on the dark page.
+                    Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: max(1, w * 0.004))
                     ForEach(1..<9, id: \.self) { i in
                         Circle().strokeBorder(Color.white.opacity(0.055), lineWidth: 1)
                             .frame(width: w * (0.42 + 0.065 * Double(i)), height: w * (0.42 + 0.065 * Double(i)))
@@ -167,6 +174,8 @@ struct Record: View {
                     Circle().fill(Studio.base).frame(width: w * 0.025, height: w * 0.025)
                 }
                 .rotationEffect(.degrees(spinning ? ctx.date.timeIntervalSince(start) * 200 : 0))
+                // The light on the record stays put while it turns.
+                .overlay(Circle().fill(AngularGradient(colors: [.white.opacity(0), .white.opacity(0.06), .white.opacity(0), .white.opacity(0.06), .white.opacity(0)], center: .center)).allowsHitTesting(false))
             }
         }
     }

@@ -116,7 +116,7 @@ struct Deck: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SleeveArt(art: model.source?.art(track.thumb, size: 1000) ?? .none(""), out: player.isPlaying ? 0.22 : 0.1, spinning: player.isPlaying)
+            SleeveArt(art: model.source?.art(track.thumb, size: 1000) ?? .none(""), out: player.isPlaying ? 0.34 : 0.12, spinning: player.isPlaying)
                 .frame(height: large ? 560 : 470)
                 .animation(.spring(response: 0.6, dampingFraction: 0.85), value: player.isPlaying)
             Text(track.title).font(Typeface.display(large ? 64 : 54)).lineLimit(2).minimumScaleFactor(0.6)

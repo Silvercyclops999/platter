@@ -4,7 +4,8 @@ import PlatterKit
 
 /// This Apple TV's settings (none of them sync).
 final class TVSettings: ObservableObject {
-    private let d = UserDefaults.standard
+    /// The demo (screenshots) keeps its own settings out of the real ones.
+    private let d = UserDefaults.standard.bool(forKey: "PlatterDemo") ? UserDefaults(suiteName: "platter.demo")! : UserDefaults.standard
 
     @Published var lyricsOn: Bool { didSet { d.set(lyricsOn, forKey: "lyricsOn") } }
     @Published var lyricsOnline: Bool { didSet { d.set(lyricsOnline, forKey: "lyricsOnline") } }
@@ -14,6 +15,7 @@ final class TVSettings: ObservableObject {
     }
 
     init() {
+        if UserDefaults.standard.bool(forKey: "PlatterDemo") { d.removePersistentDomain(forName: "platter.demo") }
         lyricsOn = d.object(forKey: "lyricsOn") as? Bool ?? true
         lyricsOnline = d.object(forKey: "lyricsOnline") as? Bool ?? true
         sound = Sound(rawValue: d.string(forKey: "sound") ?? "") ?? .original
