@@ -15,6 +15,7 @@
 .lyr-ed__head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); }
 .lyr-ed__heading { min-width: 0; }
 .lyr-ed__title { margin: 0; font-size: var(--font-size-xl); font-weight: var(--font-weight-bold); color: var(--color-text-primary); }
+.lyr-ed__title:focus { outline: none; }
 .lyr-ed__song { margin: var(--space-1) 0 0; font-size: var(--font-size-sm); color: var(--color-text-secondary); }
 
 .lyr-ed__steps { display: flex; gap: var(--space-4); margin: 0; padding: 0; list-style: none; flex: none; }
@@ -52,6 +53,7 @@
 .lyr-ed__hint, .lyr-ed__keys { margin: 0; font-size: var(--font-size-xs); color: var(--color-text-muted); }
 
 .lyr-ed__under { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.lyr-ed__find { display: flex; align-items: center; gap: var(--space-2); margin-left: auto; }
 
 /* Sync step */
 .lyr-ed__transport { display: flex; align-items: center; gap: var(--space-2); }
@@ -153,3 +155,16 @@
 .lyrics__source-edit:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.7); outline-offset: 2px; border-radius: 2px; }
 
 .lyrics-page__empty-wrap { display: flex; flex-direction: column; align-items: center; gap: var(--space-4); }
+
+/* A phone: everything in one column, with Save never past the edge. */
+@media (max-width: 600px) {
+  .dialog.lyr-ed { width: calc(100vw - 24px); padding: var(--space-4); }
+  .lyr-ed__head { flex-direction: column; gap: var(--space-2); }
+  .lyr-ed__text { min-height: 140px; }
+  .lyr-ed__under { flex-direction: column; align-items: stretch; }
+  .lyr-ed__find { margin: 0; flex-wrap: wrap; justify-content: space-between; }
+  .lyr-ed__foot { flex-direction: column-reverse; align-items: stretch; gap: var(--space-3); }
+  .lyr-ed__foot .lyr-ed__actions { flex-wrap: wrap; justify-content: space-between; }
+  .lyr-ed__foot .btn--primary { flex: 1 0 100%; order: -1; }
+  .lyr-ed .btn { min-height: 44px; }
+}

@@ -275,7 +275,7 @@ export interface BringAlbum {
   saved: boolean;
   group: BringGroup;
   state: BringAlbumState;
-  /** Why it couldn't be found ("Lidarr couldn't find it. ..."). */
+  /** Why it couldn't be found ("Lidarr couldn't find it. ..."), or why a protected one never is asked for. */
   reason: string | null;
   releaseGroupId: string | null;
   /** Its cover, once MusicBrainz has picked it. */

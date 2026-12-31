@@ -925,14 +925,15 @@ mod lan {
         let routes = SyncRoutes::new(d.id.clone(), Arc::new(Fixed(key(token))), sync.clone());
         *slot.write() = Some(Arc::new(RouteList(vec![Arc::new(routes)])));
         let srv = Arc::new(PeerServer::new(d.id.clone(), Arc::new(NoPlayer), Arc::new(Fixed(key(token)))).with_extra(slot));
-        let (listeners, port) = server::bind(&[Ipv4Addr::LOCALHOST], 0, 1).await.unwrap();
         let (stop, rx) = tokio::sync::watch::channel(false);
-        if dead {
+        let port = if dead {
             // Announced, but nothing answers there.
-            drop(listeners);
+            crate::test_ports::spare_port()
         } else {
+            let (listeners, port) = server::bind(&[Ipv4Addr::LOCALHOST], 0, 1).await.unwrap();
             tokio::spawn(server::serve(listeners, srv, rx.clone()));
-        }
+            port
+        };
         let dir = Arc::new(MemoryDirectory::new(net.clone()));
         dir.announce(&Announce { id: d.id.clone(), txt: txt(&d.id, &format!("Device {}", d.id), "Windows", "0.3.0", announced_acct), ips: vec![Ipv4Addr::LOCALHOST], port });
         let client = PeerClient::new(reqwest::Client::new(), d.id.clone(), key(token));

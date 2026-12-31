@@ -327,22 +327,21 @@ export function PlayControls() {
 }
 
 /**
- * Opens the expanded view in lyrics mode, or leaves it when lyrics show. Off
- * with a tooltip when the song has none (but live while lyrics show, so
- * there's always a way out).
+ * Opens the expanded view in lyrics mode, or leaves it when lyrics show. A
+ * song without lyrics says so in the tooltip and still opens: finding or
+ * writing the words is there.
  */
 export function LyricsButton() {
   const trackId = usePlayer((s) => s.state?.track?.id ?? null);
   const { lyrics, loading, info } = useLyrics(trackId);
   const on = useFullWindow((s) => s.open && s.mode === "lyrics");
-  const none = !trackId || (!loading && !lyrics && !actionableNotice(info));
-  const off = none && !on;
-  // Off, the name says why, so a screen reader hears the reason too.
-  const reason = trackId ? "No lyrics for this song" : "Lyrics, nothing playing";
+  const none = !!trackId && !loading && !lyrics && !actionableNotice(info);
+  const off = !trackId && !on;
   return (
     <IconButton
-      label={off ? reason : "Lyrics"}
-      tooltip={off ? (trackId ? "No lyrics for this song" : "Lyrics") : "Lyrics"}
+      // The name says it too, so a screen reader hears it.
+      label={off ? "Lyrics, nothing playing" : none && !on ? "Lyrics, none for this song yet" : "Lyrics"}
+      tooltip={none && !on ? "No lyrics yet" : "Lyrics"}
       pressed={on}
       softDisabled={off}
       icon={<MicVocal size={18} />}

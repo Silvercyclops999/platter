@@ -17,11 +17,11 @@ import type { Track } from "../lib/types";
 import { isLiked, setLiked, useIsLiked } from "../stores/likes";
 import { player } from "../stores/player";
 import { tap } from "./bits";
-import { lockAxis, type Axis } from "./gestures";
+import { HELD_EVENT, lockAxis, type Axis } from "./gestures";
 import { EDGE_PX, reduced } from "./motion";
 
 /** Letting go this far either way runs that side's action. */
-export const SWIPE_MARK_PX = 72;
+export const SWIPE_MARK_PX = 60;
 /** The older name: right swipes add to the queue at this distance. */
 export const QUEUE_SWIPE_PX = SWIPE_MARK_PX;
 /** Past the mark the row follows at this share of the finger. */
@@ -51,26 +51,114 @@ export function swipeAdds(axis: Axis | null, dx: number): boolean {
 }
 
 /**
- * Once a row has a sideways swipe, the page mustn't scroll under the finger
- * (WebKit can start a scroll on a slightly slanted move and cancel ours).
- * React's touch handlers are passive, so one blocking touchmove listener is
- * added by hand per list (not per row), before any touch starts, and it only
- * acts while a swipe is sideways; an up or down press passes untouched.
+ * Once a row has a sideways swipe, the page mustn't scroll under the finger.
+ * On the iPhone the page decides to scroll on the very first moves of a touch,
+ * long before the row has seen enough to pick a way, and once it scrolls the
+ * row's press is cancelled and the swipe never happens. So the page is held
+ * as soon as a press on a swiping row heads sideways (in a way the row acts
+ * on), not only once the swipe has started. React's touch handlers are
+ * passive, so one blocking touchmove listener is added by hand per list (not
+ * per row), before any touch starts; an up or down press passes untouched.
  */
 let sideways = false;
+/** A press on a swiping row that hasn't picked a way yet, and the ways it acts. */
+let pending: { x0: number; y0: number; right: boolean; left: boolean } | null = null;
+/** A move this far sideways, and clearly more sideways than up or down, holds the page. */
+export const HOLD_PX = 4;
+const HOLD_SLANT = 1.2;
+/** Whether a touch that moved (dx, dy) from a press should keep the page still. */
+export function holdsPage(dx: number, dy: number, sides: { right: boolean; left: boolean }): boolean {
+  if (Math.abs(dx) < HOLD_PX || Math.abs(dx) <= Math.abs(dy) * HOLD_SLANT) return false;
+  return dx > 0 ? sides.right : sides.left;
+}
 const holders = new WeakMap<Element, number>();
+/**
+ * A touch the page was held for. Once a move of a touch is held, WebKit
+ * won't scroll the page for the rest of it, so if the press then turns out
+ * to be up or down (the row let it go) the page is scrolled by hand, with a
+ * glide after the finger lifts.
+ */
+let held: { y: number; t: number; v: number; box: Element | null } | null = null;
+let glide = 0;
+/** What scrolls up and down around `from`: the page itself on the phone. */
+function scrollBox(from: EventTarget | null): Element | null {
+  for (let el = from instanceof Element ? from : null; el; el = el.parentElement) {
+    const y = getComputedStyle(el).overflowY;
+    if ((y === "auto" || y === "scroll") && el.scrollHeight > el.clientHeight) return el;
+  }
+  return document.scrollingElement;
+}
+const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+/** A finger up or down by hand, `dy` px (down the page is positive). */
+export function scrollByHand(box: Element | null, dy: number) {
+  if (box && dy) box.scrollTop += dy;
+}
 function holdScroll(e: TouchEvent) {
-  if (sideways && e.cancelable) e.preventDefault();
+  if (!e.cancelable) return;
+  if (sideways) {
+    e.preventDefault();
+    return;
+  }
+  const t = e.touches?.[0];
+  if (!t) return;
+  if (held) {
+    e.preventDefault();
+    const at = now();
+    // The row let the press go (it heads up or down): the page follows the finger.
+    if (!pending) {
+      const dy = held.y - t.clientY;
+      scrollByHand(held.box, dy);
+      held.v = dy / Math.max(1, at - held.t);
+    }
+    held.y = t.clientY;
+    held.t = at;
+    return;
+  }
+  if (pending && holdsPage(t.clientX - pending.x0, t.clientY - pending.y0, pending)) {
+    e.preventDefault();
+    held = { y: t.clientY, t: now(), v: 0, box: scrollBox(e.target) };
+  }
+}
+/** The finger lifted: a page scrolled by hand glides on and slows, as the page itself would. */
+function letGo() {
+  const h = held;
+  held = null;
+  if (!h || sideways || pending || !h.box || Math.abs(h.v) < 0.05 || typeof requestAnimationFrame === "undefined") return;
+  let v = h.v;
+  let last = now();
+  const box = h.box;
+  const step = () => {
+    const at = now();
+    const dt = Math.max(1, at - last);
+    last = at;
+    scrollByHand(box, v * dt);
+    v *= Math.pow(0.95, dt / 16);
+    if (Math.abs(v) > 0.02) glide = requestAnimationFrame(step);
+  };
+  glide = requestAnimationFrame(step);
+}
+function touchStart() {
+  if (glide && typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(glide);
+  glide = 0;
+  held = null;
 }
 function holdList(el: Element) {
   const n = holders.get(el) ?? 0;
-  if (n === 0) el.addEventListener("touchmove", holdScroll as EventListener, { passive: false });
+  if (n === 0) {
+    el.addEventListener("touchstart", touchStart, { passive: true });
+    el.addEventListener("touchmove", holdScroll as EventListener, { passive: false });
+    el.addEventListener("touchend", letGo);
+    el.addEventListener("touchcancel", touchStart);
+  }
   holders.set(el, n + 1);
 }
 function releaseList(el: Element) {
   const n = (holders.get(el) ?? 1) - 1;
   if (n <= 0) {
+    el.removeEventListener("touchstart", touchStart);
     el.removeEventListener("touchmove", holdScroll as EventListener);
+    el.removeEventListener("touchend", letGo);
+    el.removeEventListener("touchcancel", touchStart);
     holders.delete(el);
   } else holders.set(el, n);
 }
@@ -115,12 +203,14 @@ export function useRowSwipe(actions: SwipeActions, enabled = true) {
   useEffect(
     () => () => {
       if (press.current?.axis === "x") sideways = false;
+      if (press.current) pending = null;
     },
     [],
   );
   /** Let go of the press without acting. */
   const drop = () => {
     if (press.current?.axis === "x") sideways = false;
+    if (press.current) pending = null;
     press.current = null;
   };
 
@@ -143,15 +233,29 @@ export function useRowSwipe(actions: SwipeActions, enabled = true) {
     return side && live.current[side] ? side : null;
   };
 
+  // A long press opened the row's menu: the finger still down drives nothing under it.
+  useEffect(() => {
+    const held = () => {
+      if (press.current) reset();
+    };
+    document.addEventListener(HELD_EVENT, held);
+    return () => document.removeEventListener(HELD_EVENT, held);
+    // `reset` only touches refs and state setters, so the first one does.
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
-    // One finger at a time: a second one while a press is live is ignored.
-    if (press.current) return;
+    // One finger at a time: a second one while a press is live is ignored. A
+    // press whose end never came (what it landed on went away mid-press, so
+    // its lift went there) gives way to the next first finger.
+    if (press.current && !(e.isPrimary && press.current.id !== e.pointerId && !press.current.axis)) return;
+    if (press.current) drop();
     swiped.current = false;
     if (!enabled || (!sides.right && !sides.left) || (e.pointerType === "mouse" && e.button !== 0)) return;
     // The left edge belongs to the back swipe.
     const left = e.currentTarget.closest(".phone")?.getBoundingClientRect().left ?? 0;
     if (e.clientX - left <= EDGE_PX) return;
     press.current = { id: e.pointerId, x0: e.clientX, y0: e.clientY, axis: null, dx: 0 };
+    if (e.pointerType !== "mouse") pending = { x0: e.clientX, y0: e.clientY, right: sides.right, left: sides.left };
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLElement>) => {
     const p = press.current;
@@ -168,6 +272,7 @@ export function useRowSwipe(actions: SwipeActions, enabled = true) {
       }
       p.axis = axis;
       sideways = true;
+      pending = null;
       swiped.current = true;
       e.currentTarget.setPointerCapture?.(e.pointerId);
       setDragging(true);
@@ -225,7 +330,8 @@ export function useRowSwipe(actions: SwipeActions, enabled = true) {
       onClickCapture,
       style: { "--ph-swipe": `${offset}px`, "--ph-swipe-reach": reach } as CSSProperties,
     },
-    className: `ph-swipe ${dragging ? "is-swiping" : ""} ${armed ? `is-armed is-armed-${armed}` : ""} ${way}`,
+    // A row with nothing on its right leaves a right swipe to the page's back swipe.
+    className: `ph-swipe ${sides.right && enabled ? "" : "ph-swipe--no-right"} ${dragging ? "is-swiping" : ""} ${armed ? `is-armed is-armed-${armed}` : ""} ${way}`,
     offset,
     armed,
   };

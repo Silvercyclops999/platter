@@ -72,6 +72,8 @@ pub mod web;
 
 #[cfg(test)]
 mod plex_requests_tests;
+#[cfg(test)]
+pub(crate) mod test_ports;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -368,10 +370,11 @@ fn follow_archive(app: tauri::AppHandle, store: &sync::SyncStore, db: DbHandle) 
     });
 }
 
-/// Hidden items, bookmarks and Platter smart playlists another device
+/// Artists joined, hidden items, bookmarks and Platter smart playlists another device
 /// changed (through the sync file): read them again and tell the UI.
 fn follow_sync_store(store: &sync::SyncStore, hidden: hidden::Hidden, bookmarks: bookmarks::Bookmarks, smart: smart::Smart) {
     let mut rx = store.subscribe();
+    let db = store.db().clone();
     tauri::async_runtime::spawn(async move {
         loop {
             let c = match rx.recv().await {
@@ -384,6 +387,9 @@ fn follow_sync_store(store: &sync::SyncStore, hidden: hidden::Hidden, bookmarks:
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             };
             let has = |ns: &str| c.namespaces.iter().any(|n| n == ns);
+            if has(sync::store::ARTIST_ALIASES.name()) {
+                stats::aliases::rejoin(&db).await;
+            }
             let (h, b, s) = (hidden.clone(), bookmarks.clone(), smart.clone());
             let (hh, hb, hs) = (has(sync::store::HIDDEN.name()), has(sync::store::BOOKMARKS.name()), has(sync::store::SMART.name()));
             let _ = tokio::task::spawn_blocking(move || {
@@ -449,6 +455,7 @@ struct AccountLinks {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     speed::started();
+    platform::foreground::opening();
     // `platter --next` and the rest talk to the running app and exit.
     if let Some(code) = feed::deck::cli::main(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
@@ -491,6 +498,7 @@ pub fn run() {
             db::artcache::respond(cache, req.uri().to_string(), responder);
         })
         .setup(|app| {
+            speed::step("setup started");
             let root_dir = app.path().app_data_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
             std::fs::create_dir_all(&root_dir)?;
@@ -514,6 +522,7 @@ pub fn run() {
                 Arc::new(plex::home::KeyringProfiles),
             ));
             let (db, recovered) = DbHandle::open_or_recover(data_dir.join("library.sqlite"))?;
+            speed::step("library open");
             speed::attach(db.clone());
             if let Some(r) = recovered {
                 let handle = app.handle().clone();
@@ -915,6 +924,7 @@ pub fn run() {
                     db: db.clone(),
                     clock: Arc::new(db::queries::now_s),
                     ttl: lidarr::mbpick::CACHE_TTL,
+                    waited_on: false,
                 }),
                 artist_mbid: Arc::new(lidarr::InfoMbid(artist_info.clone())),
                 album_wait: std::time::Duration::from_secs(2),
@@ -959,7 +969,7 @@ pub fn run() {
                     day_of: Arc::new(move |at| lidarr::waves::local_day(&day_db, at)),
                     utc_offset: Some(Arc::new(move |at| lidarr::waves::local_offset(&offset_db, at))),
                     hidden: Arc::new(move || {
-                        let keys: Vec<String> = hidden_store.list(&sync::store::PLAYED_HIDDEN).map(|v| v.into_iter().map(|(k, _)| k).collect()).unwrap_or_default();
+                        let keys: Vec<String> = hidden_store.list(&sync::store::PLAYED_HIDDEN).map(|v| v.into_iter().map(|(k, _)| import::played::key_now(&k)).collect()).unwrap_or_default();
                         let skip_sleep = settings::load(&sleep_db).played_skip_sleep;
                         let all = keys.clone();
                         sleep_db.read(move |c| Ok(import::played::with_sleep(c, all, skip_sleep))).unwrap_or(keys)
@@ -1048,6 +1058,13 @@ pub fn run() {
                 Arc::new(plex::state::TauriSink(app.handle().clone())),
                 Arc::new(db::queries::now_s),
             );
+            {
+                let h = hidden.clone();
+                app.listen_any("library://changed", move |_| {
+                    let h = h.clone();
+                    tauri::async_runtime::spawn_blocking(move || h.library_changed());
+                });
+            }
             follow_sync_store(&sync_store, hidden.clone(), bookmarks_service.clone(), smart_service.clone());
             app.manage(hidden);
             app.manage(smart_service);
@@ -1261,7 +1278,12 @@ pub fn run() {
                 passwords: Arc::new(plex::keychain::KeyringStore::new()),
                 tls: remote::cast::conn::tls_config()?,
             });
-            remote.set_dlna(Arc::new(remote::dlna::Ssdp::new(audio::http::http_client())));
+            let ssdp = remote::dlna::Ssdp::new(remote::dlna::lan_client());
+            // The phone can't send the network search; Sonos speakers also
+            // announce themselves over Bonjour, which it may use.
+            #[cfg(target_os = "ios")]
+            let ssdp = ssdp.with_hints(Arc::new(remote::peer::bonjour::BonjourSonos::default()));
+            remote.set_dlna(Arc::new(ssdp));
             app.manage(remote);
 
             // Share links, and platter:// links opened from elsewhere.
@@ -1330,22 +1352,23 @@ pub fn run() {
 
             // Release radar: new releases on MusicBrainz, about once a day.
             {
-                let mb = |ttl: i64| -> Arc<dyn lidarr::mbpick::MbGet> {
+                let mb = |ttl: i64, waited_on: bool| -> Arc<dyn lidarr::mbpick::MbGet> {
                     Arc::new(lidarr::mbpick::MbCached {
                         http: artist_info.http(),
                         limiter: artist_info.musicbrainz_limiter(),
                         db: db.clone(),
                         clock: Arc::new(db::queries::now_s),
                         ttl,
+                        waited_on,
                     })
                 };
                 let info = artist_info.clone();
                 let radar = radar::Radar::new(radar::RadarDeps {
                     db: db.clone(),
-                    mb: mb(radar::MB_TTL),
+                    mb: mb(radar::MB_TTL, false),
                     mbids: Arc::new(radar::commands::RadarMbids {
                         info: Arc::new(lidarr::InfoMbid(artist_info.clone())),
-                        picker: lidarr::mbpick::Picker { mb: mb(lidarr::mbpick::CACHE_TTL) },
+                        picker: lidarr::mbpick::Picker { mb: mb(lidarr::mbpick::CACHE_TTL, false) },
                     }),
                     follows: Arc::new(sync::follows::SyncFollows { store: sync_store.clone() }),
                     top: Arc::new(radar::StatsTop(db.clone())),
@@ -1365,7 +1388,7 @@ pub fn run() {
                 // pages, Fans also like, New to you).
                 let discover = discover::Discover::new(discover::DiscoverDeps {
                     db: db.clone(),
-                    mb: mb(lidarr::mbpick::CACHE_TTL),
+                    mb: mb(lidarr::mbpick::CACHE_TTL, true),
                     similar: Arc::new(discover::lb::LbCached {
                         http: artist_info.http(),
                         limiter: Arc::new(artistinfo::limit::Limiter::per_second(1.0)),
@@ -1374,7 +1397,7 @@ pub fn run() {
                     }),
                     mbids: Arc::new(radar::commands::RadarMbids {
                         info: Arc::new(lidarr::InfoMbid(artist_info.clone())),
-                        picker: lidarr::mbpick::Picker { mb: mb(lidarr::mbpick::CACHE_TTL) },
+                        picker: lidarr::mbpick::Picker { mb: mb(lidarr::mbpick::CACHE_TTL, false) },
                     }),
                     top: Arc::new(radar::StatsTop(db.clone())),
                     info: Arc::new(artist_info.clone()),
@@ -1800,6 +1823,11 @@ pub fn run() {
             #[cfg(desktop)]
             updates::start(app.handle().clone());
             speed::step("core ready");
+            // The page says when Home shows; this is for when it never does.
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(platform::foreground::OPENING_MAX).await;
+                platform::foreground::opened();
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1815,6 +1843,7 @@ pub fn run() {
             plex::commands::auth_sign_out,
             plex::commands::servers_list,
             plex::commands::server_select,
+            plex::commands::server_check_now,
             plex::commands::health,
             plex::commands::open_local_network_settings,
             plex::commands::home_users,
@@ -1852,6 +1881,7 @@ pub fn run() {
             lyrics::commands::lyrics_choose,
             lyrics::commands::lyrics_look_again,
             lyrics::commands::lyrics_search_web,
+            lyrics::commands::lyrics_paste,
             homeside::commands::lyrics_asked,
             lyrics::commands::lyrics_offset,
             lyrics::commands::lyrics_choices_count,
@@ -1898,6 +1928,7 @@ pub fn run() {
             mixes::commands::radio_page,
             mixes::commands::turn_choices,
             mixes::commands::turn_songs,
+            mixes::commands::playlist_fits,
             playlists::playlist_create,
             playlists::playlist_add,
             playlists::playlist_duplicates,
@@ -2087,6 +2118,7 @@ pub fn run() {
             updates::update_put_off,
             share::commands::share_info,
             share::commands::share_public_link,
+            share::commands::music_link_find,
             share::commands::deep_link_take,
             share::commands::share_card_qr,
             share::commands::share_card_copy,
@@ -2120,6 +2152,8 @@ pub fn run() {
             social::commands::listen_start,
             social::commands::listen_invite,
             social::commands::listen_stop,
+            social::commands::listen_set_room,
+            social::commands::listen_find,
             social::commands::listen_join,
             social::commands::listen_add,
             social::commands::listen_control,
@@ -2315,6 +2349,7 @@ pub fn run() {
             playhistory::commands::tautulli_status,
             playhistory::commands::tautulli_key_set,
             radar::commands::release_radar_check,
+            radar::commands::follow_status,
             platform::miniplayer::miniplayer_state,
             platform::miniplayer::miniplayer_set,
             platform::miniplayer::miniplayer_go,

@@ -6,10 +6,14 @@
  * every shelf of that type. While only music on the phone can play, an "On
  * this phone" shelf of what's downloaded follows the grid.
  */
+import { PullMark, pullProps, usePullRefresh } from "../pullRefresh";
+import { holdForRoute } from "../holdMenus";
+import { holdRef } from "../gestures";
 import { UserRound } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Art } from "../../components/Art";
 import { backend } from "../../lib/backend";
+import { homeData } from "../../lib/firstHome";
 import { useLoad } from "../../lib/useLoad";
 import { useAppOpenSpeed } from "../../lib/useOpenSpeed";
 import { HOME_FILTERS, gridItems, showsLikedTile, visibleShelves, type HomeFilter } from "../../pages/home";
@@ -25,6 +29,7 @@ import { RowGlyphs, tap } from "../bits";
 import { MixRowSleeve } from "./Library";
 import { useLibraryLoader } from "../../shell/useLibrary";
 import { nav } from "../../stores/router";
+import { firstRunNote, progressText, type FirstRunNote } from "../../lib/firstRun";
 import { phone } from "../phoneUi";
 import { Carousel, PageFailed, PageLoading, ShelfCard, itemInfo } from "./common";
 import { HomeExplore, HomeMixes } from "./HomeExtras";
@@ -33,21 +38,31 @@ import { HomeExplore, HomeMixes } from "./HomeExtras";
 export const PHONE_HOME_SHELVES: readonly HomeShelfId[] = ["recentlyAdded", "topArtists"];
 
 export function PhoneHome() {
-  const { data, error, retry } = useLoad(() => backend.home(), []);
+  const { data, error, retry } = useLoad(homeData, []);
+  // Pulled down at the top: ask the server for anything new, then show Home again.
+  const pull = usePullRefresh(async () => {
+    await backend.syncNow(false).catch(() => undefined);
+    retry();
+  });
   useAppOpenSpeed(!!data);
   const [filter, setFilter] = useState<HomeFilter>("all");
   const avatar = useApp((s) => s.auth?.avatar ?? null);
   const playingCtx = usePlayer((s) => s.state?.queue.context ?? null);
   const likedCount = useLikes((s) => s.ids.size);
   const showGrid = useSettings((s) => s.settings?.homeShortcuts !== false);
+  const sync = useApp((s) => s.sync);
+  const health = useApp((s) => s.health);
+  const note = firstRunNote(sync, health, "phone");
   if (error && !data) return <PageFailed what="Home" retry={retry} framed />;
   if (!data) return <PageLoading />;
   // Liked Songs leads the grid, as on the computer, and takes one of its places.
   const liked = showsLikedTile(filter, likedCount, showGrid);
   const grid = gridItems(data, filter, showGrid, liked);
   const shelves = visibleShelves(data, filter).filter((s) => filter !== "all" || PHONE_HOME_SHELVES.includes(s.id));
+  const empty = !grid.length && !liked && !shelves.length;
   return (
-    <div className="ph-page ph-home">
+    <div ref={pull.ref} className={`ph-page ph-home ${pullProps(pull).className}`} style={pullProps(pull).style}>
+      <PullMark {...pull} />
       <div className="ph-home__top">
         <button type="button" className="ph-avatar" aria-label="You" onClick={() => phone.tab("you")}>
           {avatar ? <Art path={avatar} size={32} round kind="artist" /> : <UserRound size={20} aria-hidden="true" />}
@@ -60,6 +75,7 @@ export function PhoneHome() {
           ))}
         </div>
       </div>
+      {empty && note && <PhoneFirstRun note={note} />}
       {(grid.length > 0 || liked) && (
         <ul className="ph-shortcuts" aria-label="Recent and pinned">
           {liked && (
@@ -77,7 +93,7 @@ export function PhoneHome() {
             const live = playingCtx?.id === id && playingCtx?.kind === info.kind;
             return (
               <li key={info.key}>
-                <button type="button" className={`ph-shortcut ${live ? "is-playing" : ""}`} onClick={() => nav.go(info.route)}>
+                <button type="button" ref={holdRef(holdForRoute(info.route, info))} className={`ph-shortcut ${live ? "is-playing" : ""}`} onClick={() => nav.go(info.route)}>
                   <Art path={info.thumb} size={56} round={info.round} kind={info.kind} tint={info.tint} sleeve={info.kind === "album" ? { title: info.title, artist: info.sub } : undefined} />
                   <span className="ph-shortcut__title">{info.title}</span>
                 </button>
@@ -92,12 +108,12 @@ export function PhoneHome() {
         <Carousel key={s.id} title={s.title} onAll={() => nav.go(s.id === "recentlyPlayed" ? { name: "recents" } : { name: "homeShelf", shelf: s.id })}>
           {s.items.slice(0, 12).map((i) => {
             const info = itemInfo(i);
-            return <ShelfCard key={info.key} title={info.title} sub={info.sub} thumb={info.thumb} round={info.round} kind={info.kind} onOpen={() => nav.go(info.route)} />;
+            return <ShelfCard key={info.key} title={info.title} sub={info.sub} thumb={info.thumb} round={info.round} kind={info.kind} onOpen={() => nav.go(info.route)} onHold={holdForRoute(info.route, info)} />;
           })}
         </Carousel>
       ))}
       {filter === "all" && <HomeExplore />}
-      {!grid.length && !liked && !shelves.length && (
+      {empty && !note && (
         <div className="ph-empty">
           <p className="ph-empty__title">Nothing played yet</p>
           <p className="ph-empty__text">Play a record from your library and it shows up here.</p>
@@ -110,6 +126,47 @@ export function PhoneHome() {
   );
 }
 
+
+/** Home before the library has ever arrived: music on its way, or what's in the way. */
+function PhoneFirstRun({ note }: { note: FirstRunNote }) {
+  const [trying, setTrying] = useState(false);
+  const p = note.progress;
+  return (
+    <div className="ph-empty ph-first-run" role="status" data-testid="first-run" data-kind={note.kind}>
+      <p className="ph-empty__title">{note.title}</p>
+      <p className="ph-empty__text">{note.text}</p>
+      {p && (
+        <div className="ph-first-run__progress">
+          <progress className="ph-first-run__bar" max={Math.max(1, p.total)} value={p.done} aria-label={progressText(p)} />
+          <p className="ph-first-run__count">{progressText(p)}</p>
+        </div>
+      )}
+      {note.steps.length > 0 && (
+        <ol className="ph-first-run__steps">
+          {note.steps.map((s) => (
+            <li key={s}>{s}</li>
+          ))}
+        </ol>
+      )}
+      {note.retry && (
+        <button
+          type="button"
+          className="ph-pill"
+          disabled={trying}
+          onClick={() => {
+            tap();
+            setTrying(true);
+            void (note.resync ? backend.syncNow(false) : backend.serverCheckNow())
+              .catch(() => undefined)
+              .finally(() => setTrying(false));
+          }}
+        >
+          {trying ? "Trying" : "Try again"}
+        </button>
+      )}
+    </div>
+  );
+}
 
 /** What's downloaded, as a shelf, while only music on the phone can play: albums, playlists and mixes with something saved. */
 export function OnThisPhone() {

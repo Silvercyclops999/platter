@@ -88,8 +88,12 @@ and your own Plex server.
   from a Share menu (off until you turn on public links in Settings). The search
   carries the artist and the song or album title, nothing else. Unreleased
   music is never looked up.
-- song.link: the public links Platter copies point to song.link pages. The app
-  itself never contacts song.link; whoever opens the link does.
+- song.link: the public links Platter copies point to song.link pages.
+- When you paste a music link from another app into Search, that link alone is
+  sent to find out what it points at: to the iTunes or Deezer lookup for their
+  own links, to the service's own page details for an artist link, and to the
+  song.link API for the rest. Turn "Open music links pasted into search" off in
+  Settings and a pasted link is searched as typed and sent nowhere.
 - Chromecasts and AirPlay speakers on your own network. While "Show
   Chromecast and AirPlay devices" is on, the app listens for them with
   multicast DNS on the local network (nothing leaves it). When you play on a
@@ -178,8 +182,10 @@ and your own Plex server.
 
 - Hugging Face (huggingface.co), only if you turn on "Transcribe songs
   without lyrics on this computer" and download a speech model. The model
-  file is downloaded once from the whisper.cpp model repository there. The
-  request carries nothing about you or your music.
+  file is downloaded once from the whisper.cpp model repository there, and
+  where the singing can be taken apart from the music (a graphics card, or
+  Platter Bridge with Lyrics for every song on), a second one for that. The
+  requests carry nothing about you or your music.
 
 - GitHub (raw.githubusercontent.com), only when you pick headphones under
   "Headphone correction" in Settings. It downloads that model's profile from

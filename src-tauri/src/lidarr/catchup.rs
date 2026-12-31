@@ -241,10 +241,18 @@ pub(super) struct Ctx {
 impl Ctx {
     /// Whether a Lidarr artist is protected (by its mode, or by living in staging).
     pub fn protected_artist(&self, lidarr_artist_id: i64) -> bool {
-        self.modes.iter().any(|m| m.protected() && m.lidarr_id == Some(lidarr_artist_id))
-            || self.snap.artists.iter().any(|a| {
-                a.id == lidarr_artist_id && self.staging.as_deref().is_some_and(|s| inside_any(&a.path, [s]).is_some())
-            })
+        self.modes.iter().any(|m| m.protected() && m.lidarr_id == Some(lidarr_artist_id)) || self.in_staging(lidarr_artist_id)
+    }
+
+    /// Whether what Lidarr imports for an artist waits in staging. A
+    /// protected artist with a folder of its own in the library gets new
+    /// releases there, as anyone else's.
+    pub fn staged_artist(&self, lidarr_artist_id: i64) -> bool {
+        self.modes.iter().any(|m| m.protected() && !m.beside && m.lidarr_id == Some(lidarr_artist_id)) || self.in_staging(lidarr_artist_id)
+    }
+
+    fn in_staging(&self, lidarr_artist_id: i64) -> bool {
+        self.snap.artists.iter().any(|a| a.id == lidarr_artist_id && self.staging.as_deref().is_some_and(|s| inside_any(&a.path, [s]).is_some()))
     }
 
     pub fn artist_name(&self, lidarr_artist_id: i64) -> String {
@@ -393,7 +401,7 @@ impl Lidarr {
     async fn act(&self, cx: &Ctx, ev: &HistoryItem, now: i64, rep: &mut CatchUpReport) -> AppResult<bool> {
         let Some(album_id) = ev.album_id.filter(|a| *a > 0) else { return Ok(false) };
         let artist_id = ev.artist_id.unwrap_or(0);
-        match classify(ev, cx.protected_artist(artist_id)) {
+        match classify(ev, cx.staged_artist(artist_id)) {
             EventKind::ManagedImported => {
                 let files = cx.client.track_files(album_id).await.unwrap_or_default();
                 let Some(folder) = files.first().and_then(|f| parent_raw(&f.path)) else { return Ok(false) };
@@ -470,7 +478,7 @@ impl Lidarr {
         let Ok(plex) = self.inner.plex.music_files().await else { return Vec::new() };
         let have: BTreeSet<NormPath> = plex.files.iter().filter_map(|f| parent_raw(&f.path)).filter_map(|d| parent_raw(&d)).map(|d| NormPath::parse(&d)).collect();
         let mut out = Vec::new();
-        for a in cx.snap.artists.iter().filter(|a| !cx.protected_artist(a.id) && !a.path.trim().is_empty()) {
+        for a in cx.snap.artists.iter().filter(|a| !cx.staged_artist(a.id) && !a.path.trim().is_empty()) {
             if out.len() >= GAP_SCANS {
                 break;
             }
@@ -545,10 +553,18 @@ impl Lidarr {
     async fn self_heal(&self, cx: &Ctx, rep: &mut CatchUpReport) -> AppResult<()> {
         let prefs = self.artist_prefs();
         let mut off: Vec<(i64, String)> = Vec::new();
+        let asked: BTreeSet<String> = self.records().into_iter().filter(|r| !r.already_in_lidarr && !r.protected).map(|r| r.release_group_id).collect();
         for a in cx.snap.artists.iter().filter(|a| cx.protected_artist(a.id)) {
+            let exposed = !cx.in_staging(a.id) && cx.modes.iter().any(|m| m.protected() && !m.beside && m.lidarr_id == Some(a.id));
             let hunting = cx.modes.iter().find(|m| m.lidarr_id == Some(a.id)).and_then(|m| prefs.get(&m.key)).is_some_and(|p| p.hunt);
             for al in cx.client.albums_of(a.id).await.unwrap_or_default().into_iter().filter(|al| al.monitored) {
                 let files = al.statistics.as_ref().map_or(0, |s| s.track_file_count);
+                // Asked for while Lidarr had a folder of its own for them, and
+                // now it's the curated one: it mustn't download there.
+                if exposed && asked.contains(&al.foreign_album_id.to_ascii_lowercase()) {
+                    off.push((al.id, al.title));
+                    continue;
+                }
                 let in_library = self.library_has_group(&al.foreign_album_id) || self.promoted_group(&al.foreign_album_id);
                 let heal = if in_library {
                     if !hunting {

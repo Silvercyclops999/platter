@@ -340,7 +340,7 @@ async fn invite_refused_already_shared_unknown_user_and_plex_down() {
         assert_eq!(got, want, "{code} {body}");
     }
     // plex.tv not answering at all (not pooled: dropping it stops it).
-    let tv = MockServer::builder().start().await;
+    let tv = MockServer::builder().listener(crate::test_ports::spare_listener()).start().await;
     let r = rig(&tv);
     drop(tv);
     assert!(matches!(r.sharing.share("robin", &opts(&["3"], true)).await.unwrap(), ShareStatus::PlexDown { .. }));

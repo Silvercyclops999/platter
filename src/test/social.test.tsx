@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { ContextMenuHost } from "../components/ContextMenu";
 import { backend } from "../lib/backend";
 import type { MockBackend } from "../lib/mock";
-import { MOCK_FRIENDS, MOCK_INVITE } from "../lib/mock/social";
+import { MOCK_FRIENDS, MOCK_INVITE, MOCK_WEB_INVITE } from "../lib/mock/social";
 import { shortAgo } from "../lib/relativeTime";
 import { DEFAULT_SETTINGS } from "../lib/types";
 import { ArtistPage } from "../pages/ArtistPage";
@@ -260,7 +260,7 @@ const join = (link = MOCK_INVITE) =>
   });
 
 describe("listening sessions", () => {
-  it("the host starts from the Listen along card, gets a one-time invite with a QR code, sees who joins, removes them, and ends it", async () => {
+  it("the host starts from the Listen along card, gets one invite link and QR code for everyone, sees who joins, removes them, and ends it", async () => {
     const copied: string[] = [];
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText: (t: string) => (copied.push(t), Promise.resolve()) },
@@ -278,14 +278,18 @@ describe("listening sessions", () => {
     // The invite: a link that's only a token, and its QR code.
     const dialog = await screen.findByRole("dialog", { name: "Invite people to listen along" });
     const link = within(dialog).getByRole("textbox", { name: "Invite link" }) as HTMLInputElement;
-    expect(link.value).toBe(MOCK_INVITE);
-    expect(link.value).toMatch(/^platter:\/\/join\/[A-Za-z0-9_-]+$/);
+    // A web link, so it opens in any phone's browser; the token rides after the #.
+    expect(link.value).toBe(MOCK_WEB_INVITE);
+    expect(link.value).toMatch(/^https:\/\/silvercyclops999\.github\.io\/platter\/join\/#[A-Za-z0-9_-]+$/);
     expect(within(dialog).getByRole("img", { name: "QR code for the invite link" })).toBeInTheDocument();
-    expect(dialog).toHaveTextContent("It works for one person, once, and runs out in 24 hours");
+    expect(dialog).toHaveTextContent("Anyone with it can join until it runs out in 24 hours");
     await userEvent.click(within(dialog).getByRole("button", { name: "Copy link" }));
-    expect(copied).toEqual([MOCK_INVITE]);
+    expect(copied).toEqual([MOCK_WEB_INVITE]);
+    // Two people join on the same link; it stays the same.
+    act(() => mock.social.guestJoins("Robin", true));
+    await waitFor(() => expect((within(dialog).getByRole("textbox", { name: "Invite link" }) as HTMLInputElement).value).toBe(MOCK_WEB_INVITE));
     await userEvent.click(within(dialog).getByRole("button", { name: "New link" }));
-    await waitFor(() => expect((within(dialog).getByRole("textbox", { name: "Invite link" }) as HTMLInputElement).value).not.toBe(MOCK_INVITE));
+    await waitFor(() => expect((within(dialog).getByRole("textbox", { name: "Invite link" }) as HTMLInputElement).value).not.toBe(MOCK_WEB_INVITE));
     expect(within(dialog).getByRole("status")).toHaveTextContent("New link made.");
     await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -294,11 +298,12 @@ describe("listening sessions", () => {
 
     act(() => mock.social.guestJoins("Casey"));
     const strip = screen.getByRole("region", { name: "Listening session" });
-    await waitFor(() => expect(strip).toHaveTextContent("Casey listening along"));
-    // Everyone, and a Remove button for the host.
-    await userEvent.click(within(strip).getByRole("button", { name: "People (2)" }));
+    await waitFor(() => expect(strip).toHaveTextContent("Robin and Casey listening along"));
+    // Everyone, and a Remove button for the host. Robin joined from the room.
+    await userEvent.click(within(strip).getByRole("button", { name: "People (3)" }));
     const people = within(strip).getByRole("list", { name: "People in the session" });
     expect(people).toHaveTextContent("listener (you) · host");
+    expect(people).toHaveTextContent("Robin · in the room");
     await userEvent.click(within(people).getByRole("button", { name: "Remove Casey" }));
     // Asked once in the row: Keep changes nothing, Remove removes.
     const ask = within(people).getByRole("group", { name: "Remove Casey from the session?" });
@@ -306,13 +311,13 @@ describe("listening sessions", () => {
     expect(people).toHaveTextContent("Casey");
     await userEvent.click(within(people).getByRole("button", { name: "Remove Casey" }));
     await userEvent.click(within(within(people).getByRole("group", { name: "Remove Casey from the session?" })).getByRole("button", { name: "Remove" }));
-    await waitFor(() => expect(strip).toHaveTextContent("waiting for people to join"));
+    await waitFor(() => expect(strip).toHaveTextContent("Robin listening along"));
     expect(toasts()).toContain("Casey was removed from the session");
-
-    // The used invite is replaced when Invite is pressed again.
+    // Removing someone makes a new link, so the one they had stops working.
     await userEvent.click(within(strip).getByRole("button", { name: "Invite" }));
-    expect(await screen.findByRole("dialog", { name: "Invite people to listen along" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    const again = await screen.findByRole("dialog", { name: "Invite people to listen along" });
+    expect((within(again).getByRole("textbox", { name: "Invite link" }) as HTMLInputElement).value).not.toBe(MOCK_WEB_INVITE);
+    await userEvent.click(within(again).getByRole("button", { name: "Done" }));
 
     await userEvent.click(screen.getByRole("button", { name: "End session" }));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Listening session" })).toBeNull());
@@ -353,8 +358,8 @@ describe("listening sessions", () => {
     expect(toasts()).toContain(`${MOCK_FRIENDS[1]} removed you from the listening session`);
   });
 
-  it("a join that fails says why: a used invite or a full session", async () => {
-    for (const why of ["That invite was already used. Ask for a new one.", "That listening session is full."]) {
+  it("a join that fails says why: a replaced link or a full session", async () => {
+    for (const why of ["That link was replaced. Ask for the new one.", "That listening session is full."]) {
       mock.social.failNextJoin = why;
       await join();
       expect(toasts()).toContain(why);

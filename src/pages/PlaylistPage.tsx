@@ -32,6 +32,7 @@ import { useContextState } from "./cards";
 import { usePageBar, useTitleStep } from "./detail";
 import { BringWaiting } from "./BringWaiting";
 import { PlaylistFinder } from "./PlaylistFinder";
+import { SongsThatFit } from "./SongsThatFit";
 import { GapMarker, MixPill, MixToggle, SORT_LOCKED, bpmNote, mixMenuItem, sortLockedLabel, useAutomixView, useMix, useMixSwitch, useShuffleAsk } from "./PlaylistMix";
 import { Tooltip } from "../components/Tooltip";
 import "./playlist.css";
@@ -540,6 +541,7 @@ export function PlaylistPage({ id }: { id: string }) {
             )}
           </div>
         )}
+        {own && pl && !empty && <SongsThatFit playlist={pl} songCount={rows.length} />}
       </div>
       {mixSwitch.dialog}
       {shuffleAsk.dialog}

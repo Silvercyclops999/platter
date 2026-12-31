@@ -14,7 +14,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::audio::player::PlayerHandle;
-use crate::audio::dsp::{CrossfadeMode, EQ_BANDS, Leveling};
+use crate::audio::dsp::{CrossfadeMode, EQ_BANDS, Leveling, LoudLevel};
 use crate::audio::eqprofile::{self, EqChoice, EqOutput, EqProfile};
 use crate::audio::queue::ShuffleStyle;
 use crate::bridge::StreamPrefs;
@@ -240,7 +240,7 @@ pub enum CoverLight {
     Off,
 }
 
-fn yes() -> bool {
+pub(crate) fn yes() -> bool {
     true
 }
 
@@ -446,6 +446,9 @@ pub struct Settings {
     pub search_suggestions: bool,
     /// Search also shows close spellings when the words as typed find little.
     pub search_typos: bool,
+    /// A music link from another app pasted into Search is looked up (only
+    /// the link is sent) and Search shows what it points at.
+    pub music_links: bool,
     /// Remember items opened from search (shown when the empty box is focused).
     pub search_recents: bool,
     /// Media keys work while Platter is in the background.
@@ -515,6 +518,9 @@ pub struct Settings {
     pub automix_style: crate::audio::automix::Feel,
     /// Loudness leveling (synced once settings sync arrives).
     pub leveling: Leveling,
+    /// How loud leveled songs play: Quiet, Normal or Loud. This device only
+    /// (the car may want Loud while headphones stay Normal).
+    pub loudness_level: LoudLevel,
     /// dB added to every track, -12 to +12. This device only.
     pub preamp_db: f32,
     /// Soft limiter so boosts never clip. This device only.
@@ -747,6 +753,9 @@ pub struct Settings {
     pub queue_end: QueueEnd,
     /// The shuffle button has a third state, smart shuffle.
     pub smart_shuffle: bool,
+    /// "Songs that fit": library songs in a playlist's style at the end
+    /// of your own playlists, each one tap to add.
+    pub playlist_fits: bool,
     /// The top bar's friend activity button and panel.
     pub show_friend_activity: bool,
     /// Tell Plex what's playing now, so friends on the server see it live.
@@ -1002,7 +1011,12 @@ pub struct Settings {
     /// shows them on the radar).
     pub follow_get: bool,
     /// Singles from followed artists are got too, not only albums and EPs.
-    pub follow_get_singles: bool,
+    /// Saved under a new name (the old `followGetSingles` was off by
+    /// default), so it starts on for everyone once.
+    pub follow_singles: bool,
+    /// Releases out in the two months before a follow (or since it, while
+    /// nothing could be got) are got too, not only what comes out after.
+    pub follow_recent: bool,
     /// Most new albums got a day for followed artists.
     pub auto_request_cap: u32,
     /// An older build's "Auto-request new albums" switch, kept until its
@@ -1237,6 +1251,7 @@ impl Default for Settings {
             home_colour_wash: true,
             search_suggestions: true,
             search_typos: true,
+            music_links: true,
             search_recents: true,
             media_keys: true,
             media_session: true,
@@ -1269,6 +1284,7 @@ impl Default for Settings {
             automix_where: crate::audio::automix::Reach::PlaylistsAndMixes,
             automix_style: crate::audio::automix::Feel::Smooth,
             leveling: Leveling::Smart,
+            loudness_level: LoudLevel::Normal,
             preamp_db: 0.0,
             limiter: true,
             eq_enabled: false,
@@ -1368,6 +1384,7 @@ impl Default for Settings {
             daylist_hours: 3,
             queue_end: QueueEnd::KeepPlaying,
             smart_shuffle: true,
+            playlist_fits: true,
             show_friend_activity: true,
             share_activity: false,
             whats_new_announcements: true,
@@ -1471,7 +1488,8 @@ impl Default for Settings {
             release_radar: false,
             radar_notify: true,
             follow_get: true,
-            follow_get_singles: false,
+            follow_singles: true,
+            follow_recent: true,
             auto_request_cap: crate::radar::DEFAULT_CAP,
             legacy_auto_request: None,
             identify_by_sound: false,
@@ -1592,10 +1610,12 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "homeColourWash",
     "searchSuggestions",
     "searchTypos",
+    "musicLinks",
     "abLoopHandles",
     "upNextLine",
     "volumePercent",
     "playlistAskDuplicates",
+    "playlistFits",
     "playlistNewName",
     "infoWikipedia",
     "infoLastfm",
@@ -1729,7 +1749,8 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "releaseRadar",
     "radarNotify",
     "followGet",
-    "followGetSingles",
+    "followSingles",
+    "followRecent",
     "autoRequestCap",
     "saveQueueOnServer",
     "catalogueSearch",
@@ -1811,6 +1832,7 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "updateByItself",
     "notifyTrackChange",
     "actAsPlexPlayer",
+    "loudnessLevel",
     "preampDb",
     "limiter",
     "eqEnabled",
@@ -1938,6 +1960,7 @@ pub struct SettingsPatch {
     pub home_colour_wash: Option<bool>,
     pub search_suggestions: Option<bool>,
     pub search_typos: Option<bool>,
+    pub music_links: Option<bool>,
     pub search_recents: Option<bool>,
     pub media_keys: Option<bool>,
     pub media_session: Option<bool>,
@@ -1970,6 +1993,7 @@ pub struct SettingsPatch {
     pub automix_where: Option<crate::audio::automix::Reach>,
     pub automix_style: Option<crate::audio::automix::Feel>,
     pub leveling: Option<Leveling>,
+    pub loudness_level: Option<LoudLevel>,
     pub preamp_db: Option<f32>,
     pub limiter: Option<bool>,
     pub eq_enabled: Option<bool>,
@@ -2065,6 +2089,7 @@ pub struct SettingsPatch {
     pub daylist_hours: Option<u32>,
     pub queue_end: Option<QueueEnd>,
     pub smart_shuffle: Option<bool>,
+    pub playlist_fits: Option<bool>,
     pub show_friend_activity: Option<bool>,
     pub share_activity: Option<bool>,
     pub whats_new_announcements: Option<bool>,
@@ -2168,7 +2193,8 @@ pub struct SettingsPatch {
     pub release_radar: Option<bool>,
     pub radar_notify: Option<bool>,
     pub follow_get: Option<bool>,
-    pub follow_get_singles: Option<bool>,
+    pub follow_singles: Option<bool>,
+    pub follow_recent: Option<bool>,
     pub auto_request_cap: Option<u32>,
     pub identify_by_sound: Option<bool>,
     pub sound_id_scope: Option<crate::soundid::Scope>,
@@ -2259,6 +2285,7 @@ impl SettingsPatch {
             || self.crossfade_seconds.is_some()
             || self.crossfade_skip_albums.is_some()
             || self.leveling.is_some()
+            || self.loudness_level.is_some()
             || self.preamp_db.is_some()
             || self.limiter.is_some()
             || self.eq_enabled.is_some()
@@ -2341,6 +2368,7 @@ impl Settings {
         set(&mut self.home_colour_wash, p.home_colour_wash);
         set(&mut self.search_suggestions, p.search_suggestions);
         set(&mut self.search_typos, p.search_typos);
+        set(&mut self.music_links, p.music_links);
         set(&mut self.search_recents, p.search_recents);
         set(&mut self.media_keys, p.media_keys);
         set(&mut self.media_session, p.media_session);
@@ -2469,6 +2497,7 @@ impl Settings {
         set(&mut self.mix_unreleased, p.mix_unreleased);
         set(&mut self.queue_end, p.queue_end);
         set(&mut self.smart_shuffle, p.smart_shuffle);
+        set(&mut self.playlist_fits, p.playlist_fits);
         set(&mut self.sync_enabled, p.sync_enabled);
         set(&mut self.sync_settings, p.sync_settings);
         set(&mut self.sync_library, p.sync_library);
@@ -2560,7 +2589,8 @@ impl Settings {
         set(&mut self.release_radar, p.release_radar);
         set(&mut self.radar_notify, p.radar_notify);
         set(&mut self.follow_get, p.follow_get);
-        set(&mut self.follow_get_singles, p.follow_get_singles);
+        set(&mut self.follow_singles, p.follow_singles);
+        set(&mut self.follow_recent, p.follow_recent);
         set(&mut self.identify_by_sound, p.identify_by_sound);
         set(&mut self.sound_id_scope, p.sound_id_scope);
         if let Some(cap) = p.auto_request_cap {
@@ -3331,6 +3361,8 @@ pub fn publish(s: &Settings, live: &Live, db: &DbHandle) {
         automation: s.allow_automation,
     });
     live.streams.set(s.quality_home.kbps(), s.quality_away.kbps());
+    // The phone's own choice for away from home (mostly mobile data).
+    live.streams.set_phone_away(cfg!(target_os = "ios").then_some(s.phone_mobile_quality));
     live.streams.set_eases(s.ease_on_weak_signal);
     live.notify_track_change.store(s.notify_track_change, Ordering::Relaxed);
     live.auto_update.store(s.update_by_itself, Ordering::Relaxed);
@@ -3391,16 +3423,12 @@ pub fn publish(s: &Settings, live: &Live, db: &DbHandle) {
     live.home_side_lidarr.store(s.home_side_lidarr, Ordering::Relaxed);
     live.discord.set(s.discord());
     db.set_tag_view(s.tag_view());
-    let before = (crate::db::release::count_unmatched(), crate::db::release::use_musicbrainz());
     crate::db::release::set_count_unmatched(s.count_unmatched_unreleased);
     // Stored answers keep counting while offline; only new lookups stop.
     crate::db::release::set_use_musicbrainz(s.check_unmatched_musicbrainz && s.info_musicbrainz);
-    let keywords = crate::db::release::set_folder_keywords(s.archive_folder_keywords.clone());
-    let after = (crate::db::release::count_unmatched(), crate::db::release::use_musicbrainz());
+    crate::db::release::set_folder_keywords(s.archive_folder_keywords.clone());
     // Stored statuses follow what feeds the rule.
-    if keywords || before != after {
-        crate::archive::refresh_soon(db);
-    }
+    crate::archive::refresh_soon(db);
     crate::doctor::set_options(s.doctor_options());
     crate::playhistory::follow_settings(db, s);
     crate::soundid::set_options(s.sound_id_options());
@@ -3675,6 +3703,10 @@ pub async fn apply_patch(
     {
         // Every list shows another server's music now.
         ev.library_changed();
+    }
+    if patch.artist_aliases_auto.is_some() {
+        // The library shows them as one artist, or two again, right away.
+        crate::stats::aliases::rejoin(settings.db()).await;
     }
     if patch.libraries.is_some() {
         // Read the libraries now included; drop the ones left out.
@@ -5614,15 +5646,19 @@ mod tests {
         assert!(!s.release_radar && s.radar_notify, "the radar asks MusicBrainz, so it starts off; its notifications follow it");
         // Following is the ask: a followed artist's new albums are got unless
         // the user says just show them. Nothing is asked for without a follow.
-        assert!(s.follow_get && !s.follow_get_singles, "albums and EPs of followed artists, not singles");
+        assert!(s.follow_get && s.follow_singles, "new songs too: albums, EPs and singles of followed artists");
+        assert!(s.follow_recent, "and what came out just before the follow");
+        // The old singles switch (off by default) is left behind, so everyone gets singles once.
+        let old: Settings = serde_json::from_str(r#"{"followGetSingles":false}"#).unwrap();
+        assert!(old.follow_singles);
         assert_eq!(s.auto_request_cap, 3);
-        for k in ["releaseRadar", "radarNotify", "followGet", "followGetSingles", "autoRequestCap"] {
+        for k in ["releaseRadar", "radarNotify", "followGet", "followSingles", "followRecent", "autoRequestCap"] {
             assert!(SYNCED_SETTINGS.contains(&k), "{k} is synced");
         }
         let mut s = s;
-        s.apply(&serde_json::from_str(r#"{"releaseRadar":false,"radarNotify":false,"followGet":false,"followGetSingles":true,"autoRequestCap":5}"#).unwrap())
+        s.apply(&serde_json::from_str(r#"{"releaseRadar":false,"radarNotify":false,"followGet":false,"followSingles":true,"followRecent":false,"autoRequestCap":5}"#).unwrap())
             .unwrap();
-        assert!(!s.release_radar && !s.radar_notify && !s.follow_get && s.follow_get_singles);
+        assert!(!s.release_radar && !s.radar_notify && !s.follow_get && s.follow_singles && !s.follow_recent);
         assert_eq!(s.auto_request_cap, 5);
         assert!(s.apply(&serde_json::from_str(r#"{"autoRequestCap":4}"#).unwrap()).is_err());
         assert_eq!(s.auto_request_cap, 5, "a refused limit keeps the old one");

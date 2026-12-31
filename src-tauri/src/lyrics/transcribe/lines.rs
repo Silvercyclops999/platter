@@ -30,6 +30,8 @@ pub struct Line {
     pub start_ms: u32,
     pub end_ms: u32,
     pub words: Vec<Word>,
+    /// The recognizer wasn't sure of it ([`GUESS`]).
+    pub guess: bool,
 }
 
 impl Line {
@@ -62,6 +64,10 @@ const STOCK_PHRASES: [&str; 6] = [
 /// music, made-up lines come out around 0.2 to 0.4, sung ones well above.
 /// Set low on purpose until the measured songs say otherwise.
 pub const UNSURE: f32 = 0.35;
+/// A line the recognizer was less sure of than this is shown as a guess.
+/// Measured on eight songs: under it about half the words are right, from
+/// 0.8 up five in six or more.
+pub const GUESS: f32 = 0.7;
 /// The prompt can only be read back while it's in the model's context:
 /// near the start.
 const ECHO_BEFORE_MS: u32 = 60_000;
@@ -230,18 +236,19 @@ pub fn to_lines(segments: &[Segment]) -> Vec<Line> {
         if is_stock(&words) {
             continue;
         }
+        let guess = seg.sure.is_some_and(|p| p < GUESS);
         let mut cur: Vec<Word> = Vec::new();
         for w in words {
             if let Some(prev) = cur.last() {
                 let gap = w.start_ms.saturating_sub(prev.end_ms);
                 let split = gap >= PAUSE_MS || (gap >= SOFT_PAUSE_MS && cur.len() >= SOFT_WORDS) || cur.len() >= MAX_WORDS;
                 if split {
-                    push_line(&mut lines, std::mem::take(&mut cur));
+                    push_line(&mut lines, std::mem::take(&mut cur), guess);
                 }
             }
             cur.push(w);
         }
-        push_line(&mut lines, cur);
+        push_line(&mut lines, cur, guess);
     }
     spread_piled(drop_loops(lines))
 }
@@ -349,7 +356,7 @@ pub fn without_loops(text: &str) -> String {
         if let Some(words) = timed_words(row) {
             let words: Vec<Word> = words.into_iter().map(|(at, text)| Word { start_ms: at, end_ms: at, text }).collect();
             let (start_ms, end_ms) = (words[0].start_ms, words.last().map_or(0, |w| w.start_ms + LAST_WORD_MS));
-            lines.push(Line { start_ms, end_ms, words });
+            lines.push(Line { start_ms, end_ms, words, guess: false });
         } else if !is_gap_row(row) {
             return text.to_owned();
         }
@@ -367,11 +374,11 @@ fn is_gap_row(row: &str) -> bool {
     row.is_empty() || row.strip_prefix('[').and_then(|r| r.strip_suffix(']')).is_some_and(|t| parse_stamp(t).is_some())
 }
 
-fn push_line(lines: &mut Vec<Line>, words: Vec<Word>) {
+fn push_line(lines: &mut Vec<Line>, words: Vec<Word>, guess: bool) {
     let words = tidy_line(words);
     let (Some(first), Some(last)) = (words.first(), words.last()) else { return };
     let (start_ms, end_ms) = (first.start_ms, last.end_ms.max(first.start_ms));
-    lines.push(Line { start_ms, end_ms, words });
+    lines.push(Line { start_ms, end_ms, words, guess });
 }
 
 /// `mm:ss.xx`.
@@ -381,9 +388,15 @@ fn stamp(ms: u32) -> String {
 }
 
 /// Lines as enhanced LRC: a line time, then a time before every word. A long
-/// silence between lines gets an empty timed line (shown as a gap).
+/// silence between lines gets an empty timed line (shown as a gap). Lines
+/// that are guesses are named by their times in a header of their own, which
+/// older versions and other players skip.
 pub fn to_lrc(lines: &[Line]) -> String {
     let mut out = String::new();
+    let guesses: Vec<String> = lines.iter().filter(|l| l.guess).map(|l| stamp(l.start_ms)).collect();
+    if !guesses.is_empty() {
+        out.push_str(&format!("[{GUESSES}:{}]\n", guesses.join(" ")));
+    }
     for (i, l) in lines.iter().enumerate() {
         if i > 0 {
             let prev = &lines[i - 1];
@@ -401,6 +414,15 @@ pub fn to_lrc(lines: &[Line]) -> String {
         out.push('\n');
     }
     out
+}
+
+/// The header [`to_lrc`] names guesses in.
+const GUESSES: &str = "guesses";
+
+/// Where the lines of a stored transcription that are guesses start (ms).
+pub fn guesses(text: &str) -> Vec<u32> {
+    let row = text.lines().next().and_then(|l| l.trim().strip_prefix('[')?.strip_suffix(']')?.strip_prefix(GUESSES)?.strip_prefix(':'));
+    row.map(|r| r.split(' ').filter_map(parse_stamp).collect()).unwrap_or_default()
 }
 
 /// `mm:ss.xx` to ms.
@@ -571,6 +593,25 @@ mod tests {
         let text: Vec<String> = kept.iter().map(|s| s.words.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ")).collect();
         assert_eq!(text, vec!["Hold on", "to me now"]);
         assert_eq!(keep_sure(vec![seg(vec![w(0, 100, " hi")])], "").len(), 1, "no score keeps the line");
+    }
+
+    #[test]
+    fn lines_it_wasnt_sure_of_are_saved_as_guesses() {
+        let words = |at: u32, t: &[&str]| t.iter().enumerate().map(|(i, t)| w(at + i as u32 * 300, at + i as u32 * 300 + 200, t)).collect::<Vec<_>>();
+        let segs = [
+            Segment { words: words(1_000, &[" plain", " as", " day"]), sure: Some(GUESS) },
+            Segment { words: words(4_000, &[" some", " kind", " of"]), sure: Some(GUESS - 0.01) },
+            Segment { words: words(7_000, &[" who", " knows"]), sure: None },
+        ];
+        let lines = to_lines(&segs);
+        assert_eq!(lines.iter().map(|l| l.guess).collect::<Vec<_>>(), [false, true, false]);
+        let lrc = to_lrc(&lines);
+        assert_eq!(guesses(&lrc), [4_000]);
+        // The header is no line of its own, here or in an older version.
+        let read = parse_lyrics_text(&lrc);
+        assert_eq!(read.lines, ["Plain as day", "Some kind of", "Who knows"]);
+        assert!(!to_lrc(&lines[..1]).contains(GUESSES));
+        assert!(guesses("[00:04.00]guesses").is_empty() && guesses("").is_empty());
     }
 
     #[test]

@@ -13,7 +13,10 @@ import { backend, type Backend } from "../lib/backend";
 import { formatDuration } from "../lib/format";
 import type { AppError, DeepLinkOpen, ShareKind } from "../lib/types";
 import { player, usePlayer } from "./player";
-import { nav } from "./router";
+import { linkIn } from "./musicLinks";
+import { nav, useRouter } from "./router";
+import { usePhoneForm } from "../phone/form";
+import { usePhoneUi } from "../phone/phoneUi";
 import { joinSession, listenAlong } from "./social";
 import { openShareLink } from "./sharing";
 import { toast, useToasts, type ToastArt } from "./toasts";
@@ -172,7 +175,7 @@ export function relayName(relay: string | null): string {
 }
 
 /** The user said yes to the waiting link. */
-export async function confirmLink(b: Backend = backend): Promise<void> {
+export async function confirmLink(b: Backend = backend, opts: { room?: boolean } = {}): Promise<void> {
   const a = useLinkAsk.getState().ask;
   useLinkAsk.setState({ ask: null });
   if (!a) return;
@@ -183,7 +186,7 @@ export async function confirmLink(b: Backend = backend): Promise<void> {
       toast.info("Listening sessions are coming back in an update soon");
       return;
     }
-    await joinSession(a.link, b);
+    await joinSession(a.link, b, opts.room ?? false);
   } else {
     await openShareLink(a.link, b);
   }
@@ -206,6 +209,17 @@ export async function openDeepLink(o: DeepLinkOpen, b: Backend = backend): Promi
   }
   if (o.shareAsk) {
     useLinkAsk.setState({ ask: { what: "share", link: o.shareAsk, relay } });
+    return;
+  }
+  if (o.search) {
+    // A music link another app sent: Search looks up what it points at. On
+    // the phone the player and any sheet step aside so Search shows, and a
+    // Search already open takes the new words even if they match its last ones.
+    if (usePhoneForm.getState().phone) usePhoneUi.setState({ nowPlaying: false, lyrics: false, sheets: [] });
+    const to = { name: "search", query: linkIn(o.search) } as const;
+    const r = useRouter.getState();
+    if (r.entries[r.index].route.name === "search") r.replace(to);
+    else nav.go(to);
     return;
   }
   if (o.status === "notInLibrary") {

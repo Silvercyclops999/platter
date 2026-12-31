@@ -226,6 +226,7 @@ fn read_library(root: &Pv, out: &mut Parsed) -> bool {
             duration_ms: t.int("Total Time").filter(|n| *n > 0).map(|n| n as u64),
             isrc: None,
             service_id: None,
+            ..Default::default()
         };
         if t.yes("Loved") || t.yes("Favorited") {
             liked.push(song.clone());

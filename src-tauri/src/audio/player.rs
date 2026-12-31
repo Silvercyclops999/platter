@@ -289,6 +289,7 @@ enum Cmd {
     QueueAdd(Vec<Track>, AddAt, Reply<()>),
     QueueRemove(String, Reply<()>),
     QueueMove(String, usize, Reply<()>),
+    QueueMoveInNextUp(String, usize, Reply<()>),
     /// Several moves, all or none.
     QueueMoves(Vec<(String, usize)>, Reply<()>),
     QueueClear(Reply<()>),
@@ -912,6 +913,11 @@ impl PlayerHandle {
     }
     pub async fn queue_move(&self, item_id: String, to_index: usize) -> AppResult<()> {
         self.call(|r| Cmd::QueueMove(item_id, to_index, r)).await
+    }
+    /// Reorders a "Next up" entry among the ones still to come (see
+    /// [`super::queue::Queue::move_in_next_up`]).
+    pub async fn queue_move_in_next_up(&self, item_id: String, to_index: usize) -> AppResult<()> {
+        self.call(|r| Cmd::QueueMoveInNextUp(item_id, to_index, r)).await
     }
     /// Several queue moves, all or none.
     pub async fn queue_moves(&self, steps: Vec<(String, usize)>) -> AppResult<()> {
@@ -1589,6 +1595,9 @@ impl Actor {
         if self.corr_bypass {
             dsp.correction = None;
         }
+        // The room each song makes for the boosts, as the engine works it out.
+        let rate = self.engine.published_format().map_or(48_000, |f| f.sample_rate);
+        dsp.boost_db = crate::audio::dsp::boost_db(&dsp, rate);
         dsp
     }
 
@@ -2412,6 +2421,12 @@ impl Actor {
             }
             Cmd::QueueMove(id, to, reply) => {
                 let r = self.queue.move_item(&id, to);
+                self.update_next();
+                self.mark_dirty();
+                let _ = reply.send(r);
+            }
+            Cmd::QueueMoveInNextUp(id, to, reply) => {
+                let r = self.queue.move_in_next_up(&id, to);
                 self.update_next();
                 self.mark_dirty();
                 let _ = reply.send(r);

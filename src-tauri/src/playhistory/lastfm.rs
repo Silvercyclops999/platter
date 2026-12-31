@@ -142,7 +142,7 @@ pub fn parse_recent(body: &[u8], page: u64) -> AppResult<(Vec<Fetched>, bool, Op
             continue;
         };
         // Last.fm has no id for a scrobble; its time and song name it.
-        let id = format!("{at}:{}:{}", fold::fold_artist(artist.as_deref().unwrap_or("")), title.to_lowercase());
+        let id = format!("{at}:{}:{}", fold::fold_artist_as_written(artist.as_deref().unwrap_or("")), title.to_lowercase());
         out.push(Fetched {
             source_id: id,
             played_at: at * 1000,

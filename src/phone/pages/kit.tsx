@@ -4,6 +4,7 @@
  * links, the play row, and a frame that makes a computer page's own
  * buttons phone-sized where a page is simple enough to borrow.
  */
+import { holdRef } from "../gestures";
 import { ChevronRight, Pause, Play, Shuffle } from "lucide-react";
 import { Suspense, useRef, type ReactNode } from "react";
 import { Art } from "../../components/Art";
@@ -14,7 +15,6 @@ import { player, usePlayer } from "../../stores/player";
 import { nav, type Route } from "../../stores/router";
 import { updateSettings, useSettings } from "../../stores/settings";
 import { BackBar, PageLoading } from "./common";
-import "./parity.css";
 
 /** A page opened from another: Back, the title, an optional line under it, then the page. */
 export function PageFrame({
@@ -121,8 +121,11 @@ export function Tile({
   onOpen,
   extra,
   label,
+  onHold,
 }: {
   title: string;
+  /** A long press: the record's or playlist's sheet. */
+  onHold?: () => void;
   sub?: ReactNode;
   thumb?: string | null;
   /** Art of its own (a mix's), in place of `thumb`. */
@@ -155,7 +158,7 @@ export function Tile({
   return (
     <li className="ph-x__tile" aria-label={label}>
       {onOpen ? (
-        <button type="button" className={`ph-card-tile ph-card-tile--fluid ${round ? "is-round" : ""}`} onClick={onOpen}>
+        <button type="button" ref={holdRef(onHold)} className={`ph-card-tile ph-card-tile--fluid ${round ? "is-round" : ""}`} onClick={onOpen}>
           {words}
         </button>
       ) : (
@@ -172,6 +175,7 @@ export function Row({
   title,
   sub,
   onOpen,
+  onHold,
   end,
   label,
   className = "",
@@ -180,6 +184,8 @@ export function Row({
   title: ReactNode;
   sub?: ReactNode;
   onOpen?: () => void;
+  /** A long press: the sheet of the record or artist it stands for. */
+  onHold?: () => void;
   end?: ReactNode;
   label?: string;
   className?: string;
@@ -196,7 +202,7 @@ export function Row({
   return (
     <li className={`ph-x__row ${className}`} aria-label={label}>
       {onOpen ? (
-        <button type="button" className="ph-row" onClick={onOpen}>
+        <button type="button" ref={holdRef(onHold)} className="ph-row" onClick={onOpen}>
           {body}
         </button>
       ) : (

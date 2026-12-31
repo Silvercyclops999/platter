@@ -6,13 +6,25 @@
 use super::engine::Hints;
 use super::model::ModelKind;
 
+/// Where a device hears the voice apart from the music.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceOn {
+    /// It hears the song as it is.
+    Nowhere,
+    /// While a graphics card is in use.
+    GraphicsCard,
+    /// On its processor. That takes a while, so a song someone is waiting
+    /// on is heard as it is first and with the voice apart right after.
+    Processor,
+}
+
 /// One way of writing songs down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Setup {
     /// The speech model (one picked in Settings goes before it).
     pub model: ModelKind,
-    /// Hear the voice apart from the music (needs a graphics card).
-    pub voice: bool,
+    /// Hear the voice apart from the music.
+    pub voice: VoiceOn,
     /// How many readings each stretch is searched with (0: one quick pass).
     pub beam: u8,
     /// Tell the model the song's title and artist first, when it hears the
@@ -21,11 +33,11 @@ pub struct Setup {
 }
 
 /// A computer using its graphics card.
-pub const GRAPHICS_CARD: Setup = Setup { model: ModelKind::Turbo, voice: true, beam: 0, title: true };
+pub const GRAPHICS_CARD: Setup = Setup { model: ModelKind::Turbo, voice: VoiceOn::GraphicsCard, beam: 0, title: true };
 /// A computer using its processor.
-pub const PROCESSOR: Setup = Setup { model: ModelKind::Small, voice: false, beam: 0, title: true };
+pub const PROCESSOR: Setup = Setup { model: ModelKind::Small, voice: VoiceOn::Nowhere, beam: 0, title: true };
 /// A Platter Bridge: a server's processor, with time to spare at night.
-pub const BRIDGE: Setup = Setup { model: ModelKind::Small, voice: false, beam: 0, title: true };
+pub const BRIDGE: Setup = Setup { model: ModelKind::Small, voice: VoiceOn::Processor, beam: 0, title: true };
 
 impl Setup {
     /// This computer's setup.
@@ -49,7 +61,7 @@ mod tests {
 
     #[test]
     fn a_setup_decides_what_the_model_is_told() {
-        let s = Setup { model: ModelKind::Small, voice: false, beam: 5, title: true };
+        let s = Setup { model: ModelKind::Small, voice: VoiceOn::Nowhere, beam: 5, title: true };
         let h = s.hints(ModelKind::Small, Some("Song"), Some("Band"));
         assert_eq!((h.beam, h.prompt.as_str()), (5, "Song by Band."));
         let h = Setup { title: false, beam: 0, ..s }.hints(ModelKind::Turbo, Some("Song"), Some("Band"));

@@ -30,6 +30,10 @@ pub struct ServerInfo {
     pub online: bool,
     pub version: Option<String>,
     pub connection: Option<ConnectionKind>,
+    /// Whether it has a music library, once Platter has looked (while
+    /// choosing a server after sign-in). `None` until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_music: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,6 +49,14 @@ pub struct AuthStatus {
     /// Plex rejected the saved sign-in. The app stays open (cached music
     /// still plays) with a "Please sign in again" banner.
     pub reauth_required: bool,
+    /// Signed in, with nothing to connect to: `noServers` (the account has
+    /// no Plex server, of its own or shared) or `noServerList` (plex.tv
+    /// didn't answer, so the list isn't known yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Why the last sign-in didn't finish, in plain words, until the next try.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_error: Option<String>,
 }
 
 impl AuthStatus {
@@ -56,6 +68,8 @@ impl AuthStatus {
             server: None,
             needs_server_pick: false,
             reauth_required: false,
+            problem: None,
+            sign_in_error: None,
         }
     }
 }
@@ -69,6 +83,14 @@ pub struct PinInfo {
     pub auth_url: String,
     /// ISO 8601 from plex.tv, when present.
     pub expires_at: Option<String>,
+    /// Whether the browser opened on the sign-in page. When it didn't, the
+    /// sign-in screen says to open the link by hand.
+    #[serde(default = "yes")]
+    pub opened: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,9 +170,12 @@ mod tests {
                 online: true,
                 version: None,
                 connection: Some(ConnectionKind::Relay),
+                has_music: None,
             }),
             needs_server_pick: false,
             reauth_required: true,
+            problem: None,
+            sign_in_error: None,
         };
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["state"], "signedIn");
@@ -159,6 +184,8 @@ mod tests {
         assert_eq!(v["reauthRequired"], true);
         assert_eq!(v["server"]["machineId"], "m");
         assert_eq!(v["server"]["connection"], "relay");
+        assert!(v["server"].get("hasMusic").is_none(), "not looked at yet: left out");
+        assert!(v.get("problem").is_none() && v.get("signInError").is_none());
         let h = serde_json::to_value(HealthStatus::NoAuth).unwrap();
         assert_eq!(h, "noAuth");
     }

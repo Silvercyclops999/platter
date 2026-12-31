@@ -27,6 +27,7 @@ import { SignalPlate } from "./SignalSheet";
 
 import { OutputButton } from "./DeviceSheet";
 import { CoverDeck, NP_ART_CSS } from "./CoverDeck";
+import { usePullToClose } from "./pullToClose";
 import { LyricsCard } from "./LyricsScreen";
 import { NP_OPEN_MS, afterFrame, flyCover, whenIdle } from "./motion";
 import { phone, usePhoneUi } from "./phoneUi";
@@ -252,6 +253,8 @@ const PlayerBody = memo(function PlayerBody({ track, screen, art = null, bare = 
   const coverTap = useCoverTap();
   const scroller = useRef<HTMLDivElement>(null);
   useScrolled(scroller);
+  // Pulled down from anywhere on it (scrolled to the top), the player closes.
+  usePullToClose(screen, scroller, phone.closePlayer);
   return (
     <div ref={scroller} className="ph-np__scroll">
       <div
@@ -424,7 +427,6 @@ function UpNext() {
           <span className="ph-upnext__title">{next.title}</span>
           <span className="ph-upnext__artist">{trackArtistLine(next)}</span>
         </span>
-        <ListMusic className="ph-upnext__icon" size={20} aria-hidden="true" />
       </button>
       {current && moods.length > 0 && (
         <button

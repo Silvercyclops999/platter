@@ -148,9 +148,7 @@ async fn stopped_elsewhere_and_gone_are_told_apart() {
 
 #[tokio::test]
 async fn nobody_listening_fails_fast() {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    drop(l);
+    let addr = crate::test_ports::dead_addr();
     let dev = CastDevice {
         id: "cast:x".into(),
         name: "X".into(),

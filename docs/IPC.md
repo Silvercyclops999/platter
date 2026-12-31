@@ -43,13 +43,26 @@ the URL.
 | Command | Args | Returns |
 | --- | --- | --- |
 | `auth_status` | – | `AuthStatus` |
-| `auth_start` | – | `PinInfo { code, authUrl, expiresAt }` (also opens the browser) |
+| `auth_start` | – | `PinInfo { code, authUrl, expiresAt, opened }` (also opens the browser; `opened` is false when it couldn't) |
 | `auth_cancel` | – | – |
 | `auth_sign_out` | – | – |
 | `servers_list` | – | `ServerInfo[]` |
 | `server_select` | `{ machineId }` | – |
+| `server_check_now` | – | – (asks plex.tv for the servers again if none came, else checks the server now) |
 
-`AuthStatus = { state: "signedOut" | "pending" | "signedIn", username?, avatar?, server?: ServerInfo, needsServerPick: bool, reauthRequired: bool }`
+`AuthStatus = { state: "signedOut" | "pending" | "signedIn", username?, avatar?, server?: ServerInfo, needsServerPick: bool, reauthRequired: bool, problem?: "noServers" | "noServerList", signInError?: string }`
+
+`problem` is set when signed in with nothing to connect to: the account has
+no Plex server of its own or shared with it (`noServers`), or plex.tv didn't
+answer so the list isn't known (`noServerList`, tried again by itself).
+`signInError` says in plain words why the last sign-in didn't finish (the
+code ran out, plex.tv out of reach) until the next try.
+
+With several servers and none chosen yet, the core looks at which have a
+music library (each for at most 8 seconds) and connects by itself when that
+settles it: the only one with music, else the one of those the account owns.
+`ServerInfo.hasMusic` carries what it found, for the list when it still has
+to ask.
 
 `avatar` is the Plex account's profile picture as an art path
 (`/ext/https://plex.tv/users/<id>/avatar?c=<n>`), served by the `art`
@@ -901,8 +914,11 @@ analysed.
 | `share_info` | `{ kind: "track"|"album"|"artist"|"playlist", id, atSeconds? }` | `{ appLink, public: "available"|"unreleased"|"off"|"none" }` |
 | `share_public_link` | `{ kind, id }` | the public link (string) |
 | `deep_link_take` | – | `DeepLinkOpen` or null |
+| `music_link_find` | `{ url }` | `LinkFind`: what a music link from another app points at; notFound when nobody knows it, invalid for text that isn't one |
 
-`DeepLinkOpen = { status: "open"|"notInLibrary"|"invalid", kind?, id?, albumId?, atSeconds?, join? }` (`join`: a listening session invite to pass to `listen_join`)
+`LinkFind = { kind: "song"|"album"|"artist", title, artist, query }` (`query`: the lead artist and the title without featured artists or edition notes, for Search)
+
+`DeepLinkOpen = { status: "open"|"notInLibrary"|"invalid", kind?, id?, albumId?, atSeconds?, join?, search? }` (`join`: a listening session invite to pass to `listen_join`; `search`: the music link or words an open link carries, for Search)
 
 `appLink` is a `platter://` link: `platter://<song|album|artist|playlist>/<id>`,
 plus `?t=<seconds>` for a song when `atSeconds` is given, and `s=<tag>`, eight
@@ -935,6 +951,13 @@ Opening a `platter://` link (the OS starts or focuses Platter with it) is
 resolved in the core, kept until the UI takes it with `deep_link_take`, and
 announced with event `deeplink://open` (no payload). A song opens its album;
 with `atSeconds`, the player seeks there once when that song starts playing.
+
+`platter://open?url=<link>` hands a music link from another app to Search, the
+same way pasting it does. The phone's Share menu can send one through a
+shortcut. The url runs to the end of the link, so one that wasn't encoded
+keeps its own `&` parts; `?text=<words>` searches for words instead. Line breaks
+become spaces, up to 2000 characters. The iPhone app registers the `platter`
+scheme too, so these links and shared `platter://` links open it.
 
 ## Share cards
 | Command | Args | Returns |
@@ -1545,6 +1568,7 @@ the call: when the artist or lyrics request fails, that part is just left out.
 | `lyrics_choose` | `{ trackId, pick }` | – |
 | `lyrics_look_again` | `{ trackId }` | – |
 | `lyrics_search_web` | `{ trackId }` | – |
+| `lyrics_paste` | – | `string \| null` |
 | `lyrics_asked` | `{ trackId }` | `bool` |
 | `lyrics_offset` | `{ trackId, offsetMs }` | – |
 | `lyrics_choices_count` | – | `number` |
@@ -1592,7 +1616,10 @@ song wasn't asked in the last half hour. Only a Bridge that answers and has
 Lyrics for every song on is asked. The Bridge leaves out songs it doesn't
 know yet (it reads the library again first, at most every two minutes) and
 songs with lyrics in Plex or LRCLIB, does the playing song straight away with
-all of its threads, whatever the hour, and the rest as the server allows. A
+all of its threads, whatever the hour, and the rest as the server allows.
+Songs asked for are heard as they are first, and once more with the singing
+taken apart once the next song has its quick words, so their words can come
+back twice, the second time better. A
 newer ask drops songs an older one left waiting. The words come back as the
 Bridge's other transcriptions do. `lyrics://asked` (the song ids) says an ask
 went; `lyrics_asked { trackId }` is true for ten minutes after a song was
@@ -1624,6 +1651,30 @@ by ear. If
 the words match but their timing doesn't, they are lined up again as below.
 This works from the saved transcription alone, so a phone does it too.
 
+A song that is another version (unreleased, a remix, live) can keep a verse
+and a chorus of the published one and have new words for the rest. When it
+has a transcription, published lines are put where they are sung, in up to
+eight sets found, and what was heard fills the rest. Those lyrics come back
+with `pieced: true`, timed to this recording. This needs no
+`lyricsReleasedForVersions`: written lines go only where the singing follows
+them, and in short gaps between those where a line went unheard. A set within two seconds of the song's length, and in time with it, is shown whole
+unless 30 words and a quarter of the song were heard differently. With "Show
+auto-transcribed lyrics" off, or a set picked by the user, nothing is put
+together, and the song isn't transcribed for it.
+
+A set with the same title and a length within a second is the same cut, so it
+shows without waiting for a transcription, even for an unreleased song. One
+listed under the same album but more than ten seconds off is another cut.
+
+A search leaves the guests out of the title ("Song (Remix) (feat. A)" is
+searched as "Song (Remix)"). When nothing turns up under the song's own
+artists, the first two guests are asked about too, and what is listed under
+them counts only with the same title and length.
+
+Lines a transcription wasn't sure of come back with `guess: true`, and are
+shown in italics with a note. They are saved as a header in the text,
+`[guesses:mm:ss.xx mm:ss.xx]`, which older versions skip.
+
 Lyrics found without timing (or shown unsynced for another version's
 timing) are lined up to the song when it has a transcription: each word the
 transcription heard in order takes its time, the rest are spread between.
@@ -1631,13 +1682,13 @@ They come back `synced` with `timedHere: true` and their own `source`. When
 too few words line up they stay unsynced. Songs whose only lyrics are
 unsynced are transcribed like songs without lyrics, so this can happen.
 
-`Lyrics = { synced, lines: string[], timed?: LyricLine[], credit?, source: "plex"|"file"|"user"|"lrclib", borrowedTiming?, timedHere? }`.
+`Lyrics = { synced, lines: string[], timed?: LyricLine[], credit?, source: "plex"|"file"|"user"|"lrclib", borrowedTiming?, timedHere?, pieced? }`.
 `source` is `file` when the Plex stream is a file next to the song (the
 stream names Plex's local media agent, or no agent) or the words come from
 the song file's own tags (see `docs/TAGGING.md`), `plex` when an agent
 such as LyricFind supplied it, `user` for lyrics written in the app.
 `lines` is the text in file order, `""` marking a break between verses.
-`timed` is there when `synced`: lines in play order, `{ startMs, text, words?: { startMs, text }[] }`,
+`timed` is there when `synced`: lines in play order, `{ startMs, text, words?: { startMs, text }[], guess? }`,
 a line with several time tags appearing once per tag, `text: ""` marking an
 instrumental gap. `words` comes from enhanced LRC `<mm:ss.xx>` tags or Plex
 spans with their own offsets; joined, the words make `text`. An LRC
@@ -1661,7 +1712,10 @@ theirs without timing are lined up to it when shown (`timedHere`), so words
 pasted from a website and small corrections stay in time, with section labels
 such as `[Chorus]` left out. The text itself is stored as it was typed.
 `lyrics_search_web` opens a web search for the title, artist
-and "lyrics" in the browser. Nothing is read back from it.
+and "lyrics" in the browser. Nothing is read back from it. `lyrics_paste`
+returns the text on the clipboard when the user presses Paste in the lyrics
+editor, or `null` when there is none or it is over 64 KB. It is never read
+at any other time.
 
 `lyrics_export` opens a save dialog (suggested name `fileName` made safe for
 file systems, ending in `.lrc`) and writes `text` where the user picks.
@@ -2243,9 +2297,11 @@ old layout so the map doesn't flip over.
 | `whats_new_seen` | – | – |
 | `listen_state` | – | `ListenView` |
 | `listen_start` | – | `ListenView` with the first invite |
-| `listen_invite` | `{ fresh: bool }` | `ListenView` with an unused invite (a new one when `fresh`, or when the last was used or ran out). Host only |
+| `listen_invite` | `{ fresh: bool }` | `ListenView` with the session's invite (a new one when `fresh` or when the last ran out; a new one stops the old one working). Host only |
 | `listen_stop` | – | – (ends the session you host, or leaves the one you're in) |
-| `listen_join` | `{ link }` | `ListenView` (`connecting` until the host's first state arrives) |
+| `listen_join` | `{ link, room: bool \| null }` | `ListenView` (`connecting` until the host's first state arrives). `link` is a `platter://join/` link or the join page's web link. With `room`, nothing plays here: the host's speaker plays and this is a remote. Joining the session you're in again only sets `room` |
+| `listen_set_room` | `{ room: bool }` | `ListenView`. Guest only: in the room (nothing plays here) or somewhere else (play along) |
+| `listen_find` | `{ query }` | `FoundSong[]`, at most 12, from the host's library (the host searches its own). Unreleased songs are left out when the host hides unreleased titles. `network` when the host doesn't answer in time |
 | `listen_add` | `{ trackIds: string[] }` | – (a guest's go to the host) |
 | `listen_control` | `{ op: ListenOp }` | – (a guest's go to the host; refused when the host only lets others add) |
 | `listen_remove` | `{ personId }` | `ListenView`. Host only |
@@ -2258,7 +2314,19 @@ old layout so the map doesn't flip over.
 
 `WhatsNew = { following: bool, items: { album: Album, new: bool }[], unseen }`
 
-`ListenView = { role: "none"|"host"|"guest", sessionId?, hostName?, invite?: { link, qr?: { size, rows }, expiresAt (unix ms) }, people: { id, name, avatar?, host, me, cantHear }[], listeners: string[], guestsCanControl, nowBy?, queue: { trackId, by? }[], status?: "connecting"|"live"|"hostGone"|"ended"|"removed", relay: "connecting"|"ok"|"unreachable"|"limited", cantHear: string[], missing?: { title?, artist?, unreleased }, anotherVersion }`
+`ListenView = { role: "none"|"host"|"guest", sessionId?, hostName?, invite?: { link, appLink, qr?: { size, rows }, expiresAt (unix ms) }, people: { id, name, avatar?, host, me, cantHear, room? }[], listeners: string[], guestsCanControl, nowBy?, queue: { trackId, by?, title?, artist? }[], status?: "connecting"|"live"|"hostGone"|"ended"|"removed", relay: "connecting"|"ok"|"unreachable"|"limited", cantHear: string[], missing?: { title?, artist?, unreleased }, anotherVersion, room?, now?: { trackId, title?, artist?, unreleased, positionMs, at (unix ms), durationMs, playing } }`
+
+`FoundSong = { trackId, title, artist, durationMs }`
+
+The invite's `link` is the join page on the web, with the invite after the
+`#` so it never reaches the web server; `appLink` is the same invite as a
+`platter://join/` link and the QR code holds `link`. One invite lets anyone
+in until it runs out. Removing someone makes a new one. A guest's `now` is
+the song playing as the host sent it, with where the host was at `at` on
+this clock, so a guest in the room can show it without playing anything.
+A guest's added songs go with their title, artist and length, so a guest
+on another server can add its own copies: the host matches each to a copy
+of its own and says which it has none of.
 
 For the host, `cantHear` on a person and the `cantHear` names say who has no
 copy of the song playing. For a guest, `missing` says the host's song isn't
@@ -2690,7 +2758,8 @@ State is kept in the library cache's `kv` table (`circle.state`).
 | `stats_played_artists` | `{ query, limit? }` | `{ key, name, plays }[]`, played artists whose name has `query` in it, most played first |
 
 One artist under two names counts as one in top artists, artist counts,
-new artists, Wrapped, recaps, Play these and Home's Top artists: when their
+new artists, Wrapped, recaps, Play these and Home's Top artists, and shows as
+one artist in the library, with the albums of both on one page: when their
 library artists share a MusicBrainz artist id (Plex's `mbid://` guid, kept
 in `artists.mbid` at sync; a read without guids keeps the id known), unless
 the setting `artistAliasesAuto` is off or the pair was kept apart, or when
@@ -2914,6 +2983,8 @@ Settings: `requestsFromOthers` (on), `requestRules` (`{ userId, rule: "off" | "a
 
 ### Managed and protected artists
 
+`beside` is true for a protected artist when Lidarr's folder for them is apart from every curated folder. A release the library doesn't hold then goes into that folder, as for a Managed artist. It takes all of these: Lidarr's folder is inside a Lidarr root folder (not the staging one), no such root holds any of the artist's other albums, the folder isn't inside or around a curated album or another protected artist's folder, and the place of every curated file is known. The request checks it again against the folder Lidarr has at that moment. An album held under the same title, or a single whose song is held as a plain release, is refused.
+
 Each artist is Managed (Lidarr owns its folder, imports, renames and upgrades in place) or Protected (curated: Lidarr only downloads into the staging folder and Platter adds albums to the library itself). Auto picks Protected when any file's release status isn't released (`tags::provenance`), an album is typed demo, unreleased, leak or bootleg, the artist is in the library and on Lidarr's import list exclusions, or its albums sit inside a protected artist's folder or share a release group found there (Lidarr artists credited on those release groups too). Choices, the catch-up cursor and claims, the changes log, staged albums and better-copy memory are shared through the sync store (`lidarr` namespace, in the Library group).
 
 | Command | Args | Returns |
@@ -2936,7 +3007,7 @@ Each artist is Managed (Lidarr owns its folder, imports, renames and upgrades in
 | `lidarr_staged_undo` | `{ id, trashOk }` | `LidarrStaged`; `invalid` asking about Plex's "Empty trash automatically after every scan" when it's on and `trashOk` is false |
 | `lidarr_hunt` | – | `LidarrHuntItem[] = { albumId, title, artist, now, state, note }[]`, `state` one of `atTarget`, `requested`, `waiting`, `partlyUpgraded`, `outOfScope`, `needsProfile`, `failed` |
 
-`LidarrArtistMode = { key, name, artistId, mbid, lidarrId, lidarrPath, folder, mode: "managed"|"protected", setting, auto, line, reasons, files, curatedFiles, excluded }`; `line` is one sentence like "Protected: 403 files tagged unreleased or leaked".
+`LidarrArtistMode = { key, name, artistId, mbid, lidarrId, lidarrPath, folder, mode: "managed"|"protected", setting, auto, line, reasons, files, curatedFiles, excluded, beside }`; `line` is one sentence like "Protected: 403 files tagged unreleased or leaked".
 `LidarrArtistPrefs = { mode, autoAdd: boolean|null, hunt, target, name }`.
 `LidarrChange = { id, at, device, what, before, after, asked, undo, putBackAt, practice, byLidarr }`; `byLidarr` marks a change Lidarr made on its own that Platter noticed (an album switched to another edition between two reads, logged as "Lidarr switched <album> to the <n>-track edition"; Platter does nothing about it); `asked` is false for writes to albums Platter requested itself (monitoring, freeing staging), which don't ask but are logged; `practice` marks what practice mode would have done.
 `LidarrStaged = { id, albumId, lidarrArtistId, artist, title, releaseGroup, partial, state: "waiting"|"ready"|"practice"|"added"|"undone", reason, plan: { folder, files: { src, name, edits: [tag, value|null][] }[] }|null, folder, confident, doubts, auto, at, updatedAt }`.
@@ -2972,7 +3043,7 @@ A file swaps when it and the new file carry the same ISRC, or when all of these 
 `UpgradeFailure` is `{ kind }` with `noMapping`, `shareUnreachable { path }`, `changed { name }`, `stagingMissing { name }`, `fileLocked { name }`, `nameTaken { name }`, `tagCopyFailed { name, why }`, `backupNotWritable { path }`, `backupInLibrary { path }`, `moveFailed { name }`, `rescanFailed`, `plexUnreachable` or `backupMissing { name }`. Each leaves the old files in place.
 With `betterCopies` on and `upgradesAsk` off (both the defaults), the background loop swaps imported upgrades on its own when the album doesn't need asking per song. With `betterCopies` off, every swap waits for the user.
 
-With `betterCopies` on (the default, synced), the same loop asks for better copies of the whole library about once a day for all the owner's devices, from a device with the share mapping only. Albums below `betterCopiesAim` (`lossless` or `hiRes`) are asked for lowest quality first, at most 25 a day, each at most weekly, through the staging path above. An album is skipped whole when the album or any one of its songs is unreleased (its tags, the archive's marks, a demo, leak or build), when its artist is managed by Lidarr (Lidarr's own profile upgrades those) or excluded, or when a swap on it was undone. Without a confirmed release, Platter confirms one only when exactly one official release has the same title and the same tracklist (same songs in order, lengths within 3 s); otherwise the album waits for the user. The 25 asks and 40 MusicBrainz lookups a day are counted for all the owner's devices, and only one device ever asks for an album: the first to claim it. Swaps on their own follow extra rules: at most 10 albums a day for all devices, nothing for 24 hours after a failed swap or any undo, never an album undone before (kept in the shared store), and the album is read again right before the swap so a song marked unreleased since keeps the whole album as it is. The first 7 days after better copies' first pass only log `Would swap ...` to the changes log; turning better copies off resets that week. With `betterCopies` off, per-artist "Look for better copies" (`lidarr_hunt`) runs as before.
+With `betterCopies` on (the default, synced), the same loop asks for better copies of the whole library about once a day for all the owner's devices, from a device with the share mapping only. Albums below `betterCopiesAim` (`lossless` or `hiRes`) are asked for lowest quality first, at most 25 a day, each at most weekly, through the staging path above. An album is skipped whole when the album or any one of its songs is unreleased (its tags, the archive's marks, a demo, leak or build), when its artist is managed by Lidarr (Lidarr's own profile upgrades those) or excluded, when the artist has curated files and "Look for better copies" is off for them, when the artist is `beside`, or when a swap on it was undone. Without a confirmed release, Platter confirms one only when exactly one official release has the same title and the same tracklist (same songs in order, lengths within 3 s); otherwise the album waits for the user. The 25 asks and 40 MusicBrainz lookups a day are counted for all the owner's devices, and only one device ever asks for an album: the first to claim it. Swaps on their own follow extra rules: at most 10 albums a day for all devices, nothing for 24 hours after a failed swap or any undo, never an album undone before (kept in the shared store), and the album is read again right before the swap so a song marked unreleased since keeps the whole album as it is. The first 7 days after better copies' first pass only log `Would swap ...` to the changes log; turning better copies off resets that week. With `betterCopies` off, per-artist "Look for better copies" (`lidarr_hunt`) runs as before.
 
 | Command | Args | Returns |
 |---|---|---|
@@ -3087,18 +3158,19 @@ it answers and any request gets a plain refusal.
 
 ## Release radar
 
-New official albums, EPs and singles from followed artists and the ten artists played most in the last 90 days. About once a day, when MusicBrainz is on, Platter asks MusicBrainz's release group search for a few artists at a time (by MusicBrainz id, first released in the last 90 days or later), through the shared one-a-second limiter, with answers cached for 18 hours. Only release groups that pass the same rules as a request are kept: at least one official release, album, EP or single, credited to the artist alone, no secondary type. What was found is kept on this device. An artist's first look announces nothing, and gets only what comes out after it for a followed artist.
+New official albums, EPs and singles from followed artists and the ten artists played most in the last 90 days. About once a day, when MusicBrainz is on, Platter asks MusicBrainz's release group search for a few artists at a time (by MusicBrainz id, first released in the last 90 days or later), through the shared one-a-second limiter, with answers cached for 18 hours. Only release groups that pass the same rules as a request are kept: at least one official release, album, EP or single, credited to the artist alone or led by them ("Artist & Guest", which Lidarr files under the first artist), no secondary type. What was found is kept on this device. An artist's first look announces nothing, and gets only what comes out after it for a followed artist.
 
-Every followed artist is looked at (up to 500), then the ones played most while there are fewer than 60.
+Every followed artist is looked at (up to 500), then the ones played most while there are fewer than 60. With `releaseRadar` off the look still runs for followed artists while `followGet` is on, someone is followed to get their music and Lidarr is ready: only followed artists are looked at, nothing is shown on the shelf and only the summary of what was asked for is said. A followed artist is matched to what the look found by MusicBrainz id as well as by name, so one followed as "Ye" gets what was first found under "Kanye West", and the request checks the credit by that id.
 
-Following an artist gets their new albums and EPs, and singles too with `followGetSingles`, unless the follow has `justShow` or `followGet` is off. Only releases found after the artist was followed are asked for, oldest first, at most `autoRequestCap` a day (refused ones don't count, the rest wait for the next day), through the same path as `lidarr_request` without the typed name: the owner check, MusicBrainz guards, then the whole setup check. A release asked for once is never asked for again, and only one of your devices asks for it: each claims the release first and asks on a later pass (about half an hour on) once its claim has settled and still wins. A summary notification follows. Artists an older build had auto-request on for become followed artists once, followed when it was turned on. The daily cap counts every device's and Bridge's asks for the day: each keeps its own count in the shared Lidarr state (`follow:day|<device>`) and they're added up. A release already on the Requests list (asked for by hand, or taken in from a Bridge) isn't asked for again.
+Following an artist gets their new albums, EPs and singles (albums and EPs only with `followSingles` off), unless the follow has `justShow` or `followGet` is off. Releases found after the artist was followed are asked for, oldest first. With `followRecent` on, so are releases out in the 60 days before the follow, or since it while nothing could be got (within the 90-day window, newest first, after any new one, and not when the library has an album of that title). All of it is at most `autoRequestCap` a day (refused ones don't count, the rest wait for the next day), through the same path as `lidarr_request` without the typed name: the owner check, MusicBrainz guards, then the whole setup check. A release asked for once is never asked for again, and only one of your devices asks for it: each claims the release first and asks on a later pass (about half an hour on) once its claim has settled and still wins. A summary notification follows. Artists an older build had auto-request on for become followed artists once, followed when it was turned on. The daily cap counts every device's and Bridge's asks for the day: each keeps its own count in the shared Lidarr state (`follow:day|<device>`) and they're added up. A release already on the Requests list (asked for by hand, or taken in from a Bridge) isn't asked for again.
 
-With a Platter Bridge that says it can (`radar` in its hello), an owner's device sends it a `radarPlan` over the sealed link whenever it changes: `{ on, singles, cap, follows: { id, title, mbid?, followedAt }[] }`, with only the follows that get new albums and their MusicBrainz ids (from the device's last look, and looked up for up to 5 artists followed since). A follow change waits a minute so several go in one plan. A device sends a plan only when it differs from the last one it sent that Bridge (kept across runs), and one that never had it on sends none. The newest plan wins, so an unfollow or turning it off on any device holds. The Bridge runs Lidarr's setup check when it hasn't, sends requests that waited for Lidarr, and runs the same daily look and asks. It sends back `radarMade { records }`, its requests Lidarr has (not ones still waiting to be sent, nor refused ones) from the last 14 days, and each owner's device adds them to its Requests list once. One already there, asked for before, or cleared since isn't added.
+With a Platter Bridge that says it can (`radar` in its hello), an owner's device sends it a `radarPlan` over the sealed link whenever it changes: `{ on, singles, recent, cap, follows: { id, title, mbid?, followedAt }[] }` (`recent` is `followRecent`, true when left out), with only the follows that get new albums and their MusicBrainz ids. `on` is `followGet` with someone followed to get their music, whatever `releaseRadar` says (from the device's last look, and looked up for up to 5 artists followed since). A follow change waits a minute so several go in one plan. A device sends a plan only when it differs from the last one it sent that Bridge (kept across runs), and one that never had it on sends none. The newest plan wins, so an unfollow or turning it off on any device holds. The Bridge runs Lidarr's setup check when it hasn't, sends requests that waited for Lidarr, and runs the same daily look and asks. It sends back `radarMade { records }`, its requests Lidarr has (not ones still waiting to be sent, nor refused ones) from the last 14 days, and each owner's device adds them to its Requests list once. One already there, asked for before, or cleared since isn't added.
 
 | Command | Args | Returns |
 | --- | --- | --- |
 | `release_radar` | – | `RadarPage` |
 | `release_radar_check` | – | `RadarPage` after a look now; `network` when MusicBrainz can't be asked |
+| `follow_status` | `{ id }` | `FollowStatus = { followed, getting, line }`: whether a followed artist's new music comes in by itself, and `line` saying so plainly, or why not (set to just show, `followGet` off, Lidarr not set up or its check failing, MusicBrainz off, the artist not found on MusicBrainz, or the last new release refused, with why). When it comes in, `line` names the newest release found |
 
 `RadarPage = { shown, items: RadarItem[], checkedAt, checking, lidarrReady, artists }`. `shown` is false while the `releaseRadar` setting is off.
 `RadarItem = { releaseGroupId, title, artist, artistId, kind: "album"|"ep"|"single", date, thumb, libraryAlbumId, request, auto, refusal, new }`, newest first. `libraryAlbumId` is the library album with the same title ("In your library"); `refusal` says why it can't be requested when it shares a title with an album that counts as unreleased (the user's marks included); `request` is the state of a request for it; `new` marks what the latest look found. `thumb` is the Cover Art Archive front cover as an art path.
@@ -3210,7 +3282,7 @@ Settings (synced): `bringIn` (off), `bringInWaves` (`[100, 50, 20]`, 1 to 5 diff
 
 ### Bring music over from another app
 
-One page takes a streaming service's data download (the zip or its JSON), the Music app's library XML, or a CSV or M3U list. Platter reads it the way an import does, then writes to the server: liked songs that are in the library are liked, each playlist is made once its first song is found and gets its songs in the file's order. Songs already sent aren't sent again, so reading a newer file only adds what's new. A playlist the user deleted is left alone after that. Missing songs are grouped by album, most liked first, and "Get" puts them on the "Get albums" queue, so they go through the same per-day limit and setup check as Bring in my listening. The plain Get asks for albums saved whole or wanted for two or more songs. Ones wanted for a single song have a Get of their own. Albums by an artist the user protected or blocked in Lidarr are left out of both, by name at first and by MusicBrainz id once the album is picked. Protecting or blocking an artist later takes their albums off the queue. A protected one's can still be asked for by name. When Lidarr can't say who is blocked, nothing is asked for until it can. Each album is picked on MusicBrainz first; one Lidarr can't find stays on the list with the reason and can be tried again. While the app is open it checks every 10 minutes and whenever the library changes: arrived songs are liked and added to their playlists when `bringLikeArrivals` and `bringFillPlaylists` are on, and new matches are looked for. A later read of a brought source, such as the connected account's daily read, has its new songs sent on the next look, the same way as songs that arrive (so while `bringLikeArrivals` and `bringFillPlaylists` are on). Albums taken off the queue aren't asked for again by themselves, and ones the queue lost are put back. A song that both the data download and the connected account want counts once, and the account's own likes, saved albums and same-named playlists win over an older download's. Once Get was pressed, albums a later read of those sources finds missing are got the same way by themselves while `bringGetNew` is on; a source brought over afterwards waits for its own Get.
+One page takes a streaming service's data download (the zip or its JSON), the Music app's library XML, or a CSV or M3U list. Platter reads it the way an import does, then writes to the server: liked songs that are in the library are liked, each playlist is made once its first song is found and gets its songs in the file's order. Songs already sent aren't sent again, so reading a newer file only adds what's new. A playlist the user deleted is left alone after that. Missing songs are grouped by album, most liked first, and "Get" puts them on the "Get albums" queue, so they go through the same per-day limit and setup check as Bring in my listening. The plain Get asks for albums saved whole or wanted for two or more songs. Ones wanted for a single song have a Get of their own. Albums by an artist the user protected or blocked in Lidarr are left out of both, by name at first and by MusicBrainz id once the album is picked. Protecting or blocking an artist later takes their albums off the queue. A protected one's can still be asked for by name. When Lidarr has a folder for a protected artist that is apart from the files the library has, their albums come like anyone's, except one the library has any song of (by its title or its release group): that one is never asked for, and its `reason` says so. When Lidarr can't say who is blocked, nothing is asked for until it can. Each album is picked on MusicBrainz first; one Lidarr can't find stays on the list with the reason and can be tried again. While the app is open it checks every 10 minutes and whenever the library changes: arrived songs are liked and added to their playlists when `bringLikeArrivals` and `bringFillPlaylists` are on, and new matches are looked for. A later read of a brought source, such as the connected account's daily read, has its new songs sent on the next look, the same way as songs that arrive (so while `bringLikeArrivals` and `bringFillPlaylists` are on). Albums taken off the queue aren't asked for again by themselves, and ones the queue lost are put back. A song that both the data download and the connected account want counts once, and the account's own likes, saved albums and same-named playlists win over an older download's. Once Get was pressed, albums a later read of those sources finds missing are got the same way by themselves while `bringGetNew` is on; a source brought over afterwards waits for its own Get.
 
 | Command | Args | Returns |
 | --- | --- | --- |
@@ -3684,7 +3756,7 @@ dropdown parts off; the UI checks them.
 | `set_ab_loop` | `{ abLoop: { aMs, bMs } | null }` (null clears it) |
 | `queue_add` | `{ trackIds, at: "next"|"end"|{ index } }` (`index` puts them at that spot in the user queue; past the end appends) |
 | `queue_remove` | `{ itemId }` |
-| `queue_move` | `{ itemId, toIndex }` (index within the user queue) |
+| `queue_move` | `{ itemId, toIndex, nextUp? }` (index within the user queue; with `nextUp`, a song next from the album or playlist moves to that place among those and stays there) |
 | `queue_clear` | – (clears the user queue only) |
 | `queue_jump` | `{ itemId }` (play that item now) |
 | `player_state` | – → `PlayerState` |
@@ -3787,6 +3859,7 @@ on the server except playlists saved from a mix (`playlist_create`).
 | `radio_page` | `{ seed: "track:<id>"|"artist:<id>", steer?, salt? }` → `MixPage` (about 50 songs, a song radio starting with its song; the same `salt` gives the same songs) |
 | `turn_choices` | `{ trackId }` → `{ mood, songs }[]` (Change the mood: up to 4 of the library's moods the song doesn't have, nearest first; empty when there are none) |
 | `turn_songs` | `{ trackId, mood, avoid }` → `string[]` (8 songs with that mood near the playing song, none of `avoid`; the UI adds them as play next) |
+| `playlist_fits` | `{ id, shown?, n?, salt? }` → `Track[]` (Songs that fit: up to `n` (10) library songs in the playlist's style it doesn't have in any version, none of `shown`; empty for an empty playlist) |
 
 `tzOffsetMin` is the UI's time zone in minutes east of UTC; the core keeps the
 last one for its own checks.
@@ -4344,7 +4417,7 @@ The rest of the fields, with their defaults:
 | `showPlexAvatar` | bool, true | The app menu button shows the Plex profile picture (`AuthStatus.avatar`). Off shows the first letter of the username. This device only. |
 | `libraries` | string[], [] | Libraries included besides the connected server's main one, as `<machineId>/<sectionId>` (see More than one library). Changing it starts a sync. This device only. |
 | `serverView` | string, "all" | What the library shows with more than one server: "all" or a server's tag. This device only. |
-| `lyricsMode` | `"autoShow"\|"off"`, `"autoShow"` | Auto-show opens the expanded view in lyrics mode when a song with synced lyrics starts while now playing is open. Off shows lyrics only from the lyrics button. |
+| `lyricsMode` | `"autoShow"\|"off"`, `"autoShow"` | `autoShow` (When available) opens the expanded view in lyrics mode when a song with synced lyrics starts while now playing is open. Off shows lyrics only from the lyrics button. |
 | `lyricsLrclib` | bool, false | `lyrics_get` asks LRCLIB when Plex has no lyrics (sends artist, title, album and length; the search sends artist and title). Off sends nothing. |
 | `lyricsPreferOwn` | bool, false | Lyrics written in the app show ahead of Plex's for every song that has them. Off shows them only when Plex has none, or for songs saved with `prefer`. |
 | `lyricsLiveTiming` | bool, false | Live versions keep the timing of lyrics found by artist and title (still marked `borrowedTiming`). Off shows them unsynced. |
@@ -4435,7 +4508,8 @@ The rest of the fields, with their defaults:
 | `releaseRadar` | bool, false | The release radar looks for new releases about once a day and shows them on Home and its page. Synced. |
 | `radarNotify` | bool, true | A notification when the release radar finds something new (not in a private session). Synced. |
 | `followGet` | bool, true | New albums from followed artists are got through Lidarr; off only shows them on the release radar. Synced. |
-| `followGetSingles` | bool, false | Singles from followed artists are got too. Synced. |
+| `followSingles` | bool, true | Singles from followed artists are got too. Synced. Settings saved under the old name `followGetSingles` (false by default) start with it on. |
+| `followRecent` | bool, true | A followed artist's releases from the 60 days before the follow are got too. Releases an older build passed over, and nobody asked for, are let through once. Synced. |
 | `autoRequestCap` | 1, 2, 3 (default), 5 or 10 | Most new albums got a day for followed artists. Synced. |
 | `betterCopies` | bool, true | Better copies of the whole library's released albums, swapped in under the upgrade rules. Synced. |
 | `betterCopiesAim` | `lossless` (default) or `hiRes` | What better copies aim for. Synced. |

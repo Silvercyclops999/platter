@@ -206,6 +206,8 @@ export interface ServerInfo {
   online: boolean;
   version?: string | null;
   connection?: ConnectionKind | null;
+  /** Whether it has a music library, once Platter has looked (choosing a server after sign-in). */
+  hasMusic?: boolean;
 }
 
 /** A music library on one of the account's servers (Settings, Library and lyrics). */
@@ -251,6 +253,10 @@ export interface AuthStatus {
   needsServerPick: boolean;
   /** Plex rejected the saved sign-in: keep the app open with a sign-in banner. */
   reauthRequired?: boolean;
+  /** Signed in with nothing to connect to: no Plex server on the account, or plex.tv didn't answer yet. */
+  problem?: "noServers" | "noServerList";
+  /** Why the last sign-in didn't finish, in plain words, until the next try. */
+  signInError?: string;
 }
 
 /** One Plex Home user (home_users). */
@@ -278,6 +284,8 @@ export interface PinInfo {
   code: string;
   authUrl: string;
   expiresAt: number;
+  /** False when the browser couldn't be opened: the link has to be opened by hand. */
+  opened?: boolean;
 }
 
 // ---------------------------------------------------------------- library
@@ -615,6 +623,11 @@ export interface Lyrics {
   borrowedTiming?: boolean;
   /** Found without timing and lined up to this recording's transcription. */
   timedHere?: boolean;
+  /**
+   * Published words for another version, put line by line on this one, with
+   * what was heard where they don't fit.
+   */
+  pieced?: boolean;
   /** What the check against the recording said about the lyrics shown. */
   check?: LyricsCheck;
   /** Nothing is shown, and why (lines and timed are empty). */
@@ -711,6 +724,8 @@ export interface LyricLine {
   text: string;
   /** Word timing; joined, the words make `text`. Absent when only lines are timed. */
   words?: LyricWord[];
+  /** Heard, and not surely right. */
+  guess?: boolean;
 }
 
 export interface LyricWord {
@@ -1001,6 +1016,8 @@ export interface Settings {
   searchSuggestions: boolean;
   /** Search forgives typos when the words as typed find little. */
   searchTypos: boolean;
+  /** A music link from another app pasted into Search is looked up and Search shows what it points at. */
+  musicLinks: boolean;
   /** Remember items opened from search (shown when the empty box is focused). */
   searchRecents: boolean;
   /** Media keys work while Platter is in the background. This device only. */
@@ -1023,6 +1040,8 @@ export interface Settings {
   notifyTrackChange: boolean;
   /** Ask before adding a song that's already in the playlist. */
   playlistAskDuplicates: boolean;
+  /** "Songs that fit": library songs in a playlist's style at the end of your own playlists. */
+  playlistFits: boolean;
   /** Name for new playlists; "#N" becomes the next free number. */
   playlistNewName: string;
   /** Artist info from Wikipedia and Wikidata. */
@@ -1065,6 +1084,8 @@ export interface Settings {
   automixStyle: AutomixStyle;
   /** Loudness leveling with Plex's gain values. */
   leveling: Leveling;
+  /** How loud leveled songs play (about -19, -14 or -11 LUFS). This device only. */
+  loudnessLevel: LoudLevel;
   /** dB added to every track, -12 to 12. This device only. */
   preampDb: number;
   /** Soft limiter so boosts never clip. This device only. */
@@ -1485,7 +1506,9 @@ export interface Settings {
   /** New albums from followed artists are got through Lidarr (off just shows them). */
   followGet: boolean;
   /** Singles from followed artists are got too. */
-  followGetSingles: boolean;
+  followSingles: boolean;
+  /** What came out in the two months before a follow is got too. */
+  followRecent: boolean;
   /** Most new albums got a day for followed artists: 1, 2, 3, 5 or 10. */
   autoRequestCap: number;
   /** Fingerprint songs on this computer and look them up on AcoustID (this device). */
@@ -1767,6 +1790,7 @@ export interface AutomixView {
   gaps: { fromId: string; toId: string; reason?: string | null; style: MixStyle; beatmatched: boolean }[];
 }
 export type Leveling = "smart" | "track" | "album" | "off";
+export type LoudLevel = "quiet" | "normal" | "loud";
 export interface EqProfile {
   name: string;
   bands: number[];
@@ -1821,6 +1845,7 @@ export const DEFAULT_SETTINGS: Settings = {
   homeColourWash: true,
   searchSuggestions: true,
   searchTypos: true,
+  musicLinks: true,
   searchRecents: true,
   mediaKeys: true,
   mediaSession: true,
@@ -1832,6 +1857,7 @@ export const DEFAULT_SETTINGS: Settings = {
   volumePercent: true,
   notifyTrackChange: false,
   playlistAskDuplicates: true,
+  playlistFits: true,
   playlistNewName: "My playlist #N",
   infoWikipedia: false,
   infoLastfm: false,
@@ -1853,6 +1879,7 @@ export const DEFAULT_SETTINGS: Settings = {
   automixWhere: "playlistsAndMixes",
   automixStyle: "smooth",
   leveling: "smart",
+  loudnessLevel: "normal",
   preampDb: 0,
   limiter: true,
   eqEnabled: false,
@@ -2077,7 +2104,8 @@ export const DEFAULT_SETTINGS: Settings = {
   releaseRadar: false,
   radarNotify: true,
   followGet: true,
-  followGetSingles: false,
+  followSingles: true,
+  followRecent: true,
   autoRequestCap: 3,
   identifyBySound: false,
   soundIdScope: "untagged",
@@ -2667,6 +2695,17 @@ export interface ShareInfo {
   public: PublicLinkState;
 }
 
+/** What a music link from another app points at (pasted into Search). */
+export interface LinkFind {
+  kind: "song" | "album" | "artist";
+  /** The song's or album's title, or the artist's name. */
+  title: string;
+  /** Empty for an artist, or when the service didn't say. */
+  artist: string;
+  /** What Search looks for. */
+  query: string;
+}
+
 /** A platter:// link that was opened (`deep_link_take`). */
 export interface DeepLinkOpen {
   status: "open" | "notInLibrary" | "invalid";
@@ -2682,6 +2721,8 @@ export interface DeepLinkOpen {
   circle?: string | null;
   /** A share link (platter://share/...): ask that person for their music. */
   shareAsk?: string | null;
+  /** An open link (platter://open?url=...): the music link or words another app sent, for Search. */
+  search?: string | null;
   /** For an invite or share link: the relay it names (absent: the usual one). */
   relay?: string | null;
 }
@@ -3024,6 +3065,8 @@ export interface LidarrArtistMode {
   files: number;
   curatedFiles: number;
   excluded: boolean;
+  /** Protected, with a Lidarr folder apart from the curated files: new releases go there. */
+  beside?: boolean;
 }
 
 /** An artist's choices (shared across devices). */
@@ -3634,6 +3677,13 @@ export interface RadarItem {
 }
 
 /** `release_radar`. */
+/** follow_status: whether a followed artist's new music comes in, in words. */
+export interface FollowStatus {
+  followed: boolean;
+  getting: boolean;
+  line: string;
+}
+
 export interface RadarPage {
   /** The setting is on. */
   shown: boolean;
@@ -3732,6 +3782,8 @@ export interface ListenPerson {
   cantHear: boolean;
   /** The host's view: where "Let them listen from my server" is for them. */
   offer?: ListenOffer | null;
+  /** In the room with the host: nothing plays on their device. */
+  room?: boolean;
 }
 
 /** "Let them listen from my server", for one guest (the host's view). */
@@ -3747,9 +3799,12 @@ export interface ListenMissing {
   unreleased: boolean;
 }
 
-/** An invite: a single-use link that runs out. */
+/** An invite: one link for everyone, until it runs out or a new one replaces it. */
 export interface ListenInvite {
+  /** The web link to share: opens the join page in any browser, which offers Platter to people who have it. */
   link: string;
+  /** The same invite as a platter:// link. */
+  appLink?: string;
   /** The link as a QR code: rows of "0" and "1" (dark). */
   qr: { size: number; rows: string[] } | null;
   /** Unix ms. */
@@ -3771,8 +3826,8 @@ export interface ListenView {
   guestsCanControl: boolean;
   /** Who added the song playing (a person id). */
   nowBy: string | null;
-  /** The shared up next, and who added each song. */
-  queue: { trackId: string; by: string | null }[];
+  /** The shared up next, who added each song, and who it is as the host sent it. */
+  queue: { trackId: string; by: string | null; title?: string | null; artist?: string | null }[];
   status: ListenStatus | null;
   relay: RelayHealth;
   /** Host: the names of guests who can't hear the song playing. */
@@ -3783,6 +3838,31 @@ export interface ListenView {
   anotherVersion: boolean;
   /** Host: "Let them listen from my server" can be offered. */
   offerServer?: boolean;
+  /** Guest: in the room with the host, so nothing plays here. */
+  room?: boolean;
+  /** Guest: the song playing in the session, as the host sent it. */
+  now?: ListenNow | null;
+}
+
+/** The song playing in a session (a guest in the room shows this). */
+export interface ListenNow {
+  trackId: string;
+  title: string | null;
+  artist: string | null;
+  unreleased: boolean;
+  /** Where the host was at `at` (unix ms here). */
+  positionMs: number;
+  at: number;
+  durationMs: number;
+  playing: boolean;
+}
+
+/** A song a search of the host's music found (`listen_find`). */
+export interface ListenFound {
+  trackId: string;
+  title: string;
+  artist: string;
+  durationMs: number;
 }
 
 // ---------------------------------------------------------------- sharing
@@ -4494,6 +4574,8 @@ export interface HeadphoneGuess {
   outputName: string;
   /** Best matches first; empty for a speaker or an unknown model. */
   matches: HeadphoneEntry[];
+  /** A newer model these may be that nobody has measured yet ("AirPods Pro 3"). */
+  unmeasured?: string | null;
 }
 
 /** `audio://tuned`: Platter tuned the output in use for its headphones. */

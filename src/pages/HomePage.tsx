@@ -3,10 +3,11 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { Button } from "../components/Button";
 import { Shelf, ShelfItem } from "../components/Shelf";
 import { FilterChips } from "../components/Tabs";
-import { artUrl, backend } from "../lib/backend";
+import { artUrl } from "../lib/backend";
 import { headerColorsFromImageUrl, headerColorsFromServer, lightHeader } from "../lib/color";
 import { useThemeBase } from "../stores/theme";
 import type { HomeItem, MixSummary } from "../lib/types";
+import { homeData } from "../lib/firstHome";
 import { useLoad } from "../lib/useLoad";
 import { useAppOpenSpeed } from "../lib/useOpenSpeed";
 import { useApp } from "../stores/app";
@@ -39,6 +40,7 @@ import "./home.css";
 import { LoadError } from "../components/LoadError";
 import { openSetting } from "./SoundMapPage";
 import { HomeExplore } from "./HomeExplore";
+import { FirstRun, useFirstRunNote } from "./FirstRun";
 import { CratesLink, RecordHero, RecordShelves, hasRecords, useRecordHome, useRecordsLead } from "./RecordHome";
 
 /**
@@ -125,7 +127,7 @@ function MixShelf({ title, mixes }: { title: string; mixes: MixSummary[] }) {
 }
 
 export function HomePage() {
-  const { data: full, error, retry } = useLoad(() => backend.home(), []);
+  const { data: full, error, retry } = useLoad(homeData, []);
   useAppOpenSpeed(!!full);
   const cachedOnly = useApp((s) => !!s.health?.cachedOnly);
   const { lib, failed: libFailed, retry: retryLib } = useCachedLibrary();
@@ -168,6 +170,7 @@ export function HomePage() {
     root.current?.closest(".main__scroll")?.scrollTo({ top: 0 });
   };
 
+  const firstRun = useFirstRunNote();
   const libraryEmpty =
     data && data.shortcuts.length === 0 && visibleShelves(data, "all").length === 0 && offlineAlbums.length === 0;
   const showOfflineShelf = offlineAlbums.length > 0 && (filter === "all" || filter === "albums");
@@ -188,6 +191,8 @@ export function HomePage() {
         <LoadError what="Home" error={error} onRetry={retry} inline />
       ) : libFailed && !data ? (
         <LoadError what="what's on this computer" onRetry={retryLib} inline />
+      ) : libraryEmpty && firstRun ? (
+        <FirstRun note={firstRun} />
       ) : libraryEmpty && cachedOnly ? (
         <div className="empty-state" role="status">
           <WifiOff size={40} strokeWidth={1.5} aria-hidden="true" />

@@ -1021,7 +1021,7 @@ fn ss_http() -> reqwest::Client {
 impl TrackResolver for Core {
     async fn stream(&self, track: &Track) -> AppResult<StreamSource> {
         let conn = Some(connection_for(self.base()));
-        match crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away()) {
+        match crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away_for(track.codec.as_deref(), track.bitrate)) {
             Some(kbps) => Ok(StreamSource { reduced: Some(kbps), ..self.mp3(track, kbps)? }),
             None => self.raw_stream(track),
         }
@@ -1029,7 +1029,7 @@ impl TrackResolver for Core {
 
     async fn reduced_now(&self, track: &Track) -> Option<Option<u32>> {
         let conn = Some(connection_for(self.base()));
-        Some(crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away()))
+        Some(crate::bridge::stream_cap_kbps(conn, track.bitrate, self.prefs.home(), self.prefs.away_for(track.codec.as_deref(), track.bitrate)))
     }
 
     async fn transcode(&self, track: &Track) -> AppResult<StreamSource> {
@@ -1334,7 +1334,7 @@ pub fn lyrics_of(list: LyricsList) -> Option<crate::plex::details::Lyrics> {
             .filter_map(|l| {
                 // A positive offset shows the lines sooner (OpenSubsonic).
                 let at = (l.start? - offset).clamp(0, u32::MAX as i64) as u32;
-                Some(LyricLine { start_ms: at, text: l.value.clone(), words: Vec::new() })
+                Some(LyricLine { start_ms: at, text: l.value.clone(), words: Vec::new(), guess: false })
             })
             .collect()
     } else {

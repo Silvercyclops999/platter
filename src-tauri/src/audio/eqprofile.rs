@@ -99,6 +99,9 @@ pub fn apply_patch(s: &mut Settings, p: &SettingsPatch) -> AppResult<()> {
     if let Some(v) = p.leveling {
         s.leveling = v;
     }
+    if let Some(v) = p.loudness_level {
+        s.loudness_level = v;
+    }
     if let Some(v) = p.preamp_db {
         if !v.is_finite() {
             return Err(AppError::Invalid("preamp must be a number".into()));
@@ -151,10 +154,13 @@ pub fn dsp(s: &Settings) -> DspSettings {
         },
         album_gapless: s.crossfade_skip_albums,
         leveling: s.leveling,
+        level: s.loudness_level,
         preamp_db: s.preamp_db,
         limiter: s.limiter,
         eq: s.eq_enabled.then_some(s.eq_bands),
         correction: super::hifi::correction_for(s, s.eq_last_output.as_deref()),
+        // The engine works this out for its output rate.
+        boost_db: 0.0,
     }
 }
 

@@ -10,13 +10,15 @@ import { useEffect, useRef, useState } from "react";
 import { Art } from "../../components/Art";
 import { backend } from "../../lib/backend";
 import type { CatArtist, CatSong, SearchHit, SearchResults, Track } from "../../lib/types";
+import { LINK_FAILED, LINK_LOOKING, fromLinkText, useLinkSearch } from "../../stores/musicLinks";
 import { useSettings } from "../../stores/settings";
 import { hitInfo, hitOf, lyricQuote, mixedHits, openHit, rememberHit, subtitleWithType } from "../../shell/searchModel";
 import { useLoad } from "../../lib/useLoad";
 import { nav, useRouter } from "../../stores/router";
 import { phone } from "../phoneUi";
+import { openArtistSheet } from "../holdMenus";
 import { RowGlyphs, tap } from "../bits";
-import { useKeyboardAwayOnDrag } from "../gestures";
+import { holdRef, useKeyboardAwayOnDrag } from "../gestures";
 import { SongSwipeUnder, useRowSwipe } from "../rowSwipe";
 import { isLiked, setLiked } from "../../stores/likes";
 import { player, usePlayer } from "../../stores/player";
@@ -62,13 +64,27 @@ export function PhoneSearch() {
   const route = useRouter((s) => s.entries[s.index].route);
   const initial = route.name === "search" ? (route.query ?? "") : "";
   const [query, setQuery] = useState(initial);
+  // Opened again with other words (a link from another app, say): show those.
+  useEffect(() => {
+    if (route.name === "search" && route.query && route.query !== query.trim()) setQuery(route.query);
+    // Only a new route brings new words; typing must not be undone here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route]);
   const [res, setRes] = useState<SearchResults | null>(null);
   const [recents, setRecents] = useState<SearchHit[] | null>(null);
   const [kind, setKind] = useState<SearchKind>("all");
   const [focused, setFocused] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   useKeyboardAwayOnDrag(focused, input);
-  const q = query.trim();
+  // A pasted music link: looked up, then searched for by what it points at.
+  const link = useLinkSearch(query, setQuery);
+  const q = link.isLink ? "" : query.trim();
+  // The link became words: the keyboard steps aside for what was found, and the field reads from its start.
+  useEffect(() => {
+    if (!link.from) return;
+    input.current?.blur();
+    if (input.current) input.current.scrollLeft = 0;
+  }, [link.from]);
   const offline = useApp((s) => !!s.health?.cachedOnly);
 
   useEffect(() => {
@@ -107,7 +123,8 @@ export function PhoneSearch() {
     backend.searchRecentRemove(i.kind, i.id).catch(() => {});
   };
   const cantPlay = useCantPlay();
-  const cat = useCatalogueSearch(offline ? "" : q, "all");
+  const [attempt, setAttempt] = useState(0);
+  const cat = useCatalogueSearch(offline ? "" : q, "all", attempt);
   const all = res ? phoneResults(res) : [];
   const kinds = SEARCH_KINDS.filter((k) => k.id === "all" || all.some((h) => hitInfo(h)?.kind === k.id));
   // A pill picked for an earlier search that has none of its kind now, or
@@ -133,7 +150,7 @@ export function PhoneSearch() {
           typed={shown !== "all"}
           onOpen={() => open(h)}
           // Versions are a line in the song's sheet, not a button on every row.
-          onMore={h.track ? () => phone.push({ kind: "track", track: { ...h.track!, otherVersions: Math.max(h.track!.otherVersions ?? 0, versions) } }) : h.album ? () => phone.push({ kind: "album", album: h.album! }) : undefined}
+          onMore={h.track ? () => phone.push({ kind: "track", track: { ...h.track!, otherVersions: Math.max(h.track!.otherVersions ?? 0, versions) } }) : hitSheet(h)}
           versions={versions}
           onVersions={h.track ? () => phone.push({ kind: "versions", track: h.track! }) : undefined}
           lyric={h.track ? res.lyricLines?.[h.track.id] : undefined}
@@ -213,7 +230,17 @@ export function PhoneSearch() {
           ))}
         </div>
       )}
-      {!q && (
+      {link.isLink && (
+        <p className="ph-rows__note" role="status">
+          {link.failed ? LINK_FAILED : LINK_LOOKING}
+        </p>
+      )}
+      {q && link.from && (
+        <p className="ph-rows__note ph-search__from" role="status">
+          {fromLinkText(link.from)}
+        </p>
+      )}
+      {!q && !link.isLink && (
         <section aria-label="Recent searches">
           {recents && recents.length > 0 ? (
             <>
@@ -239,7 +266,14 @@ export function PhoneSearch() {
           {nothingAnywhere && <p className="ph-rows__note">Nothing in your library matches "{q}".</p>}
           {getNote && <p className="ph-rows__note">{getNote}</p>}
           <PhoneCatalogue c={cat} kind={shown} skipArtist={catTop?.mbid} getSpots={getSpots} />
-          {lookFailed && <p className="ph-rows__note">Couldn't look beyond your library just now. Try again in a moment.</p>}
+          {lookFailed && (
+            <p className="ph-rows__note">
+              Couldn't look beyond your library just now.{" "}
+              <button type="button" className="ph-link-btn" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </button>
+            </p>
+          )}
           {closeLast && hits.length > 0 && (
             <section aria-label="Close matches in your library" className="ph-search__catalogue">
               <h2 className="ph-section-title">Close matches in your library</h2>
@@ -295,6 +329,15 @@ function OfflineResults({ res, cantPlay, open }: { res: SearchResults; cantPlay:
   );
 }
 
+/** Opens the menu of what a result stands for. */
+function hitSheet(h: SearchHit): (() => void) | undefined {
+  if (h.track) return () => phone.push({ kind: "track", track: h.track! });
+  if (h.album) return () => phone.push({ kind: "album", album: h.album! });
+  if (h.artist) return () => openArtistSheet(h.artist!);
+  if (h.playlist) return () => phone.push({ kind: "playlist", playlist: h.playlist! });
+  return undefined;
+}
+
 /** One row style for every kind of result, in every pill, so switching pills keeps the list's look. */
 function HitRow({
   hit,
@@ -341,11 +384,14 @@ function HitRow({
       ref={song ? swipe.ref : undefined}
       className={`ph-hit ${song ? swipe.className : ""} ${top ? "is-top" : ""} ${dim ? "is-unplayable" : ""}`}
       aria-disabled={dim || undefined}
+      data-hold={onMore && !onRemove ? true : undefined}
       {...(song ? swipe.props : {})}
     >
       {song && <SongSwipeUnder trackId={song.id} />}
       <button
         type="button"
+        // A recent search has its x where the three dots would be: a hold opens the menu.
+        ref={holdRef(onRemove && !dim ? hitSheet(hit) : undefined)}
         className="ph-row"
         onClick={dim ? undefined : () => (onVersions && versions > 0 && hit.track ? onVersions() : onOpen())}
       >
@@ -374,7 +420,7 @@ function HitRow({
       )}
       {!onRemove &&
         (onMore ? (
-          <button type="button" className="ph-icon-btn ph-hit__more" aria-label={`More for ${i.title}`} onClick={onMore}>
+          <button type="button" className="ph-icon-btn ph-hit__more" aria-label={`More for ${i.title}`} data-hold-menu onClick={onMore}>
             <MoreHorizontal size={20} aria-hidden="true" />
           </button>
         ) : (

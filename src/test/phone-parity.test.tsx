@@ -229,11 +229,12 @@ describe("every page can be reached", () => {
     await waitFor(() => expect(route()).toMatchObject({ name: "help", slug: "getting-started" }));
   });
 
-  it("from an artist: radio, eras, the discography, Appears on and Fans also like", async () => {
+  it("from an artist: their menu, eras, the discography, Appears on and Fans also like", async () => {
     render(<PhoneShell />);
     act(() => useRouter.getState().navigate({ name: "artist", id: "190" }));
-    await opens("artist", "Vesper Lowe radio", { name: "radio", seed: "artist:190" });
-    act(() => useRouter.getState().navigate({ name: "artist", id: "190" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More for Vesper Lowe" }, SLOW));
+    expect(usePhoneUi.getState().sheets.slice(-1)[0]).toMatchObject({ kind: "artist", artist: { id: "190", title: "Vesper Lowe" } });
+    act(() => phone.closeSheets());
     const eras = await screen.findByRole("region", { name: "Eras" }, SLOW);
     fireEvent.click(within(eras).getAllByRole("button")[0]);
     await waitFor(() => expect(route().name).toBe("era"));
@@ -283,11 +284,12 @@ describe("Follow on the phone's artist page", () => {
     // Lidarr is ready, so Following opens the sheet instead of unfollowing.
     fireEvent.click(await screen.findByRole("button", { name: /^Following / }, SLOW));
     expect(usePhoneUi.getState().sheets.map((x) => x.kind)).toEqual(["following"]);
-    expect(await screen.findByText("New albums come in by themselves.")).toBeInTheDocument();
+    // The sheet says plainly whether their new music comes in.
+    expect(await screen.findByText("New albums and singles come in by themselves.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Just show new albums" }));
     await waitFor(async () => expect((await mock.followsList())[0].justShow).toBe(true));
     act(() => phone.push({ kind: "following", artist: { id: "100", title: "x", thumb: null } }));
-    expect(await screen.findByText("New albums show on Release radar.")).toBeInTheDocument();
+    expect(await screen.findByText("Set to just show new releases, so nothing comes in by itself.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Unfollow" }));
     await waitFor(async () => expect(await mock.followsList()).toEqual([]));
   });
@@ -579,6 +581,17 @@ describe("devices and search", () => {
     await waitFor(() => expect(screen.queryByText(/AirPods Pro/)).toBeNull());
     mock.route = null;
     resetRouteWatch();
+  });
+
+  it("network speakers show their room name with the model under it", async () => {
+    // The demo's network players include a Sonos pair and two grouped rooms.
+    mock.remote.resetLan();
+    await mock.settingsSet({ ...DEFAULT_SETTINGS, showDlnaDevices: true });
+    render(<DeviceSheet />);
+    const den = await screen.findByRole("button", { name: /^Den\s*Sonos/ }, SLOW);
+    expect(den).toHaveTextContent("Sonos One SL stereo pair");
+    expect(den).not.toHaveTextContent("Network player");
+    expect(await screen.findByRole("button", { name: /^Porch \+ Garden/ })).toHaveTextContent("2 Sonos rooms together");
   });
 
   it("a page that's switched off turns on with one tap, right there", async () => {

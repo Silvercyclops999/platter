@@ -78,9 +78,10 @@ export function useCatalogueOn(): boolean {
 
 /**
  * The catalogue's answers for a query, filled in kind by kind as they
- * arrive. Null while it's off, offline, or the query is too short.
+ * arrive. Null while it's off, offline, or the query is too short. Each
+ * new `attempt` asks again for the kinds that failed.
  */
-export function useCatalogueSearch(query: string, filter: SearchFilter): CatalogueResults | null {
+export function useCatalogueSearch(query: string, filter: SearchFilter, attempt = 0): CatalogueResults | null {
   const on = useCatalogueOn();
   const q = query.trim();
   const parts = PARTS_FOR[filter];
@@ -138,7 +139,7 @@ export function useCatalogueSearch(query: string, filter: SearchFilter): Catalog
     }, CATALOGUE_PAUSE_MS);
     return () => clearTimeout(t);
     // `parts` follows `filter`.
-  }, [key, want]);
+  }, [key, want, attempt]);
 
   if (!want) return null;
   return res && res.key === key ? res.r : { artists: [], albums: [], songs: [], inLibrary: new Set(), pending: [...parts], source: "", failed: false };

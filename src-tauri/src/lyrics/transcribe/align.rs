@@ -122,7 +122,7 @@ fn align(lyric: &[Token], sung: &[Token]) -> Vec<(usize, usize)> {
 }
 
 /// Times for every word: heard ones as heard, the rest spread between.
-fn place(lines: &[Vec<String>], at: &[Vec<Option<(u32, u32)>>]) -> Vec<Line> {
+pub(crate) fn place(lines: &[Vec<String>], at: &[Vec<Option<(u32, u32)>>]) -> Vec<Line> {
     // Each line's first and last heard times, where it has any.
     let known: Vec<Option<(u32, u32)>> = at
         .iter()
@@ -218,7 +218,7 @@ fn line_with(words: &[String], at: &[Option<(u32, u32)>], not_before: u32) -> Li
         times[k].1 = times[k].1.max(times[k].0 + 1);
     }
     let words: Vec<Word> = words.iter().zip(&times).map(|(w, t)| Word { start_ms: t.0, end_ms: t.1, text: w.clone() }).collect();
-    Line { start_ms: times[0].0, end_ms: times.last().map_or(times[0].1, |t| t.1), words }
+    Line { start_ms: times[0].0, end_ms: times.last().map_or(times[0].1, |t| t.1), words, guess: false }
 }
 
 /// A line nobody was heard singing, its words spread evenly over a span.
@@ -228,7 +228,7 @@ fn spread(words: &[String], from: u32, to: u32) -> Line {
     let step = to.saturating_sub(from) / n;
     let words: Vec<Word> =
         words.iter().enumerate().map(|(k, w)| Word { start_ms: from + step * k as u32, end_ms: (from + step * (k as u32 + 1)).max(from + step * k as u32 + 1), text: w.clone() }).collect();
-    Line { start_ms: from, end_ms: (from + step * n).max(from + 1), words }
+    Line { start_ms: from, end_ms: (from + step * n).max(from + 1), words, guess: false }
 }
 
 #[cfg(test)]

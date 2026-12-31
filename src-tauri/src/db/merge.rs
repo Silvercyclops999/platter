@@ -13,7 +13,8 @@
 //! release, or else when the artist, title and track count match and every
 //! song's length is within [`DURATION_SLACK_MS`] of the other's. Songs of
 //! matching albums pair up by disc and track number (or order); other songs
-//! match on their MusicBrainz track id. Artists match on their name.
+//! match on their MusicBrainz track id. Artists match on their name, and one
+//! artist under two names is one too, in one library or several.
 //!
 //! What plays is chosen when a song is queued ([`best_copies`]): the copy on
 //! a server reached over the local network first, then remote access, then
@@ -72,7 +73,10 @@ impl ServerView {
                 } else {
                     String::new()
                 };
-                format!("(substr({alias}.id, 1, 9) = '{tag}:'{plain})")
+                // One artist under two names in this library shows once.
+                let joined =
+                    if kind == "artist" { format!(" AND {alias}.id NOT IN (SELECT id FROM artist_shown)") } else { String::new() };
+                format!("((substr({alias}.id, 1, 9) = '{tag}:'{plain}){joined})")
             }
         }
     }
@@ -92,7 +96,11 @@ impl ViewFilter {
                 let mut st = c.prepare_cached("SELECT id FROM dupes")?;
                 st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
             }
-            ServerView::Server(_) => HashSet::new(),
+            // One artist under two names in one library shows once there too.
+            ServerView::Server(_) => {
+                let mut st = c.prepare_cached("SELECT id FROM artist_shown")?;
+                st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+            }
         };
         Ok(Self { view: view.clone(), dupes })
     }
@@ -106,7 +114,8 @@ impl ViewFilter {
     /// (local playlists, mixes) always do.
     pub fn shows(&self, id: &str) -> bool {
         match &self.view {
-            ServerView::All => !self.dupes.contains(id),
+            _ if self.dupes.contains(id) => false,
+            ServerView::All => true,
             ServerView::Server(tag) => match crate::sid::tag_of(id) {
                 Some(t) => t == tag,
                 None => !crate::sid::is_plain_key(id) || crate::sid::legacy().as_deref() == Some(tag.as_str()),
@@ -314,13 +323,179 @@ fn pick<'a, T>(items: &'a [&'a T], src: impl Fn(&T) -> &str, q: impl Fn(&T) -> (
         .expect("a group has members")
 }
 
-/// Find the same albums, songs and artists across libraries and record the
-/// copies in `dupes`. Clears it when there's only one library.
+/// Artists that show as one: the same name in another library, and one
+/// artist under two names (one MusicBrainz id, a changed name the app knows,
+/// or "Same artist as...", see `stats::aliases`). Only what Platter shows is
+/// joined; the server and the files keep both names.
+fn join_artists(tx: &Connection) -> AppResult<usize> {
+    struct Row {
+        id: String,
+        src: String,
+        title: String,
+        mbid: Option<String>,
+        albums: u32,
+    }
+    let artists: Vec<Row> = {
+        let mut st = tx.prepare(
+            "SELECT ar.id, ar.src, ar.title, ar.mbid, (SELECT count(*) FROM albums al WHERE al.artist_id = ar.id) FROM artists ar ORDER BY ar.pk",
+        )?;
+        st.query_map([], |r| {
+            Ok(Row { id: r.get(0)?, src: r.get(1)?, title: r.get(2)?, mbid: r.get::<_, Option<String>>(3)?.filter(|m| !m.is_empty()), albums: r.get(4)? })
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    let mut parent: Vec<usize> = (0..artists.len()).collect();
+    fn root(p: &[usize], mut i: usize) -> usize {
+        while p[i] != i {
+            i = p[i];
+        }
+        i
+    }
+    fn join(p: &mut [usize], a: usize, b: usize) {
+        let (a, b) = (root(p, a), root(p, b));
+        p[a.max(b)] = a.min(b);
+    }
+    // One of each name per library: two of one name in the same library are
+    // two artists.
+    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, a) in artists.iter().enumerate() {
+        let k = norm(&a.title);
+        let list = by_name.entry(k.clone()).or_default();
+        if !k.is_empty() && list.iter().all(|&o| artists[o].src != a.src) {
+            list.push(i);
+        }
+    }
+    for list in by_name.values() {
+        for w in list.windows(2) {
+            join(&mut parent, w[0], w[1]);
+        }
+    }
+    let names = crate::stats::aliases::Names::load(tx)?;
+    if !names.is_empty() || artists.iter().any(|a| a.mbid.is_some()) {
+        let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+        let lower: Vec<String> = artists.iter().map(|a| a.title.to_lowercase()).collect();
+        for (i, a) in artists.iter().enumerate() {
+            for k in names.keys(&lower[i], a.mbid.as_deref()) {
+                by_key.entry(k).or_default().push(i);
+            }
+        }
+        for (k, all) in &by_key {
+            // As stats do: a name kept apart from another of its id isn't
+            // joined to any of them.
+            let by_hand = k.starts_with(crate::stats::aliases::BY_HAND);
+            let on: Vec<usize> =
+                all.iter().copied().filter(|&i| by_hand || !all.iter().any(|&o| names.apart(&lower[i], &lower[o]))).collect();
+            for w in on.windows(2) {
+                join(&mut parent, w[0], w[1]);
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<&Row>> = HashMap::new();
+    for (i, a) in artists.iter().enumerate() {
+        groups.entry(root(&parent, i)).or_default().push(a);
+    }
+    tx.execute("DELETE FROM artist_shown", [])?;
+    let mut ins = tx.prepare_cached("INSERT OR REPLACE INTO dupes (id, kind, canon) VALUES (?1, 'artist', ?2)")?;
+    let mut shown = tx.prepare_cached("INSERT OR REPLACE INTO artist_shown (id, shown) VALUES (?1, ?2)")?;
+    let mut n = 0;
+    for members in groups.values().filter(|g| g.len() > 1) {
+        let canon = pick(members, |a| &a.src, |a| (0, a.albums, 0, 0), |a| &a.id);
+        for a in members.iter().filter(|a| a.id != canon.id) {
+            n += ins.execute(params![a.id, canon.id])?;
+        }
+        // The one that stands for them in each library, for its own view.
+        let mut libraries: HashMap<&str, Vec<&Row>> = HashMap::new();
+        for &a in members {
+            libraries.entry(&a.src).or_default().push(a);
+        }
+        for own in libraries.values().filter(|o| o.len() > 1) {
+            let one = own.iter().copied().find(|a| a.id == canon.id).unwrap_or_else(|| pick(own, |a| &a.src, |a| (0, a.albums, 0, 0), |a| &a.id));
+            for a in own.iter().filter(|a| a.id != one.id) {
+                shown.execute(params![a.id, one.id])?;
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// Works out again which artists show as one, after "Same artist as..." or
+/// its setting changed. Returns how many are joined.
+pub fn rejoin_artists(c: &mut Connection) -> AppResult<usize> {
+    let tx = c.transaction()?;
+    tx.execute("DELETE FROM dupes WHERE kind = 'artist'", [])?;
+    let n = join_artists(&tx)?;
+    tx.commit()?;
+    Ok(n)
+}
+
+/// The artist this one shows as in its own library: itself, unless it's
+/// one artist under two names there.
+pub fn shown_as(c: &Connection, artist_id: &str) -> AppResult<String> {
+    let mut st = c.prepare_cached("SELECT s.shown FROM artist_shown s JOIN artists a ON a.id = s.shown WHERE s.id = ?1")?;
+    Ok(st.query_row([artist_id], |r| r.get(0)).optional()?.unwrap_or_else(|| artist_id.to_string()))
+}
+
+/// Every library artist that is this one under another name in the same
+/// library, itself first.
+pub fn names_of(c: &Connection, artist_id: &str) -> AppResult<Vec<String>> {
+    let mut out = vec![artist_id.to_string()];
+    let shown = shown_as(c, artist_id)?;
+    let mut st = c.prepare_cached("SELECT id FROM artist_shown WHERE shown = ?1 UNION SELECT ?1 ORDER BY 1")?;
+    let all = st.query_map([&shown], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    out.extend(all.into_iter().filter(|o| o != artist_id));
+    Ok(out)
+}
+
+/// [`names_of`], the one it shows as first. Just this one when the library
+/// can't be read.
+pub fn names_shown_first(db: &super::DbHandle, artist_id: &str) -> Vec<String> {
+    let found = db.read(|c| names_of(c, &shown_as(c, artist_id)?));
+    found.unwrap_or_else(|e| {
+        tracing::debug!("artist's names not read: {e}");
+        vec![artist_id.to_string()]
+    })
+}
+
+/// Artists on a Home shelf as they show ([`shown_as`]), each once.
+pub fn show_joined_items(c: &Connection, items: Vec<super::types::HomeItem>) -> AppResult<Vec<super::types::HomeItem>> {
+    use super::types::HomeItem;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for i in items {
+        let HomeItem::Artist { artist } = i else {
+            out.push(i);
+            continue;
+        };
+        let id = shown_as(c, &artist.id)?;
+        if seen.insert(id.clone()) {
+            let artist = if id == artist.id { artist } else { super::queries::artist(c, &id)?.unwrap_or(artist) };
+            out.push(HomeItem::Artist { artist });
+        }
+    }
+    Ok(out)
+}
+
+/// Each artist as it shows ([`shown_as`]), once, in the order given.
+pub fn show_joined(c: &Connection, artists: Vec<crate::model::Artist>) -> AppResult<Vec<crate::model::Artist>> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(artists.len());
+    for a in artists {
+        let id = shown_as(c, &a.id)?;
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        out.push(if id == a.id { a } else { super::queries::artist(c, &id)?.unwrap_or(a) });
+    }
+    Ok(out)
+}
+
+/// Find the same albums, songs and artists across libraries, and one artist
+/// under two names, and record the copies in `dupes`.
 pub fn rebuild(tx: &Transaction<'_>) -> AppResult<usize> {
     tx.execute("DELETE FROM dupes", [])?;
     let libraries: i64 = tx.query_row("SELECT count(DISTINCT src) FROM albums", [], |r| r.get(0))?;
     if libraries < 2 {
-        return Ok(0);
+        return join_artists(tx);
     }
     let tracks: Vec<TrackRow> = {
         let mut st = tx.prepare(
@@ -462,29 +637,7 @@ pub fn rebuild(tx: &Transaction<'_>) -> AppResult<usize> {
         }
     }
 
-    // Artists: the same name in another library.
-    let artists: Vec<(String, String, String)> = {
-        let mut st = tx.prepare("SELECT id, src, title FROM artists ORDER BY pk")?;
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?
-    };
-    let mut by_name: HashMap<String, Vec<&(String, String, String)>> = HashMap::new();
-    for a in &artists {
-        let k = norm(&a.2);
-        if !k.is_empty() {
-            by_name.entry(k).or_default().push(a);
-        }
-    }
-    for list in by_name.values() {
-        let mut seen_src: HashSet<&str> = HashSet::new();
-        let members: Vec<&(String, String, String)> = list.iter().copied().filter(|a| seen_src.insert(a.1.as_str())).collect();
-        if members.len() < 2 {
-            continue;
-        }
-        let canon = pick(&members, |a| &a.1, |_| (0, 0, 0, 0), |a| &a.0);
-        for a in members.iter().filter(|a| a.0 != canon.0) {
-            n += ins.execute(params![a.0, "artist", canon.0])?;
-        }
-    }
+    n += join_artists(tx)?;
     Ok(n)
 }
 

@@ -262,7 +262,7 @@ const LIKE_ROWS = [
   { value: "off", label: "Off" },
 ] as const satisfies SelectOption<Settings["likeControlRows"]>[];
 const LYRICS_MODE = [
-  { value: "autoShow", label: "Auto-show when available" },
+  { value: "autoShow", label: "When available" },
   { value: "off", label: "Off" },
 ] as const satisfies SelectOption<Settings["lyricsMode"]>[];
 /** Languages lyrics can be translated into (language codes the service takes). */
@@ -359,6 +359,11 @@ const LEVELING = [
   { value: "album", label: "Album" },
   { value: "off", label: "Off" },
 ] as const satisfies SelectOption<Settings["leveling"]>[];
+const LOUDNESS = [
+  { value: "quiet", label: "Quiet" },
+  { value: "normal", label: "Normal" },
+  { value: "loud", label: "Loud" },
+] as const satisfies SelectOption<Settings["loudnessLevel"]>[];
 
 /** Where the app lives while its window is closed. */
 const TRAY = platform === "mac" ? "menu bar" : "tray";
@@ -1695,8 +1700,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             description: safeLine.alert ? `${safeLine.title}. They stay listed for 30 days.` : `${safeLine.title}. ${safeLine.sub}.`,
             more: "Every sync checks what your server still has. Songs and playlists that leave it, deleted in another app or lost with a drive, are listed for 30 days so nothing goes missing quietly. A song that comes back, or is replaced by a better copy, drops off the list.",
             control: () => (
-              <Button size="sm" variant={safeLine.alert ? "primary" : "ghost"} onClick={() => nav.go({ name: "gone" })}>
-                {safeLine.alert ? "See which" : "What left"}
+              <Button size="sm" variant={safeLine.alert ? "primary" : "secondary"} onClick={() => nav.go({ name: "gone" })}>
+                {safeLine.alert ? "See which" : "See what left"}
               </Button>
             ),
           },
@@ -1730,6 +1735,14 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       title: "Forgive typos in search",
       description: "When the words as typed find little, search also shows close spellings, below the exact matches.",
       control: (ids) => toggle(s, "searchTypos", ids),
+    },
+    {
+      key: "musicLinks",
+      section: "Library and lyrics",
+      title: "Open music links pasted into search",
+      description: "Paste a song, album or artist link from another app and search finds it.",
+      more: "Paste a link someone sent you from another music app and search shows that song, album or artist from your library, or offers to get it. Only the link is sent, to song.link or the store it came from, to learn what it points at.",
+      control: (ids) => toggle(s, "musicLinks", ids),
     },
     {
       key: "searchRecents",
@@ -2308,6 +2321,14 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       control: (ids) => toggle(s, "playlistAskDuplicates", ids),
     },
     {
+      key: "playlistFits",
+      section: "Library and lyrics",
+      title: "Songs that fit your playlists",
+      description: "Songs from your library in a playlist's style, at the end of it.",
+      more: "At the end of your own playlists, a few songs from your library that fit them, by the same and similar artists and sound. Add one with a tap, or refresh for others. Nothing is added unless you tap.",
+      control: (ids) => toggle(s, "playlistFits", ids),
+    },
+    {
       key: "playlistNewName",
       section: "Library and lyrics",
       title: "New playlists start with name",
@@ -2392,8 +2413,8 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       key: "artistAliases",
       section: "Library and lyrics",
       title: "Same artist under two names",
-      description: "Names matched to one artist count as one in Stats. Join others here.",
-      more: "An artist who changed their name can show up twice. With this on, names your server matched to the same MusicBrainz artist are counted as one on their own, and Not the same artist keeps a pair apart. Join any others by hand below. Their plays add up under the name you played most. The switch syncs with your look and settings; the names you join or keep apart are kept in the sync file when Followed artists and hidden items is synced.",
+      description: "An artist who changed their name shows as one, in your library and Stats. Join others here.",
+      more: "An artist who changed their name can show up twice. With this on, names your server matched to the same MusicBrainz artist, and a few well known name changes, are one artist on their own, and Not the same artist keeps a pair apart. Join any others by hand below. They share one page with the albums of both, and their plays add up under the name you played most. Your files and server keep the names they have. The switch syncs with your look and settings; the names you join or keep apart are kept in the sync file when Followed artists and hidden items is synced.",
       control: (ids) => toggle(s, "artistAliasesAuto", ids),
       block: (ids) => <ArtistAliases ids={ids} />,
     },
@@ -2741,6 +2762,16 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       control: (ids) => select(s, (x) => x.leveling, LEVELING, ids, (v) => updateSettings({ leveling: v })),
     },
     {
+      key: "loudnessLevel",
+      section: "Playback and sound",
+      group: "Sound",
+      title: "How loud songs play",
+      description: "Normal is about as loud as other music apps. Loud is for the car and noisy places. This device only.",
+      more: "Normal brings songs to about the same loudness as other music apps and turns a quiet song up only as far as its loudest moment allows, so nothing is squashed or distorted. Loud goes a few steps further: quiet songs are turned up more and their very loudest moments are held back a little. Quiet leaves more room for soft passages. Headphone correction and the equalizer make the room they need song by song, so they don't turn everything down. This device only.",
+      note: s?.leveling === "off" ? "Turn on Level loudness between songs to use this." : undefined,
+      control: (ids) => select(s, (x) => x.loudnessLevel ?? "normal", LOUDNESS, ids, (v) => updateSettings({ loudnessLevel: v })),
+    },
+    {
       key: "preampDb",
       section: "Playback and sound",
       group: "Sound",
@@ -2814,7 +2845,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       key: "shareMyMusic",
       section: "Sharing and friends",
       group: "Share my music",
-      title: "Share my music",
+      title: "Invite someone",
       description: "Invite someone to your Plex server and pick which music libraries.",
       more: "Invite someone to your Plex server by Plex username or email, or send a link or QR code their Platter opens. You pick which music libraries; your other libraries are never shared. Platter tells you how many unreleased albums they hold first.",
       control: (ids) => <ShareMyMusic ids={ids} />,
@@ -3248,7 +3279,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             page: "lidarr",
             title: "Lidarr staging folder",
             description: "A Lidarr root folder no Plex library scans, for protected artists.",
-            more: "A Lidarr root folder, as Lidarr sees it, that no Plex library scans. Lidarr only ever downloads protected artists here, and better copies wait here until they're swapped in. The setup check makes sure Plex can't see it.",
+            more: "A Lidarr root folder, as Lidarr sees it, that no Plex library scans. Protected artists' downloads wait here, unless Lidarr has a separate folder of its own for the artist. Better copies wait here until they're swapped in. The setup check makes sure Plex can't see it.",
             control: (ids) => <StagingFolderField ids={ids} />,
           },
         ] satisfies RowDef[])
@@ -3453,18 +3484,27 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             page: "lidarr",
             title: "New albums from artists you follow",
             description: "Get them, or just show them on Release radar.",
-            more: "When an artist you follow puts out a new official album or EP, Lidarr gets it with the same checks as any request, and you hear when it's here. Only releases that come out after you follow, never their older albums. Bootlegs, promos, live albums and anything sharing a title with an album in your library, unreleased ones included, are never asked for. An artist's menu can just show theirs.",
+            more: "When an artist you follow puts out a new official album, EP or single, Lidarr gets it with the same checks as any request, and you hear when it's here. This works with Release radar hidden too. Releases they lead with a guest count; songs they only feature on don't. Releases from the two months before you follow come in too (you can turn that off), never their older albums. Bootlegs, promos, live albums and anything sharing a title with an album in your library, unreleased ones included, are never asked for. An artist's menu can just show theirs.",
             control: (ids) =>
               select(s, (x) => (x.followGet === false ? "show" : "get"), FOLLOW_GET_OPTIONS, ids, (v) => updateSettings({ followGet: v === "get" })),
           },
           {
-            key: "followGetSingles",
+            key: "followSingles",
             section: "Accounts and services",
             page: "lidarr",
             title: "Get singles too",
             description: "Singles from artists you follow are got as well as albums and EPs.",
             shown: s?.followGet !== false,
-            control: (ids) => toggle(s, "followGetSingles", ids),
+            control: (ids) => toggle(s, "followSingles", ids),
+          },
+          {
+            key: "followRecent",
+            section: "Accounts and services",
+            page: "lidarr",
+            title: "Get what came out just before",
+            description: "When you follow someone, their releases from the last two months come in too.",
+            shown: s?.followGet !== false,
+            control: (ids) => toggle(s, "followRecent", ids),
           },
           {
             key: "autoRequestCap",
@@ -3483,7 +3523,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
                   page: "lidarr",
                   title: "Better copies",
                   description: "Better copies of your released albums come in and swap in. Never anything unreleased.",
-                  more: "Once a day Platter asks Lidarr for better copies of released albums below Aim for, into the staging folder only, and swaps each song in once it's proven the same recording. An album with anything unreleased in it, even one song, is never touched. The first week only lists what would be swapped, in the changes log. At most 10 albums swap a day, and a swap that fails or that you undo stops swaps for a day. Old files go to the backup folder, never deleted, and Undo puts them back. Albums Lidarr got for you get better copies from Lidarr itself.",
+                  more: "Once a day Platter asks Lidarr for better copies of released albums below Aim for, into the staging folder only, and swaps each song in once it's proven the same recording. An album with anything unreleased in it, even one song, is never touched. Nor is anything by an artist with files you curate, unless you turn it on for them under Managed and protected artists. The first week only lists what would be swapped, in the changes log. At most 10 albums swap a day, and a swap that fails or that you undo stops swaps for a day. Old files go to the backup folder, never deleted, and Undo puts them back. Albums Lidarr got for you get better copies from Lidarr itself.",
                   note: s.betterCopies ? <BetterCopiesNote /> : undefined,
                   control: (ids) => toggle(s, "betterCopies", ids),
                 },
@@ -3647,7 +3687,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       group: "Lyrics",
       title: "Show synced lyrics automatically",
       description: "Opens the expanded view on lyrics while now playing is open.",
-      more: "Auto-show opens the expanded view on lyrics when a song with synced lyrics starts while now playing is open. Off shows lyrics only from the lyrics button.",
+      more: "When available opens the expanded view on lyrics when a song with synced lyrics starts while now playing is open. Off shows lyrics only from the lyrics button.",
       control: (ids) => select(s, (x) => x.lyricsMode, LYRICS_MODE, ids, (v) => updateSettings({ lyricsMode: v })),
     },
     {
@@ -3683,7 +3723,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       group: "Lyrics",
       title: "Use released lyrics for other versions",
       description: "Other versions show the released version's lyrics without asking.",
-      more: "Unreleased songs, alternate versions, live takes and songs with a version tag show lyrics found for the released version without asking. Off asks first with Use anyway, unless the check finds they match the song.",
+      more: "Unreleased songs, alternate versions, live takes and songs with a version tag show lyrics found for the released version without asking. Off asks first with Use anyway, unless they match the song. Lines that match the singing always show.",
       control: (ids) => toggle(s, "lyricsReleasedForVersions", ids),
     },
     {

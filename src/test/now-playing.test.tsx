@@ -403,6 +403,8 @@ describe("rules", () => {
     expect(nextInQueue(null)).toBeNull();
     expect(contextRoute({ kind: "playlist", id: "p1", title: "Mix" })).toEqual({ name: "playlist", id: "p1" });
     expect(contextRoute({ kind: "artist", id: "a1" })).toEqual({ name: "artist", id: "a1" });
+    expect(contextRoute({ kind: "mix", id: "daily-1" })).toEqual({ name: "mix", id: "daily-1" });
+    expect(contextRoute({ kind: "radio", id: "artist:a1" })).toEqual({ name: "radio", seed: "artist:a1" });
     expect(contextRoute({ kind: "search", id: "q" })).toBeNull();
     expect(contextRoute({ kind: "album" })).toBeNull();
   });

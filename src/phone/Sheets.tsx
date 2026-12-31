@@ -6,7 +6,9 @@
  */
 import {
   ArrowDownToLine,
+  ArrowUpDown,
   CircleSlash,
+  CirclePlus,
   Bookmark,
   Check,
   Disc3,
@@ -32,12 +34,13 @@ import {
   Sparkles,
   Trash2,
   UserMinus,
+  UserPlus,
   UserRound,
   UsersRound,
   Blend as BlendIcon,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Art } from "../components/Art";
 import { trackArtistLine } from "../lib/format";
 import { backend } from "../lib/backend";
@@ -45,6 +48,7 @@ import type { Album, Playlist, QueueItem, Track } from "../lib/types";
 import { useLoad } from "../lib/useLoad";
 import { openShareCard } from "../stores/shareCard";
 import { bookmarkPage, bookmarkTrack } from "../stores/curate";
+import { isCreditId } from "../lib/credits";
 import { useApp } from "../stores/app";
 import { addToShared, isShared, useCircle } from "../stores/circle";
 import { collaboratorPlaylists, editablePlaylists } from "../components/PlaylistPicker";
@@ -64,16 +68,20 @@ import { useToasts } from "../stores/toasts";
 import { deleteSmartPlaylist, newSmartPlaylist } from "../stores/curate";
 import { SheetFrame, SheetLeaving, tap } from "./bits";
 import { TurnSheet } from "./TurnSheet";
+import { AddSongsSheet } from "./AddSongsSheet";
 import { FADE_MS, reduced } from "./motion";
 import { DeviceSheet } from "./DeviceSheet";
 import { SignalSheet } from "./SignalSheet";
-import { phone, usePhoneUi, type Sheet } from "./phoneUi";
+import { phone, usePhoneUi, type ArtistRef, type Sheet } from "./phoneUi";
 import { CUSTOM_MAX, CUSTOM_MIN, SLEEP_CHOICES, cancelSleep, sameChoice, sleepLabel, startSleep, useSleep } from "../stores/sleep";
 import { Dialog } from "../components/Dialog";
 import { RECENT_LIMIT } from "../shell/QueuePanel";
 import { PersonFace, addedBy } from "../shell/ListenStrip";
+import { SessionSheet } from "./SessionSheet";
+import { useFollowStatus } from "../stores/radar";
 import { setFollow, setJustShow, useJustShow, useSocial } from "../stores/social";
 import { SwipeUnder, useRowSwipe } from "./rowSwipe";
+import { dragShift, evenTarget, midsTarget, useListDrag, type ListDrag } from "./listDrag";
 
 /** How long a closed sheet takes to slide away (0 drops it at once). */
 let sheetLeaveMs = import.meta.env?.MODE === "test" ? 0 : 260;
@@ -144,9 +152,13 @@ const SheetFor = memo(function SheetFor({ sheet }: { sheet: Sheet }) {
     case "album":
       return <AlbumSheet album={sheet.album} />;
     case "playlist":
-      return <PlaylistSheet playlist={sheet.playlist} />;
+      return <PlaylistSheet playlist={sheet.playlist} onReorder={sheet.onReorder} />;
+    case "artist":
+      return <ArtistSheet artist={sheet.artist} />;
     case "addTo":
       return <AddToSheet track={sheet.track} />;
+    case "addSongs":
+      return <AddSongsSheet playlist={sheet.playlist} />;
     case "versions":
       return <VersionsSheet track={sheet.track} />;
     case "librarySort":
@@ -161,6 +173,8 @@ const SheetFor = memo(function SheetFor({ sheet }: { sheet: Sheet }) {
       return <FollowingSheet artist={sheet.artist} />;
     case "turn":
       return <TurnSheet track={sheet.track} choices={sheet.choices} />;
+    case "session":
+      return <SessionSheet />;
   }
 });
 
@@ -177,11 +191,6 @@ export function dropIndex(from: number, dy: number, count: number, rowPx = QUEUE
 /** The queue sheet's two views, as on the computer. */
 type QueueTab = "queue" | "history";
 
-interface HandleDrag {
-  id: string;
-  from: number;
-  dy: number;
-}
 
 /**
  * One queue row: cover, title, artist line, and the handle that drags it.
@@ -196,33 +205,33 @@ function QueueRow({
   picked,
   drag,
   onPick,
-  onHandleDown,
-  onHandleMove,
-  onHandleUp,
-  onHandleCancel,
+  handle,
+  moveTo,
 }: {
   item: QueueItem;
   i: number;
   count: number;
   editing: boolean;
   picked: boolean;
-  drag: HandleDrag | null;
+  drag: ListDrag | null;
   onPick: () => void;
-  onHandleDown: (e: ReactPointerEvent<HTMLElement>) => void;
-  onHandleMove: (e: ReactPointerEvent<HTMLElement>) => void;
-  onHandleUp: (e: ReactPointerEvent<HTMLElement>) => void;
-  onHandleCancel: () => void;
+  handle: ReturnType<ReturnType<typeof useListDrag>["handle"]>;
+  /** Moves this row to that place in the list without it. */
+  moveTo: (to: number) => void;
 }) {
-  const dragging = drag?.id === item.itemId;
+  const dragging = drag?.from === i;
+  const shift = dragShift(i, drag, QUEUE_ROW_PX);
   // Swipe left: out of the queue, at once (as Remove from queue on the computer).
   const swipe = useRowSwipe({ left: () => void player.queueRemove(item.itemId) }, !editing && !drag);
   const t = item.track;
   return (
     <li
       ref={swipe.ref}
-      className={`ph-queue__row ${swipe.className} ${dragging ? "is-dragging" : ""}`}
+      className={`ph-queue__row ${swipe.className} ${dragging ? "is-dragging" : ""} ${drag && !dragging ? "is-making-room" : ""}`}
+      data-queue-row={i}
+      data-hold={!editing || undefined}
       {...swipe.props}
-      style={{ ...swipe.props.style, ...(dragging ? { transform: `translateY(${drag!.dy}px)` } : {}) }}
+      style={{ ...swipe.props.style, ...(shift ? { transform: `translateY(${shift}px)` } : {}) }}
     >
       <SwipeUnder right={false} left={<ListMinus size={22} />} />
       <div className="ph-queue__line">
@@ -237,7 +246,7 @@ function QueueRow({
         <AddedBy trackId={t.id} />
         {!editing && (
           // The song's sheet, with Remove from queue: the way out that isn't a swipe.
-          <button type="button" className="ph-icon-btn" aria-label={`More for ${t.title}`} onClick={() => phone.push({ kind: "track", track: t, queueItemId: item.itemId })}>
+          <button type="button" className="ph-icon-btn" aria-label={`More for ${t.title}`} data-hold-menu onClick={() => phone.push({ kind: "track", track: t, queueItemId: item.itemId })}>
             <MoreHorizontal size={20} aria-hidden="true" />
           </button>
         )}
@@ -247,17 +256,10 @@ function QueueRow({
           tabIndex={0}
           aria-label={`Move ${t.title}`}
           data-testid={`handle-${item.itemId}`}
-          onPointerDown={(e) => {
-            // The handle drags up and down; it never starts the row's swipe.
-            e.stopPropagation();
-            onHandleDown(e);
-          }}
-          onPointerMove={onHandleMove}
-          onPointerUp={onHandleUp}
-          onPointerCancel={onHandleCancel}
+          {...handle}
           onKeyDown={(e) => {
-            if (e.key === "ArrowUp" && i > 0) void player.queueMove(item.itemId, i - 1);
-            if (e.key === "ArrowDown" && i < count - 1) void player.queueMove(item.itemId, i + 1);
+            if (e.key === "ArrowUp" && i > 0) moveTo(i - 1);
+            if (e.key === "ArrowDown" && i < count - 1) moveTo(i + 1);
           }}
         >
           <GripVertical size={20} aria-hidden="true" />
@@ -318,9 +320,7 @@ export function QueueSheet() {
   const [tab, setTab] = useState<QueueTab>("queue");
   const [editing, setEditing] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [drag, setDrag] = useState<HandleDrag | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const start = useRef<{ y: number; pointer: number } | null>(null);
   const upcoming = useMemo(() => (q ? [...q.userQueue, ...q.nextUp] : []), [q]);
   const current = q?.current ?? null;
   const playing = status === "playing" || status === "loading" || status === "buffering";
@@ -358,30 +358,38 @@ export function QueueSheet() {
     setPicked(new Set());
   };
 
-  const handle = (item: QueueItem, from: number) => ({
-    onHandleDown: (e: ReactPointerEvent<HTMLElement>) => {
-      e.preventDefault();
-      e.currentTarget.setPointerCapture?.(e.pointerId);
-      start.current = { y: e.clientY, pointer: e.pointerId };
-      setDrag({ id: item.itemId, from, dy: 0 });
+  // Rows drag by their handles. A song next from the album or playlist stays
+  // there in its new place; dropped up among the added songs, it joins them.
+  const userCount = q?.userQueue.length ?? 0;
+  const panel = useRef<HTMLDivElement>(null);
+  const scroller = () => panel.current?.closest<HTMLElement>(".ph-sheet__body") ?? null;
+  const moveTo = (from: number, to: number, intoQueue: boolean) => {
+    const item = upcoming[from];
+    if (!item) return;
+    if (from < userCount) {
+      const at = Math.min(to, userCount - 1);
+      if (at !== from) void player.queueMove(item.itemId, at);
+    } else if (intoQueue) void player.queueMove(item.itemId, Math.min(to, userCount));
+    else if (to - userCount !== from - userCount) void player.queueMove(item.itemId, Math.max(0, to - userCount), true);
+  };
+  const { drag, handle } = useListDrag({
+    scroller,
+    keys: () => upcoming.map((u) => u.itemId),
+    rows: () => [...(panel.current?.querySelectorAll<HTMLElement>("[data-queue-row]") ?? [])],
+    target: (from, mid, moved, mids) => {
+      // Measured where the rows sit (the headings between them); without a layout, by whole rows.
+      const measured = mids.length === upcoming.length && new Set(mids).size === mids.length;
+      const to = measured ? midsTarget(from, mid, mids) : evenTarget(from, moved, upcoming.length, QUEUE_ROW_PX);
+      return from < userCount ? Math.min(to, userCount - 1) : to;
     },
-    onHandleMove: (e: ReactPointerEvent<HTMLElement>) => {
-      if (!drag || start.current?.pointer !== e.pointerId) return;
-      setDrag({ ...drag, dy: e.clientY - start.current.y });
-    },
-    onHandleUp: (e: ReactPointerEvent<HTMLElement>) => {
-      if (!drag || start.current?.pointer !== e.pointerId) return;
-      const to = dropIndex(drag.from, e.clientY - start.current.y, upcoming.length);
-      start.current = null;
-      setDrag(null);
-      if (to !== drag.from) {
-        tap("selection");
-        void player.queueMove(drag.id, to);
-      }
-    },
-    onHandleCancel: () => {
-      start.current = null;
-      setDrag(null);
+    drop: (from, to, mid) => {
+      // A song from the album or playlist dropped above its heading joins the added songs.
+      const head = panel.current?.querySelector<HTMLElement>("#ph-q-next");
+      const box = scroller();
+      const headY = head && box ? head.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop : Infinity;
+      const intoQueue = from >= userCount && userCount > 0 && (to < userCount || mid < headY);
+      if (to !== from || intoQueue) tap("selection");
+      moveTo(from, to, intoQueue);
     },
   });
   const row = (item: QueueItem, i: number) => (
@@ -394,7 +402,8 @@ export function QueueSheet() {
       picked={picked.has(item.itemId)}
       drag={drag}
       onPick={() => toggle(item.itemId)}
-      {...handle(item, i)}
+      handle={handle(i)}
+      moveTo={(to) => moveTo(i, to, i === userCount && to < userCount)}
     />
   );
 
@@ -473,7 +482,7 @@ export function QueueSheet() {
           ))}
         </div>
       )}
-      <div id="ph-queue-panel" role="tabpanel" aria-labelledby={`ph-queue-tab-${tab}`}>
+      <div ref={panel} id="ph-queue-panel" role="tabpanel" aria-labelledby={`ph-queue-tab-${tab}`}>
         {tab === "queue" ? (
           <>
             <section aria-labelledby="ph-q-now">
@@ -691,6 +700,8 @@ export { cycleRepeat };
 export function TrackSheet({ track, inPlaylist, queueItemId }: { track: Track; inPlaylist?: import("./phoneUi").InPlaylist; queueItemId?: string }) {
   const liked = isLiked(track.id);
   const isCurrent = usePlayer((s) => s.state?.track?.id === track.id);
+  // Now playing has its own Lyrics and queue buttons, right behind this sheet.
+  const playerOpen = usePhoneUi((s) => s.nowPlaying);
   // "Remove from this playlist": only from that playlist's own page.
   const fromPlaylist = inPlaylist ?? null;
   const act = (f: () => unknown, keep = false) => () => {
@@ -723,7 +734,7 @@ export function TrackSheet({ track, inPlaylist, queueItemId }: { track: Track; i
     { label: "Go to artist", icon: UserRound, run: act(() => phone.go({ name: "artist", id: track.artistId }), true) },
   ];
   const more: Action[] = [
-    ...(isCurrent
+    ...(isCurrent && !playerOpen
       ? [
           { label: "Lyrics", icon: MicVocal, run: act(() => (phone.closeSheets(), phone.openPlayer(), phone.openLyrics()), true) },
           { label: "Go to queue", icon: ListMusic, run: act(() => phone.show({ kind: "queue" }), true) },
@@ -840,9 +851,51 @@ async function queueList(p: Playlist) {
   }
 }
 
+async function queueTopSongs(a: ArtistRef) {
+  try {
+    await player.addToQueue((await backend.artistPage(a.id)).popular, a.thumb);
+  } catch {
+    useToasts.getState().push({ kind: "error", message: `Couldn't add ${a.title}'s songs to the queue` }, 4000);
+  }
+}
+
+/** An artist: their radio, following them, their top songs in the queue, and a bookmark. */
+function ArtistSheet({ artist }: { artist: ArtistRef }) {
+  const following = useSocial((s) => s.followIds.has(artist.id));
+  // Someone only credited on songs isn't an artist of the library: nothing to follow.
+  const credited = isCreditId(artist.id);
+  const act = (f: () => unknown) => () => {
+    tap("selection");
+    phone.closeSheets();
+    void f();
+  };
+  const head = (
+    <div className="ph-track-head">
+      <Art path={artist.thumb} size={56} round kind="artist" monogram={artist.title} />
+      <span className="ph-row__text">
+        <span className="ph-row__title">{artist.title}</span>
+        <span className="ph-row__sub">Artist</span>
+      </span>
+    </div>
+  );
+  const items: Action[] = [
+    { label: "Artist radio", icon: Radio, run: act(() => player.playRadio(`artist:${artist.id}`)) },
+    ...(credited ? [] : [{ label: following ? "Unfollow" : "Follow", icon: following ? UserMinus : UserPlus, run: act(() => setFollow(artist, !following)) }]),
+    { label: "Add top songs to queue", icon: ListEnd, run: act(() => queueTopSongs(artist)) },
+    { label: "Bookmark", icon: Bookmark, run: act(() => bookmarkPage("artist", artist.id, artist.title, { thumb: artist.thumb })) },
+  ];
+  return (
+    <SheetFrame title={artist.title} onClose={phone.pop} head={head}>
+      <ActionList items={items} />
+    </SheetFrame>
+  );
+}
+
 /** A followed artist whose new albums Lidarr gets: just show them instead, or unfollow. */
-function FollowingSheet({ artist }: { artist: { id: string; title: string; thumb: string | null } }) {
+function FollowingSheet({ artist }: { artist: ArtistRef }) {
   const justShow = useJustShow(artist.id);
+  // Says plainly whether their new music comes in, and if not, why.
+  const status = useFollowStatus(artist.id, true);
   const act = (f: () => unknown) => () => {
     tap("selection");
     phone.closeSheets();
@@ -853,7 +906,9 @@ function FollowingSheet({ artist }: { artist: { id: string; title: string; thumb
       <Art path={artist.thumb} size={56} kind="artist" monogram={artist.title} />
       <span className="ph-row__text">
         <span className="ph-row__title">Following {artist.title}</span>
-        <span className="ph-row__sub">{justShow ? "New albums show on Release radar." : "New albums come in by themselves."}</span>
+        <span className={status && !status.getting ? "ph-row__sub ph-follow-status is-off" : "ph-row__sub ph-follow-status"}>
+          {status?.line ?? (justShow ? "New albums show on Release radar." : "New albums come in by themselves.")}
+        </span>
       </span>
     </div>
   );
@@ -870,7 +925,7 @@ function FollowingSheet({ artist }: { artist: { id: string; title: string; thumb
   );
 }
 
-function PlaylistSheet({ playlist }: { playlist: Playlist }) {
+function PlaylistSheet({ playlist, onReorder }: { playlist: Playlist; onReorder?: () => void }) {
   const act = (f: () => unknown) => () => {
     tap("selection");
     phone.closeSheets();
@@ -893,6 +948,8 @@ function PlaylistSheet({ playlist }: { playlist: Playlist }) {
   const items: Action[] = [
     ...(plex ? [downloadAction(dl, { kind: "playlist", id: playlist.id, title: playlist.title }, act)] : []),
     { label: "Add to queue", icon: ListEnd, run: act(() => queueList(playlist)) },
+    ...(plex && !playlist.smart ? [{ label: "Add songs", icon: CirclePlus, run: act(() => phone.push({ kind: "addSongs", playlist })) }] : []),
+    ...(onReorder ? [{ label: "Change the order", icon: ArrowUpDown, run: act(onReorder) }] : []),
     ...(own && !playlist.smart ? [{ label: "Edit name and description", icon: Pencil, run: act(() => editDetails(playlist)) }] : []),
     ...(plex ? [{ label: "Share", icon: Share, run: act(() => openShareCard({ kind: "playlist", id: playlist.id, title: playlist.title, thumb: playlist.thumb })) }] : []),
     ...(own ? [{ label: "Delete playlist", icon: Trash2, danger: true, run: act(() => (plex ? askDelete(playlist) : deleteSmartPlaylist(playlist.id))) }] : []),

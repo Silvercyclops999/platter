@@ -1,28 +1,38 @@
 # Listening together
 
-How to host a listening session, invite people, share your music through Plex, see what friends play, show sessions on Discord and share links to music.
+How to host a listening session, invite people (with or without Platter), listen in the same room or apart, share your music through Plex, see what friends play, show sessions on Discord and share links to music.
 
 ![A listening session strip with the People list open](images/listening-session.png)
 
 ## Start a listening session
 
-1. Choose Start a listening session from a song, album or playlist menu, or from the Listen along card in the queue panel.
-2. A strip above the player bar shows the session and who is listening.
-3. Choose Invite on the strip to ask people in.
+1. Choose Start a listening session from a song, album or playlist menu, or from the Listen along row under the places to play. On the iPhone it's the last row in Where music plays.
+2. A strip above the player bar (a bar over the mini player on the iPhone) shows the session and who is listening. On the iPhone, tap it for everything about the session.
+3. Choose Invite on the strip to ask people in. The iPhone shows the invite as soon as the session starts.
 
 ## Invite links and QR codes
 
-The invite shows a link and a QR code. Choose Copy link and send it, or let someone scan the code. When they open the link, Platter opens and joins the session.
+The invite is one link and its QR code, for everyone. Send the link (Share on the iPhone, Copy link on a computer) or let people scan the code. Anyone with it can join until it runs out after the time in Settings, Sharing and friends, Invites expire after (1 hour, 24 hours or 7 days).
 
-Each link works for one person, once. It stops working after the time in Settings, Sharing and friends, Invites expire after (1 hour, 24 hours or 7 days). Choose New link for the next person.
+Choose New link to stop the old one working. People already in stay in. Removing someone also makes a new link, so the one they had stops working.
 
-<!-- TODO: confirm how a guest uses the QR code, since Platter is a desktop app and the code holds the same platter:// join link. -->
+Friends without Platter can join too. The link opens a page in their phone's browser where they type a name and join. From there they see what's playing, who added it and what's up next, search your music and add songs, and play, pause or skip when you let them. Nothing plays on their phone: it's for when they're in the room with you. The page talks only to the relay, never to your server, and works without a Plex account.
+
+## In the room or somewhere else
+
+When you join from a link in Platter, it asks whether you're with them.
+
+Here with them means it plays on their speaker and your Platter is a remote: you see what's on, add songs and skip, and nothing plays on yours. Somewhere else means it plays on yours too, in step with theirs. You can switch at any time with I'm in the room on the strip, or the switch in the session sheet on the iPhone.
+
+## Adding songs
+
+Everyone can add songs. Choose Add songs on the strip, or Search in the session sheet on the iPhone, to search the host's music and add from it, even when your own library doesn't have the song. Add to the session's queue in a song's menu adds from your own library. When the host has the same song it's added; when they don't, Platter says so.
 
 ## What guests hear and do
 
 Each guest plays from your Plex library when they have access to it, else from their own copy of the same song. A copy of a different length shows as Another version. When a guest has no copy, their player pauses with Not in your library and picks up at the next song they have.
 
-- Guests can always add songs with Add to the session's queue, and the queue shows who added each one.
+- Guests can always add songs, and the queue shows who added each one.
 - With Settings, Sharing and friends, Let others change what's playing on, guests can also play, pause, skip and reorder. Off, they can only add.
 - Your name in listening sessions is what others see. Leave it empty to use your Plex name. Nobody sees your email, location or computer.
 - Unreleased songs only play for people with access to your library. Turn on Hide unreleased titles from guests to hide their title and artist too.
@@ -64,7 +74,9 @@ When a friend shares their server with you, Platter shows a notification and a c
 
 ## Removing people and ending
 
-Choose People on the strip to see everyone. Next to each guest is a Remove button. A removed guest leaves the session at once.
+Choose People on the strip, or open the session sheet on the iPhone, to see everyone and who is in the room. Next to each guest is a Remove button. A removed guest leaves the session at once and the invite link changes.
+
+A session holds up to 16 guests. When the host stops answering for a few minutes, guests are told, and it picks up again if the host comes back.
 
 As host, End session stops it for everyone and forgets every invite. As a guest, choose Leave.
 

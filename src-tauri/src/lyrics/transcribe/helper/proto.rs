@@ -52,9 +52,16 @@ pub enum Request {
         lowest: bool,
     },
     /// Followed by a samples frame of `frames` stereo frames (interleaved,
-    /// 44.1 kHz): separate the singing with the voice model at `weights`.
+    /// 44.1 kHz): separate the singing with the voice model at `weights`, on
+    /// the processor with this many `threads` (None: on the graphics card).
     #[serde(rename_all = "camelCase")]
-    Separate { weights: PathBuf, frames: usize, lowest: bool },
+    Separate {
+        weights: PathBuf,
+        #[serde(default)]
+        threads: Option<usize>,
+        frames: usize,
+        lowest: bool,
+    },
     /// Stop the run in progress (ignored when nothing runs).
     Cancel,
     /// Free the loaded model.
@@ -169,7 +176,7 @@ mod tests {
     #[test]
     fn a_separation_and_its_vocals_round_trip() {
         let mut buf = Vec::new();
-        let req = Request::Separate { weights: PathBuf::from("models/htdemucs.safetensors"), frames: 2, lowest: false };
+        let req = Request::Separate { weights: PathBuf::from("models/htdemucs.safetensors"), threads: Some(4), frames: 2, lowest: false };
         write_msg(&mut buf, &req).unwrap();
         write_samples(&mut buf, &[0.1, 0.2, 0.3, 0.4]).unwrap();
         write_msg(&mut buf, &Reply::Vocals { samples: 1 }).unwrap();

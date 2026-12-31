@@ -344,7 +344,7 @@ export const player = {
       .catch(report),
   queueAdd: (trackIds: string[], at: QueueAt) =>
     // Listening along: the queue here is the host's, so add there.
-    guestLive() ? addToSession(trackIds) : backend.queueAdd(trackIds, at).catch(report),
+    guestLive() ? addToSession(trackIds).then(() => {}) : backend.queueAdd(trackIds, at).catch(report),
   /**
    * "Add to queue" from a menu: to the end of the queue, then a short toast
    * with the cover (the song's own for one song, else `thumb` when given).
@@ -352,7 +352,7 @@ export const player = {
   addToQueue: (tracks: { id: string; thumb: string | null }[], thumb?: string | null) => {
     if (!tracks.length) return Promise.resolve();
     // Listening along: into the shared queue, through the host.
-    if (guestLive()) return addToSession(tracks.map((t) => t.id));
+    if (guestLive()) return addToSession(tracks.map((t) => t.id)).then(() => {});
     return backend
       .queueAdd(
         tracks.map((t) => t.id),
@@ -483,15 +483,19 @@ export const player = {
   },
   cycleRepeatNow: () => player.cycleRepeat(usePlayer.getState().state?.repeat ?? "off"),
   queueRemove: (itemId: string) => (guestLive() ? hostOnly() : backend.queueRemove(itemId).catch(report)),
-  queueMove: (itemId: string, toIndex: number) => {
+  /** `nextUp`: reorder a song next from the album or playlist among those (`toIndex` counts there). */
+  queueMove: (itemId: string, toIndex: number, nextUp?: boolean) => {
     // Listening along: the queue here mirrors the host's, so move it there.
     if (guestLive()) {
       const q = usePlayer.getState().state?.queue;
       const from = q ? [...q.userQueue, ...q.nextUp].findIndex((i) => i.itemId === itemId) : -1;
-      return from < 0 ? Promise.resolve() : controlSession({ op: "move", from, to: toIndex });
+      // There the place counts in the whole list (queued songs first). The host
+      // moves it as a queued song, so the album songs it passes join the queue too.
+      const to = nextUp && q && from >= q.userQueue.length ? q.userQueue.length + toIndex : toIndex;
+      return from < 0 ? Promise.resolve() : controlSession({ op: "move", from, to });
     }
     // The row started playing while it was dragged: nothing left to move.
-    return backend.queueMove(itemId, toIndex).catch((e: unknown) => (isNotFound(e) ? undefined : report(e)));
+    return (nextUp ? backend.queueMove(itemId, toIndex, true) : backend.queueMove(itemId, toIndex)).catch((e: unknown) => (isNotFound(e) ? undefined : report(e)));
   },
   queueClear: () => (guestLive() ? hostOnly() : backend.queueClear().catch(report)),
   queueJump: (itemId: string) =>

@@ -463,7 +463,7 @@ describe("queue and sleep timer", () => {
     fireEvent.pointerDown(handle, { pointerId: 2, clientY: 100 });
     fireEvent.pointerMove(handle, { pointerId: 2, clientY: 230 });
     fireEvent.pointerUp(handle, { pointerId: 2, clientY: 230 });
-    expect(move).toHaveBeenCalledWith("q1", 2);
+    expect(move).toHaveBeenCalledWith("q1", 2, true);
   });
 
   it("the timer's line says what it's set to", () => {

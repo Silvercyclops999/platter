@@ -4,7 +4,8 @@
 //! apart. A 429 or 5xx reply pauses the source: for `Retry-After` when the
 //! reply has one, else 30 s doubling per failure up to 15 minutes. While
 //! paused, requests fail at once (the caller falls back to the next source),
-//! and the first success clears the pause.
+//! and the first success clears the pause. A source whose busy answers pass
+//! quickly can ask for a shorter pause with [`Limiter::with_backoff`].
 
 use std::time::Duration;
 
@@ -16,6 +17,9 @@ use crate::error::{AppError, AppResult};
 
 pub const BACKOFF_FIRST: Duration = Duration::from_secs(30);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
+/// MusicBrainz's pause after a busy answer, and its longest.
+pub const MB_BACKOFF_FIRST: Duration = Duration::from_secs(5);
+pub const MB_BACKOFF_MAX: Duration = Duration::from_secs(2 * 60);
 
 #[derive(Debug)]
 struct State {
@@ -27,6 +31,8 @@ struct State {
 #[derive(Debug)]
 pub struct Limiter {
     gap: Duration,
+    first: Duration,
+    max: Duration,
     state: Mutex<State>,
 }
 
@@ -37,7 +43,19 @@ impl Limiter {
     }
 
     pub fn with_gap(gap: Duration) -> Self {
-        Self { gap, state: Mutex::new(State { next: Instant::now(), paused_until: None, failures: 0 }) }
+        Self {
+            gap,
+            first: BACKOFF_FIRST,
+            max: BACKOFF_MAX,
+            state: Mutex::new(State { next: Instant::now(), paused_until: None, failures: 0 }),
+        }
+    }
+
+    /// Pause for `first` after a busy answer, doubling up to `max`.
+    pub fn with_backoff(mut self, first: Duration, max: Duration) -> Self {
+        self.first = first;
+        self.max = max.max(first);
+        self
     }
 
     pub fn gap(&self) -> Duration {
@@ -47,6 +65,12 @@ impl Limiter {
     /// Whether the source is paused after a 429 or 5xx.
     pub fn paused(&self) -> bool {
         matches!(self.state.lock().paused_until, Some(t) if Instant::now() < t)
+    }
+
+    /// How long the pause has left, if the source is paused.
+    pub fn paused_for(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.state.lock().paused_until.filter(|t| now < *t).map(|t| t - now)
     }
 
     /// Wait for the next free slot. Fails at once while paused.
@@ -78,8 +102,9 @@ impl Limiter {
         let mut s = self.state.lock();
         s.failures = s.failures.saturating_add(1);
         let wait = match retry_after {
+            // The source's own word on how long stands, up to the longest pause.
             Some(secs) => Duration::from_secs(secs).min(BACKOFF_MAX),
-            None => BACKOFF_FIRST.saturating_mul(1 << (s.failures - 1).min(10)).min(BACKOFF_MAX),
+            None => self.first.saturating_mul(1 << (s.failures - 1).min(10)).min(self.max),
         };
         s.paused_until = Some(Instant::now() + wait);
         wait
@@ -143,6 +168,21 @@ mod tests {
             let _ = l.get(&http, "https://x/down", &[]).await;
         }
         assert_eq!(l.throttled(None), BACKOFF_MAX);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shorter_backoff_pauses_less() {
+        let l = Limiter::per_second(1.0).with_backoff(Duration::from_secs(5), Duration::from_secs(120));
+        assert_eq!(l.throttled(None), Duration::from_secs(5));
+        assert_eq!(l.paused_for(), Some(Duration::from_secs(5)));
+        assert_eq!(l.throttled(None), Duration::from_secs(10));
+        for _ in 0..10 {
+            l.throttled(None);
+        }
+        assert_eq!(l.throttled(None), Duration::from_secs(120));
+        assert_eq!(l.throttled(Some(600)), Duration::from_secs(600), "Retry-After stands");
+        tokio::time::advance(Duration::from_secs(601)).await;
+        assert_eq!(l.paused_for(), None);
     }
 
     #[tokio::test(start_paused = true)]

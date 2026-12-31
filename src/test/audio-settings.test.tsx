@@ -75,6 +75,19 @@ describe("transitions and loudness", () => {
       expect([s.leveling, s.limiter]).toEqual(["album", false]);
     });
   });
+
+  it("songs play at Normal by default, and Loud and Quiet save; leveling off says the level waits for it", async () => {
+    expect(DEFAULT_SETTINGS.loudnessLevel).toBe("normal");
+    render(<SettingsPage />);
+    const level = screen.getByRole("combobox", { name: "How loud songs play" });
+    expect(level).toHaveValue("normal");
+    await userEvent.selectOptions(level, "loud");
+    await waitFor(async () => expect((await core()).loudnessLevel).toBe("loud"));
+    await userEvent.selectOptions(level, "quiet");
+    await waitFor(async () => expect((await core()).loudnessLevel).toBe("quiet"));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Level loudness between songs" }), "off");
+    expect(await screen.findByText("Turn on Level loudness between songs to use this.")).toBeInTheDocument();
+  });
 });
 
 describe("equalizer", () => {

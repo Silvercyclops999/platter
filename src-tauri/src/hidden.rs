@@ -67,6 +67,11 @@ pub struct HiddenItem {
 pub trait HiddenStore: Send + Sync {
     fn list(&self) -> AppResult<Vec<HiddenItem>>;
     fn save(&self, all: &[HiddenItem]) -> AppResult<()>;
+    /// Every id of an artist the library has under several names, as it shows
+    /// first.
+    fn names_of(&self, artist_id: &str) -> Vec<String> {
+        vec![artist_id.to_string()]
+    }
 }
 
 /// The hidden list in the sync store.
@@ -114,6 +119,10 @@ impl HiddenStore for SyncHidden {
             }
         }
         self.0.write_many(ops)
+    }
+
+    fn names_of(&self, artist_id: &str) -> Vec<String> {
+        crate::db::merge::names_shown_first(self.0.db(), artist_id)
     }
 }
 
@@ -195,7 +204,7 @@ impl Hidden {
     ) -> Self {
         let me = Self { store, ids, events, clock, lock: Default::default() };
         match me.store.list() {
-            Ok(all) => me.ids.set(HiddenSet::from_items(&all, 1)),
+            Ok(all) => me.ids.set(me.set_of(&all, 1)),
             Err(e) => tracing::warn!("hidden list: {e}"),
         }
         me
@@ -205,21 +214,53 @@ impl Hidden {
         self.ids.clone()
     }
 
+    /// What the pickers skip: an artist under every name the library has
+    /// them by.
+    fn set_of(&self, items: &[HiddenItem], version: u64) -> HiddenSet {
+        let mut s = HiddenSet::from_items(items, version);
+        s.artists = s.artists.iter().flat_map(|a| self.store.names_of(a)).collect();
+        s
+    }
+
+    /// The library changed: an artist may have another name in it by now.
+    pub fn library_changed(&self) {
+        let _g = self.lock.lock();
+        let was = self.ids.get();
+        if was.artists.is_empty() {
+            return;
+        }
+        match self.store.list() {
+            Ok(all) => {
+                let now = self.set_of(&all, was.version + 1);
+                if (&now.tracks, &now.artists) != (&was.tracks, &was.artists) {
+                    self.ids.set(now);
+                }
+            }
+            Err(e) => tracing::warn!("hidden list: {e}"),
+        }
+    }
+
     /// Read the list again (another device changed it) and tell the UI.
     pub fn reload(&self) {
         match self.list() {
             Ok(all) => {
                 let version = self.ids.get().version + 1;
-                self.ids.set(HiddenSet::from_items(&all, version));
+                self.ids.set(self.set_of(&all, version));
                 self.events.emit(EVENT_HIDDEN, serde_json::to_value(&all).unwrap_or_default());
             }
             Err(e) => tracing::warn!("hidden list: {e}"),
         }
     }
 
+    /// Newest first, artists as they show in the library, once each.
     pub fn list(&self) -> AppResult<Vec<HiddenItem>> {
         let mut all = self.store.list()?;
         all.sort_by_key(|a| std::cmp::Reverse(a.hidden_at));
+        for h in all.iter_mut().filter(|h| h.kind == HiddenKind::Artist) {
+            h.id = self.store.names_of(&h.id).swap_remove(0);
+        }
+        let mut seen = HashSet::new();
+        all.retain(|h| seen.insert((h.kind, h.id.clone())));
         Ok(all)
     }
 
@@ -232,7 +273,9 @@ impl Hidden {
         }
         let _g = self.lock.lock();
         let mut all = self.store.list()?;
-        let had = all.iter().any(|h| h.kind == req.kind && h.id == id);
+        let ids = if req.kind == HiddenKind::Artist { self.store.names_of(id) } else { vec![id.to_string()] };
+        let is_it = |h: &HiddenItem| h.kind == req.kind && ids.contains(&h.id);
+        let had = all.iter().any(is_it);
         match (on, had) {
             (true, false) => {
                 if all.len() >= MAX_HIDDEN {
@@ -247,12 +290,12 @@ impl Hidden {
                     hidden_at: (self.clock)(),
                 });
             }
-            (false, true) => all.retain(|h| !(h.kind == req.kind && h.id == id)),
+            (false, true) => all.retain(|h| !is_it(h)),
             _ => return self.list(),
         }
         self.store.save(&all)?;
         let version = self.ids.get().version + 1;
-        self.ids.set(HiddenSet::from_items(&all, version));
+        self.ids.set(self.set_of(&all, version));
         let sorted = self.list()?;
         self.events.emit(EVENT_HIDDEN, serde_json::to_value(&sorted).unwrap_or_default());
         Ok(sorted)

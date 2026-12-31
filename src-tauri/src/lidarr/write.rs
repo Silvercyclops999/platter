@@ -70,6 +70,20 @@ pub fn clear_exclusion(exclusions: &[super::api::Exclusion], mbid: &str, name: &
     Ok(Cleared { mbid: m })
 }
 
+/// The same for one album of an artist Lidarr has already. The list keeps
+/// import lists from adding the artist, and they're in Lidarr because
+/// someone put them there; the album itself mustn't be on it.
+pub fn clear_known(exclusions: &[super::api::Exclusion], artist: &super::api::Artist, rgid: &str) -> AppResult<Cleared> {
+    let m = artist.foreign_artist_id.trim().to_ascii_lowercase();
+    if artist.id <= 0 || !crate::artistinfo::is_mbid(&m) {
+        return Err(AppError::Invalid(format!("Lidarr doesn't have {} yet. Nothing was sent.", artist.artist_name)));
+    }
+    if exclusions.iter().any(|e| e.foreign_id.trim().eq_ignore_ascii_case(rgid.trim())) {
+        return Err(AppError::Invalid("That album is on Lidarr's import list exclusions, so Platter won't ask for it. Nothing was sent.".into()));
+    }
+    Ok(Cleared { mbid: m })
+}
+
 /// The artist to add. Built only by [`AddArtist::managed`] or
 /// [`AddArtist::protected`], so monitoring is always limited.
 #[derive(Debug, Clone, PartialEq, Serialize)]

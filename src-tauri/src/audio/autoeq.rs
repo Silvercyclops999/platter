@@ -110,10 +110,19 @@ pub fn search(query: &str, limit: usize) -> Vec<Entry> {
         return Vec::new();
     }
     let i = index();
+    // A number is a whole word ("3" is the third generation, not the 3 in
+    // "73dB"); other words can be part of one.
+    let has = |r: &Row, w: &str| {
+        if w.bytes().all(|b| b.is_ascii_digit()) {
+            r.lower.split(|c: char| !c.is_alphanumeric()).any(|t| t == w)
+        } else {
+            r.lower.contains(w)
+        }
+    };
     let mut hits: Vec<(u8, usize, &Row)> = i
         .rows
         .iter()
-        .filter(|r| words.iter().all(|w| r.lower.contains(w)))
+        .filter(|r| words.iter().all(|w| has(r, w)))
         .map(|r| {
             let rank = if r.lower.starts_with(&q) {
                 0
@@ -127,6 +136,19 @@ pub fn search(query: &str, limit: usize) -> Vec<Entry> {
         .collect();
     hits.sort_by(|a, b| (a.0, a.1, a.2.name).cmp(&(b.0, b.1, b.2.name)));
     hits.into_iter().take(limit.min(SEARCH_LIMIT)).map(|(_, _, r)| entry(i, r)).collect()
+}
+
+/// Newer models nobody has published an open measurement of yet, by the
+/// name an earlier one goes by (a phone only hears "AirPods Pro", whichever
+/// generation it is). Checked 2026-12-31 against AutoEq's index.
+const UNMEASURED: &[(&str, &str)] = &[("airpods pro", "AirPods Pro 3")];
+
+/// A newer model `name` may well be that has no measurement yet, so it
+/// can be said plainly instead of offering another model's correction.
+pub fn unmeasured_kin(name: &str) -> Option<&'static str> {
+    let q = fold(name.trim());
+    let q = q.strip_prefix("apple ").unwrap_or(&q);
+    UNMEASURED.iter().find(|(family, _)| q == *family).map(|(_, model)| *model)
 }
 
 /// Who measured it, best first (the order AutoEq itself recommends);
@@ -317,6 +339,19 @@ async fn write_cache(file: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_generation_number_is_a_whole_word() {
+        // Nobody has measured AirPods Pro 3: no other model is offered for
+        // them (the 3 in "73dB" or "Pro 2 (73dB + ANC)" doesn't count).
+        assert!(search("airpods pro 3", 20).is_empty());
+        assert!(search("AirPods Pro 2", 20).iter().all(|e| e.name.to_lowercase().contains("pro 2")));
+        assert!(!search("airpods 3", 20).is_empty());
+        assert_eq!(unmeasured_kin("AirPods Pro"), Some("AirPods Pro 3"));
+        assert_eq!(unmeasured_kin("Apple AirPods Pro"), Some("AirPods Pro 3"));
+        assert_eq!(unmeasured_kin("AirPods Pro 2"), None);
+        assert_eq!(unmeasured_kin("AirPods Max"), None);
+    }
     use crate::audio::dsp::Correction;
 
     const HD600: &str = "Preamp: -6.3 dB

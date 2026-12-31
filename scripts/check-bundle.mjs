@@ -68,6 +68,17 @@ for (const file of files(dir)) {
   if (secrets.some((s) => text.includes(s))) problems.push(`${rel}: a value from .env`);
 }
 
+// An app build carries its shell in the first file the page reads (see
+// src/firstShell.ts). A shell in a file of its own means that stopped working,
+// and the app opens slower without anything looking wrong.
+const platform = process.env.TAURI_ENV_PLATFORM;
+if (platform) {
+  const shell = platform === "ios" || platform === "android" ? "PhoneShell" : "AppShell";
+  for (const file of files(dir)) {
+    if (path.basename(file).startsWith(`${shell}-`) && file.endsWith(".js")) problems.push(`${path.relative(root, file)}: the shell in a file of its own`);
+  }
+}
+
 if (problems.length) {
   console.error("check-bundle: the built UI holds something it must not:");
   for (const p of problems) console.error(`  ${p}`);

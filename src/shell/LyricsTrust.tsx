@@ -16,7 +16,7 @@ import { backend } from "../lib/backend";
 import { formatDuration, trackArtistLine } from "../lib/format";
 import { LYRIC_LINES_MAX } from "../lib/shareCard";
 import type { LyricLine, Lyrics, LyricsCandidate, LyricsCandidates, LyricsCheck, LyricsVerdict, Track } from "../lib/types";
-import { openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
+import { FIND_WORDS, findWordsOnline, openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
 import { openShareCard, useLyricPick } from "../stores/shareCard";
 import { useSettings, updateSettings } from "../stores/settings";
 import { toast } from "../stores/toasts";
@@ -194,13 +194,28 @@ function useNudgeKeys(trackId: string, fetched: number, on: boolean) {
   }, [trackId, fetched, pickerOpen, on]);
 }
 
+/** Under lyrics with lines that may be misheard. */
+export const GUESS_NOTE = "Lines in italics are a best guess.";
+
+/** Some lines shown were heard and aren't surely right. */
+const hasGuesses = (l: Lyrics) => !!l.synced && !!l.timed?.some((t) => t.guess && t.text.trim());
+
+/**
+ * What to know about words that weren't all published for this song: Platter
+ * wrote them down, or fitted another version's (null: nothing).
+ */
+export function heardNote(l: Lyrics): string | null {
+  const how = l.source === "auto" ? "Written down by Platter" : l.pieced ? "Fitted to this version" : null;
+  return how && hasGuesses(l) ? `${how}. ${GUESS_NOTE}` : how;
+}
+
 /** Where lyrics came from, in a few words (null: the credit line says it). */
 export function lyricsFrom(l: Lyrics): string | null {
+  const heard = heardNote(l);
+  if (heard) return heard;
   switch (l.source) {
     case "user":
       return "Your lyrics";
-    case "auto":
-      return "Written down by Platter";
     case "file":
       return l.pick === "file" ? "Saved in this song's file" : "From the lyrics file next to this song";
     case "lrclib":
@@ -313,6 +328,11 @@ export function LyricsFooter({ lyrics, track, synced, texts, extras }: FooterPro
       ) : (
         <div className="lyrics-trust__bar">
           <span className="lyrics-trust__from">{label}</span>
+          {heardNote(lyrics) && (
+            <button type="button" className="lyrics-trust__btn" onClick={() => void findWordsOnline(track)}>
+              {FIND_WORDS}
+            </button>
+          )}
           <button type="button" className="lyrics-trust__btn lyrics-trust__more" aria-label={OPTIONS_LABEL} aria-haspopup="menu" title={OPTIONS_LABEL} onClick={menu}>
             <MoreHorizontal size={18} aria-hidden="true" />
           </button>
@@ -506,8 +526,10 @@ export function WrongLyricsDialog() {
   };
   const transcribeNow = async () => {
     if (!transcribeOn) await updateSettings({ transcribeLyrics: true });
-    // Picked first, so the song is transcribed even when official lyrics match.
-    await chooseLyrics(track.id, "auto");
+    // Picked first, so the song is transcribed even when official lyrics
+    // match. With nothing found there's nothing to turn down, and the real
+    // words should still show once somebody shares them.
+    if (!c || c.items.some((i) => i.origin !== "auto")) await chooseLyrics(track.id, "auto");
     await transcribe.track(track.id);
     closeWrongLyrics();
   };

@@ -43,6 +43,9 @@ impl LibrarySource for RoutedLibrary {
     async fn count(&self, section_id: &str, kind: ItemKind) -> AppResult<u64> {
         self.lib()?.count(section_id, kind).await
     }
+    fn exact_counts(&self) -> bool {
+        self.lib().is_ok_and(|l| l.exact_counts())
+    }
     async fn artists(&self, section_id: &str, start: u64, size: u64) -> AppResult<Vec<crate::model::Artist>> {
         self.lib()?.artists(section_id, start, size).await
     }

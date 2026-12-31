@@ -20,6 +20,9 @@ pub struct Person {
     /// Optional picture; none is sent today (others see the name's letter).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub av: Option<String>,
+    /// In the room with the host: nothing plays on their device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rm: bool,
 }
 
 /// Who a song is, for a guest looking for its own copy. Metadata only.
@@ -76,6 +79,21 @@ pub struct State {
     pub ctl: bool,
     /// Everyone in the session, host first.
     pub ppl: Vec<Person>,
+    /// The host's clock (unix ms) when it read `p`, so a guest can work out
+    /// where the host is now. 0 from a host before this.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub at: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// One song a search of the host's music found: the host's id and who it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hit {
+    pub k: String,
+    pub s: Song,
 }
 
 /// What a guest asks the host to do.
@@ -97,6 +115,9 @@ pub enum Op {
     },
     /// Move the song at `from` in the up next list to `to`.
     Move { from: usize, to: usize },
+    /// Search the host's music; the answer is [`Msg::Found`]. A host from
+    /// before this drops it.
+    Find { q: String },
 }
 
 /// Why the host turned a join away.
@@ -133,6 +154,13 @@ pub enum Msg {
     /// Host → guest: the agreement's answer, and [`Welcome`] sealed with the
     /// agreed key.
     Accepted { n: String, pake: String, sealed: String },
+    /// Guest → host, from a web page (no SPAKE2 there): redeem the invite
+    /// with an X25519 key (`x`, base64). A web guest is always in the room
+    /// (nothing plays there). A host from before this drops it.
+    Hi { n: String, x: String, name: String },
+    /// Host → web guest: the host's X25519 key and [`Welcome`] sealed with
+    /// the key both now share.
+    Greeted { n: String, x: String, sealed: String },
     Refused { n: String, why: Why },
 
     // ---- host → guests
@@ -147,8 +175,13 @@ pub enum Msg {
     Denied { msg: String },
 
     // ---- guest → host
-    /// Send me the state (after joining, a reconnect or a rekey).
-    Hello { name: String },
+    /// Send me the state (after joining, a reconnect or a rekey). `rm`: in
+    /// the room with the host, nothing plays here.
+    Hello {
+        name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rm: bool,
+    },
     /// Still here.
     Ping,
     Cmd(Op),
@@ -172,4 +205,7 @@ pub enum Msg {
     /// Host → one guest: the invite went out (or you already have access);
     /// look for it.
     Shared,
+
+    /// Host → one guest: what a [`Op::Find`] for `q` found.
+    Found { q: String, r: Vec<Hit> },
 }

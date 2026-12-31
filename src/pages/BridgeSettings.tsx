@@ -123,7 +123,7 @@ export function bridgeVersionLine(bridge: string | null | undefined, app: string
   if (c === -1)
     return {
       behind: true,
-      text: "The Bridge is out of date. Update it on your server.",
+      text: "The Bridge is out of date. On your server's Docker page, press Update next to platter-bridge. Its links and settings stay.",
     };
   if (c === 1) return { behind: false, text: "The Bridge is newer than this app; update Platter." };
   return null;
