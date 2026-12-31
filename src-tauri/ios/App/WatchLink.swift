@@ -122,6 +122,8 @@ final class PlatterWatchLink: NSObject, WCSessionDelegate {
     func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
         if error != nil {
             platter_watch_kick()
+        } else if fileTransfer.file.metadata?["kind"] as? String == "song", let id = fileTransfer.file.metadata?["id"] as? String {
+            id.withCString { platter_watch_sent($0) }
         }
     }
 

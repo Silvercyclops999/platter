@@ -45,10 +45,16 @@ struct LibraryScreen: View {
                     case .idle, .loading:
                         ProgressView().tint(Shelf.brass).frame(maxWidth: .infinity).listRowBackground(Color.clear)
                     case .failed(let why):
-                        Text(why)
-                            .font(.system(size: 13))
-                            .foregroundStyle(Shelf.muted)
+                        // With the phone away, only the watch's own songs show.
+                        if model.reachable {
+                            Button(action: model.loadLibrary) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(why).font(.system(size: 13)).foregroundStyle(Shelf.muted)
+                                    Text("Try again").font(.system(size: 14, weight: .medium)).foregroundStyle(Shelf.brass)
+                                }
+                            }
                             .listRowBackground(Color.clear)
+                        }
                     }
                 }
                 .containerBackground(Shelf.base, for: .navigation)

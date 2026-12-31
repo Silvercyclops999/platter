@@ -25,6 +25,9 @@ final class WatchPlayer: NSObject, ObservableObject {
     private var listenedBefore: TimeInterval = 0
     private var resumedAt: Date?
     private var commandsSet = false
+    /// The last song played to its end.
+    private var ended = false
+    private var watching: [NSObjectProtocol] = []
 
     var position: TimeInterval { player?.currentTime ?? 0 }
 
@@ -36,6 +39,9 @@ final class WatchPlayer: NSObject, ObservableObject {
         let byID = Dictionary(plan.songs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var songs = item.songs.compactMap { byID[$0] }.filter { SongShelf.shared.url(for: $0) != nil }
         guard !songs.isEmpty else { return }
+        // The song playing now counts before another item takes over.
+        finishPlay(completed: false)
+        player?.stop()
         if shuffle { songs.shuffle() }
         liked = Set(plan.songs.filter { $0.liked == true }.map(\.id))
         queue = songs
@@ -72,14 +78,27 @@ final class WatchPlayer: NSObject, ObservableObject {
     // MARK: - Buttons
 
     func toggle() {
+        if playing { pause() } else { resume() }
+    }
+
+    func pause() {
         guard let p = player else { return }
-        if p.isPlaying {
-            p.pause()
-            pauseClock()
-        } else {
-            p.play()
-            resumedAt = Date()
+        p.pause()
+        pauseClock()
+        playing = false
+        publishNowPlaying()
+    }
+
+    func resume() {
+        guard let p = player else { return }
+        if ended {
+            // Played to the end: start the last song again as a new play.
+            startedAt = Date()
+            listenedBefore = 0
         }
+        ended = false
+        p.play()
+        if p.isPlaying, resumedAt == nil { resumedAt = Date() }
         playing = p.isPlaying
         publishNowPlaying()
     }
@@ -92,7 +111,9 @@ final class WatchPlayer: NSObject, ObservableObject {
             load(play: true)
         } else {
             player?.stop()
+            player?.currentTime = 0
             playing = false
+            ended = true
             publishNowPlaying()
         }
     }
@@ -145,6 +166,7 @@ final class WatchPlayer: NSObject, ObservableObject {
         startedAt = Date()
         listenedBefore = 0
         resumedAt = nil
+        ended = false
         if play {
             p.play()
             resumedAt = Date()
@@ -191,13 +213,25 @@ final class WatchPlayer: NSObject, ObservableObject {
             return .success
         }
         c.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if self?.playing == false { self?.toggle() } }
+            Task { @MainActor in self?.resume() }
             return .success
         }
         c.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if self?.playing == true { self?.toggle() } }
+            Task { @MainActor in self?.pause() }
             return .success
         }
+        // A call or another app's sound pauses; headphones coming out pause.
+        let center = NotificationCenter.default
+        watching.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let began = raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .began
+            Task { @MainActor in if began { self?.pause() } }
+        })
+        watching.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let gone = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:)) == .oldDeviceUnavailable
+            Task { @MainActor in if gone { self?.pause() } }
+        })
         c.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.next() }
             return .success
@@ -220,13 +254,14 @@ final class WatchPlayer: NSObject, ObservableObject {
         ]
     }
 
-    fileprivate func ended() {
+    fileprivate func songEnded() {
         finishPlay(completed: true)
         if index + 1 < queue.count {
             index += 1
             load(play: true)
         } else {
             playing = false
+            ended = true
             publishNowPlaying()
         }
     }
@@ -234,6 +269,6 @@ final class WatchPlayer: NSObject, ObservableObject {
 
 extension WatchPlayer: AVAudioPlayerDelegate {
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in self.ended() }
+        Task { @MainActor in self.songEnded() }
     }
 }
