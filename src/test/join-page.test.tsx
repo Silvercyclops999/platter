@@ -206,6 +206,8 @@ describe("a phone that slept", () => {
       ahead = 9 * 60_000;
       await waitFor(() => expect(s.snapshot.phase).toBe("hostGone"), { timeout: 3000 });
       expect(store.m.size).toBe(1);
+      // Kept as one to try again, so a reload still does.
+      expect(JSON.parse([...store.m.values()][0]).stale).toBe(true);
       expect(s.keptName).toBe("Robin");
       host.answering = true;
       ahead += 61_000;

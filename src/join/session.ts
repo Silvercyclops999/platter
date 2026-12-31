@@ -39,6 +39,8 @@ interface Kept {
   host: string;
   /** When the host last heard from this tab (unix ms), kept across reloads. */
   at?: number;
+  /** A rejoin that got no answer, to try again even after a reload. */
+  stale?: boolean;
 }
 
 export interface Timing {
@@ -146,7 +148,7 @@ export class JoinSession {
     this.sent = this.kept.at ?? 0;
     const away = this.t.awayMs;
     // Decided now, since the hello on reconnect counts as contact.
-    this.stale = !!away && !!this.sent && this.now() - this.sent > away;
+    this.stale = !!this.kept.stale || (!!away && !!this.sent && this.now() - this.sent > away);
     this.enter(this.kept);
     return true;
   }
@@ -395,11 +397,12 @@ export class JoinSession {
     // next message that gets through. A clear no (full, replaced, run out)
     // shows on the Join screen, with the name filled in.
     const err = this.view.error ?? "";
-    if (/^(No answer|Couldn't reach)/.test(err)) {
-      this.kept = old;
+    const no = /^(This listening session is full|This invite has run out|This link was replaced|The host.s answer didn.t open)/.test(err);
+    if (!no) {
+      this.kept = { ...old, stale: true };
       this.save();
       this.stale = true;
-      this.enter(old);
+      this.enter(this.kept);
       this.set({ phase: "hostGone" });
     } else {
       this.store.remove(this.key);
