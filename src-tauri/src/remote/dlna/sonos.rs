@@ -121,7 +121,8 @@ pub fn parse_groups(state: &str) -> Vec<Group> {
 /// The layout of every Sonos system among `devices` (usually one): asked
 /// of one speaker, then of a speaker that layout doesn't cover, if any.
 /// Three asks at most.
-pub async fn groups(soap: &Soap, devices: &[DlnaDevice]) -> Vec<Group> {
+pub async fn groups(soap: &Soap, devices: &[DlnaDevice], wait: std::time::Duration) -> Vec<Group> {
+    let until = tokio::time::Instant::now() + wait;
     let mut out: Vec<Group> = Vec::new();
     let mut asked: Vec<&str> = Vec::new();
     for _ in 0..3 {
@@ -129,7 +130,8 @@ pub async fn groups(soap: &Soap, devices: &[DlnaDevice]) -> Vec<Group> {
         let Some(d) = devices.iter().find(|d| d.topology.is_some() && !covered(d.udn()) && !asked.contains(&d.udn())) else { break };
         asked.push(d.udn());
         let Some(svc) = &d.topology else { continue };
-        if let Ok(r) = soap.call(svc, "GetZoneGroupState", &[]).await
+        // What was read before the time ran out is kept.
+        if let Ok(Ok(r)) = tokio::time::timeout_at(until, soap.call(svc, "GetZoneGroupState", &[])).await
             && let Some(state) = super::text(&r, "ZoneGroupState")
         {
             for g in parse_groups(&state) {
@@ -144,9 +146,11 @@ pub async fn groups(soap: &Soap, devices: &[DlnaDevice]) -> Vec<Group> {
 
 /// A fresh layout, plus the groups of the last one whose speakers it
 /// doesn't cover (another Sonos system that didn't answer this time).
-pub fn merge_layouts(fresh: Vec<Group>, cached: Vec<Group>) -> Vec<Group> {
-    let covered = |g: &Group| g.zones.iter().any(|z| fresh.iter().any(|f| f.zones.iter().any(|y| y.uuid == z.uuid)));
-    let keep: Vec<Group> = cached.into_iter().filter(|g| !covered(g)).collect();
+/// Each group comes with when it was read, which is kept as it is.
+pub fn merge_layouts<T>(fresh: Vec<(T, Group)>, cached: Vec<(T, Group)>) -> Vec<(T, Group)> {
+    let covered =
+        |g: &Group| g.zones.iter().any(|z| fresh.iter().any(|(_, f)| f.zones.iter().any(|y| y.uuid == z.uuid)));
+    let keep: Vec<(T, Group)> = cached.into_iter().filter(|(_, g)| !covered(g)).collect();
     let mut out = fresh;
     out.extend(keep);
     out
