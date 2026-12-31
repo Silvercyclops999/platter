@@ -886,6 +886,16 @@ const BY_THEM_UNHEARD: f64 = 20.0;
 /// first, and a couple of plays still beat it.
 const BEST_KNOWN: f64 = 8.0;
 
+/// Whether the query is in a title's own name, not only in a bracket or a
+/// guest credit after it.
+fn in_main_title(q: &ParsedQuery, title: &str) -> bool {
+    let (base, _) = searchtext::split_credit(title);
+    let main = base.find(['(', '[']).map_or(base.as_str(), |i| base[..i].trim());
+    let main = if main.is_empty() { base.as_str() } else { main };
+    let (t, in_title, _) = rate(q, main, &[]);
+    t >= Tier::Phrase || (t == Tier::WordPrefix && in_title)
+}
+
 /// The songs of an artist the query names: played most, then best known.
 /// The index finds an artist's songs in no useful order, and only the first
 /// few hundred of them, so a big discography is read by itself.
@@ -915,7 +925,10 @@ fn named_artist_songs(c: &Connection, q: &ParsedQuery, artist: &Artist, now: i64
         .map(|tr| {
             let known = known_as(&tr.title);
             let theirs = if tr.view_count > 0 || known > 0.0 { BY_THEM } else { BY_THEM_UNHEARD };
-            Scored { score: track_score(q, &tr, now) + theirs + known, item: tr }
+            // A song named after them ("Black Sabbath" by Black Sabbath) is
+            // found by its name already; the boost would put it over them.
+            let lift = if matches!(rate(q, &tr.title, &[]).0, Tier::Exact) { 0.0 } else { theirs + known };
+            Scored { score: track_score(q, &tr, now) + lift, item: tr }
         })
         .collect();
     Ok(rank(v, n))
@@ -1004,6 +1017,15 @@ fn run(c: &Connection, q: &ParsedQuery, fts: &str, now: i64, l: Limits) -> AppRe
         f.songs = search_tracks(c, q, fts, now, l.songs, l.pool_div)?;
         if let Some(a) = named_in(c, q, fts, now, &f.artists, l.pool_div)? {
             let theirs = named_artist_songs(c, q, &a, now, l.songs)?;
+            // Someone else's song with their name only in brackets
+            // ("Skeletons (Kanye West Reference)") counts like one that
+            // credits them: after their best known and played songs.
+            for s in f.songs.iter_mut().filter(|s| s.item.artist_id != a.id && !in_main_title(q, &s.item.title)) {
+                let tr = &s.item;
+                let (_, _, bonus) = rate(q, &tr.title, &[Some(&tr.artist_title), Some(&tr.album_title), tr.track_artist.as_deref()]);
+                let credited = score(Tier::WordPrefix, false, tr.view_count, tr.last_viewed_at, tr.title.len(), now) + bonus + rating_boost(tr.user_rating) + 1.0;
+                s.score = s.score.min(credited);
+            }
             merge(&mut f.songs, theirs, |t| t.id.as_str(), l.songs);
         }
     }
