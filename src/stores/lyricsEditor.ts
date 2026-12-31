@@ -41,11 +41,13 @@ export const FIND_WORDS = "Find the words online";
 
 /** Open a web search for the song's words, with the editor behind it, ready to paste them. */
 export async function findWordsOnline(track: Track): Promise<void> {
+  const finding = (on: boolean) => useLyricsEditor.setState((s) => (s.track?.id === track.id ? { finding: on } : {}));
   if (useLyricsEditor.getState().track?.id !== track.id) openLyricsEditor(track);
+  finding(true);
   try {
     await backend.lyricsSearchWeb(track.id);
-    useLyricsEditor.setState((s) => (s.track?.id === track.id ? { finding: true } : {}));
   } catch {
+    finding(false);
     toast.error("Couldn't open the browser");
   }
 }

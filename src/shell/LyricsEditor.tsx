@@ -108,8 +108,12 @@ function LyricsEditor({ track }: { track: Track }) {
   const textArea = useRef<HTMLTextAreaElement>(null);
   const preferId = useId();
   const finding = useLyricsEditor((s) => s.finding);
+  // Opened to look for the words: the keyboard stays away until it's asked for.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [firstFocus] = useState(() => (finding ? heading : textArea));
   // What was there before a paste, for Undo.
-  const [before, setBefore] = useState<{ text: string; lines: EditLine[] } | null>(null);
+  const [before, setBefore] = useState<{ text: string; lines: EditLine[]; fromHeard: boolean } | null>(null);
+  const [pasted, setPasted] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -150,15 +154,24 @@ function LyricsEditor({ track }: { track: Track }) {
   };
 
   const paste = async () => {
-    const pasted = linesFromPaste((await backend.lyricsPaste().catch(() => null)) ?? "");
-    if (!pasted.some(stampable)) {
+    const words = linesFromPaste((await backend.lyricsPaste().catch(() => null)) ?? "");
+    if (!words.some(stampable)) {
       toast.info("Nothing to paste. Copy the words first.");
       return;
     }
-    setBefore({ text, lines });
-    setText(textFromLines(pasted));
-    // Over a transcription, lines that stay the same keep their times.
-    setLines(fromHeard && !isSynced(pasted) ? reconcile(lines, pasted) : pasted);
+    setBefore((b) => b ?? { text, lines, fromHeard });
+    setPasted(true);
+    setText(textFromLines(words));
+    if (isSynced(words)) {
+      setLines(words);
+      // All timed: these times are kept, not the transcription's.
+      if (unsyncedCount(words) === 0) setFromHeard(false);
+    } else {
+      // Lines that stay the same keep their times, unless that leaves some
+      // without one that would have to be timed by hand before saving.
+      const kept = reconcile(lines, words);
+      setLines(fromHeard || unsyncedCount(kept) === 0 ? kept : words);
+    }
     setConfirm(null);
   };
 
@@ -166,6 +179,7 @@ function LyricsEditor({ track }: { track: Track }) {
     if (!before) return;
     setText(before.text);
     setLines(before.lines);
+    setFromHeard(before.fromHeard);
     setBefore(null);
   };
 
@@ -222,10 +236,10 @@ function LyricsEditor({ track }: { track: Track }) {
   const title = had ? "Edit lyrics" : "Add lyrics";
 
   return (
-    <Dialog open onClose={cancel} label={`${title}: ${track.title}`} className="lyr-ed" initialFocus={finding ? undefined : textArea}>
+    <Dialog open onClose={cancel} label={`${title}: ${track.title}`} className="lyr-ed" initialFocus={firstFocus}>
       <header className="lyr-ed__head">
         <div className="lyr-ed__heading">
-          <h2 className="lyr-ed__title">{title}</h2>
+          <h2 className="lyr-ed__title" ref={heading} tabIndex={-1}>{title}</h2>
           <p className="lyr-ed__song truncate">
             {track.title} · {trackArtistLine(track)}
           </p>
@@ -253,8 +267,8 @@ function LyricsEditor({ track }: { track: Track }) {
             onChange={(e) => onText(e.target.value)}
           />
           <div className="lyr-ed__under">
-            <p className="lyr-ed__hint">
-              {finding && !before
+            <p className="lyr-ed__hint" aria-live="polite">
+              {finding && !pasted
                 ? "Copy the words in your browser, come back and press Paste."
                 : fromHeard
                 ? "Change or paste over the words. Ones that fit the song keep following it."
@@ -265,18 +279,18 @@ function LyricsEditor({ track }: { track: Track }) {
                     : `${lines.filter(stampable).length} lines${missing ? `, ${missing} still without a time` : ""}.`}
             </p>
             <div className="lyr-ed__find">
-              <Button variant="ghost" size="sm" icon={<Search size={14} />} onClick={() => void findWordsOnline(track)}>
-                {FIND_WORDS}
-              </Button>
               {before ? (
-                <Button variant="secondary" size="sm" icon={<Undo2 size={14} />} onClick={undoPaste}>
+                <Button variant="ghost" size="sm" icon={<Undo2 size={14} />} onClick={undoPaste}>
                   Undo paste
                 </Button>
               ) : (
-                <Button variant={finding ? "primary" : "secondary"} size="sm" icon={<ClipboardPaste size={14} />} disabled={!loaded} onClick={() => void paste()}>
-                  Paste
+                <Button variant="ghost" size="sm" icon={<Search size={14} />} onClick={() => void findWordsOnline(track)}>
+                  {FIND_WORDS}
                 </Button>
               )}
+              <Button variant={finding && !pasted ? "primary" : "secondary"} size="sm" icon={<ClipboardPaste size={14} />} disabled={!loaded} onClick={() => void paste()}>
+                Paste
+              </Button>
             </div>
           </div>
         </div>
@@ -287,6 +301,7 @@ function LyricsEditor({ track }: { track: Track }) {
           setLines={(f) => {
             // Timed by hand from here on: those times aren't thrown away.
             setFromHeard(false);
+            setBefore(null);
             setLines(f);
           }}
         />
