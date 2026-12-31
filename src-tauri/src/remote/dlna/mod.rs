@@ -312,6 +312,44 @@ pub async fn describe(http: &reqwest::Client, soap: &soap::Soap, location: &Url)
     Some(dev)
 }
 
+/// The Sonos service announced over Bonjour.
+pub const SONOS_SERVICE: &str = "_sonos._tcp.local.";
+/// Where a Sonos speaker serves its description and controls.
+pub const SONOS_PORT: u16 = 1400;
+
+/// Speakers found another way than the network search: on the phone, which
+/// may not send the search, Sonos speakers announce themselves over
+/// Bonjour. Each address's description is then read where Sonos keeps it.
+#[async_trait]
+pub trait Hints: Send + Sync {
+    /// Addresses of speakers seen now.
+    async fn hosts(&self) -> Vec<IpAddr>;
+}
+
+/// A Sonos speaker's description at `ip`.
+pub fn sonos_location(ip: IpAddr, port: u16) -> Option<Url> {
+    let host = match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    Url::parse(&format!("http://{host}:{port}/xml/device_description.xml")).ok()
+}
+
+/// The search's description URLs, then one for each hinted address no
+/// search answer came from.
+pub fn with_hinted(mut found: Vec<Url>, hosts: &[IpAddr], port: u16) -> Vec<Url> {
+    let ip_of = |u: &Url| u.host_str().and_then(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().ok());
+    for ip in hosts {
+        if found.iter().any(|u| ip_of(u) == Some(*ip)) {
+            continue;
+        }
+        if let Some(u) = sonos_location(*ip, port) {
+            found.push(u);
+        }
+    }
+    found
+}
+
 /// Where renderers come from.
 #[async_trait]
 pub trait DlnaSource: Send + Sync {
@@ -332,6 +370,10 @@ pub struct Ssdp {
     /// Description URLs to use instead of searching (tests).
     fixed: Option<Vec<Url>>,
     seen: Mutex<HashMap<Url, (Instant, Option<DlnaDevice>)>>,
+    /// Speakers found over Bonjour (the phone).
+    hints: Option<Arc<dyn Hints>>,
+    /// The port hinted speakers are asked on ([`SONOS_PORT`]; tests change it).
+    hint_port: u16,
     /// The last Sonos layout read, for a refresh where no speaker answers
     /// in time.
     last_layout: Mutex<Option<(Instant, Vec<sonos::Group>)>>,
@@ -360,9 +402,23 @@ impl Ssdp {
             layout: soap::Soap::new(http.clone(), Duration::from_secs(2)),
             http,
             fixed: None,
+            hints: None,
+            hint_port: SONOS_PORT,
             seen: Mutex::default(),
             last_layout: Mutex::default(),
         }
+    }
+
+    /// Also read the speakers these hints find.
+    pub fn with_hints(mut self, hints: Arc<dyn Hints>) -> Self {
+        self.hints = Some(hints);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_hint_port(mut self, port: u16) -> Self {
+        self.hint_port = port;
+        self
     }
 
     /// Devices at these description URLs, without searching.
@@ -370,7 +426,19 @@ impl Ssdp {
         Self { fixed: Some(urls), ..Self::new(http) }
     }
 
+    /// The network search and the hints side by side.
     async fn search(&self) -> Vec<Url> {
+        let hinted = async {
+            match &self.hints {
+                Some(h) => h.hosts().await,
+                None => Vec::new(),
+            }
+        };
+        let (found, hosts) = tokio::join!(self.ssdp(), hinted);
+        with_hinted(found, &hosts, self.hint_port)
+    }
+
+    async fn ssdp(&self) -> Vec<Url> {
         if let Some(f) = &self.fixed {
             return f.clone();
         }

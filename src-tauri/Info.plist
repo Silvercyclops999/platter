@@ -11,6 +11,7 @@
 		<string>_raop._tcp</string>
 		<string>_airplay._tcp</string>
 		<string>_plexmediasvr._tcp</string>
+		<string>_sonos._tcp</string>
 	</array>
 </dict>
 </plist>

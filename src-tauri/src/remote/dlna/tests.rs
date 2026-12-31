@@ -436,3 +436,42 @@ fn layouts_are_read_from_old_and_new_systems() {
     assert_eq!(sonos::hardware("RINCON_0000000000A101400").as_deref(), Some("0000000000A1"));
     assert_eq!(sonos::hardware("1234-abcd"), None);
 }
+
+// ---- Speakers found over Bonjour ----------------------------------------------
+
+struct FixedHints(Vec<IpAddr>);
+
+#[async_trait::async_trait]
+impl Hints for FixedHints {
+    async fn hosts(&self) -> Vec<IpAddr> {
+        self.0.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_speaker_announced_over_bonjour_is_read_where_sonos_keeps_its_description() {
+    // The phone's search finds nothing; Bonjour says a Sonos is at this address.
+    let layout = r#"<ZoneGroups><ZoneGroup Coordinator="RINCON_0000000000A101400" ID="a:1"><ZoneGroupMember UUID="RINCON_0000000000A101400" ZoneName="Kitchen"/></ZoneGroup></ZoneGroups>"#;
+    let fake = FakeRenderer::sonos("RINCON_0000000000A101400", "Kitchen", "Sonos Era 100", Some(layout)).await;
+    let src = Ssdp::fixed(reqwest::Client::new(), Vec::new())
+        .with_hints(std::sync::Arc::new(FixedHints(vec![fake.addr.ip()])))
+        .with_hint_port(fake.addr.port());
+    let devs = src.renderers().await;
+    assert_eq!(devs.len(), 1);
+    assert_eq!((devs[0].name.as_str(), devs[0].player().product.as_str()), ("Kitchen", "Sonos Era 100"));
+}
+
+#[test]
+fn hinted_speakers_the_search_already_found_are_read_once() {
+    let found = vec![Url::parse("http://10.0.0.11:1400/xml/device_description.xml").unwrap()];
+    let hosts: Vec<IpAddr> = vec!["10.0.0.11".parse().unwrap(), "10.0.0.12".parse().unwrap(), "fe80::1".parse().unwrap()];
+    let all: Vec<String> = with_hinted(found, &hosts, SONOS_PORT).into_iter().map(String::from).collect();
+    assert_eq!(
+        all,
+        [
+            "http://10.0.0.11:1400/xml/device_description.xml",
+            "http://10.0.0.12:1400/xml/device_description.xml",
+            "http://[fe80::1]:1400/xml/device_description.xml"
+        ]
+    );
+}
