@@ -68,6 +68,8 @@ pub struct Set {
     pub sub: bool,
     /// The other speakers of the set.
     pub members: Vec<Member>,
+    /// Without the layout: speakers in the room other than the lead and subs.
+    pub others: usize,
 }
 
 impl Set {
@@ -140,6 +142,16 @@ pub async fn groups(soap: &Soap, devices: &[DlnaDevice]) -> Vec<Group> {
     out
 }
 
+/// A fresh layout, plus the groups of the last one whose speakers it
+/// doesn't cover (another Sonos system that didn't answer this time).
+pub fn merge_layouts(fresh: Vec<Group>, cached: Vec<Group>) -> Vec<Group> {
+    let covered = |g: &Group| g.zones.iter().any(|z| fresh.iter().any(|f| f.zones.iter().any(|y| y.uuid == z.uuid)));
+    let keep: Vec<Group> = cached.into_iter().filter(|g| !covered(g)).collect();
+    let mut out = fresh;
+    out.extend(keep);
+    out
+}
+
 /// "Kitchen", "Kitchen + Den", "Kitchen + 2 more".
 fn group_name(rooms: &[&str]) -> String {
     match rooms {
@@ -191,9 +203,11 @@ pub fn arrange(devices: Vec<DlnaDevice>, groups: &[Group]) -> Vec<DlnaDevice> {
             rooms: rooms.len().max(1),
             // Left and right on two speakers.
             pair: map.split(';').filter_map(|p| p.split_once(':')).any(|(_, c)| c == "LF,LF") && has("RF"),
-            surround: g.zones.iter().any(|z| z.satellite) || has("LR") || has("RR"),
+            // A sub on its own is a satellite too: the channels tell them apart.
+            surround: if map.is_empty() { g.zones.iter().any(|z| z.satellite) } else { has("LR") || has("RR") },
             sub: has("SW"),
             members: g.zones.iter().filter(|z| z.uuid != g.coordinator).map(|z| member(&by_udn, &z.uuid)).collect(),
+            others: 0,
         };
         let mut row = lead;
         if !rooms.is_empty() {
@@ -218,11 +232,18 @@ pub fn arrange(devices: Vec<DlnaDevice>, groups: &[Group]) -> Vec<DlnaDevice> {
                 let is_sub = model_has(&d, "sub");
                 let set = o.set.get_or_insert_with(|| Set { rooms: 1, ..Set::default() });
                 set.members.push(m);
-                set.sub |= is_sub;
-                // Two of the same speaker: a pair. Anything else but a sub:
-                // a set with surrounds.
-                set.pair = set.members.len() == 1 && same_model;
-                set.surround |= !same_model && !is_sub;
+                if is_sub {
+                    set.sub = true;
+                } else {
+                    // Two of the same speaker: a pair. Anything else: a set
+                    // with surrounds.
+                    set.others += 1;
+                    set.pair = set.others == 1 && same_model;
+                    set.surround |= !same_model || set.others > 1;
+                    if set.surround {
+                        set.pair = false;
+                    }
+                }
             }
             None => by_room.push(d),
         }
