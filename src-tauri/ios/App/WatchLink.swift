@@ -77,6 +77,66 @@ final class PlatterWatchLink: NSObject, WCSessionDelegate {
         return object["coverKey"] as? String
     }
 
+    // MARK: - Songs kept on the watch
+
+    /// The plan of what the watch keeps, as a JSON file. Only the newest
+    /// one counts, so an older one still on its way is called off.
+    @objc(sendManifest:rev:) static func sendManifest(_ path: String, rev: Int) {
+        sending.async {
+            guard hasWatch else { return }
+            let s = WCSession.default
+            for t in s.outstandingFileTransfers where t.file.metadata?["kind"] as? String == "manifest" {
+                t.cancel()
+            }
+            s.transferFile(URL(fileURLWithPath: path), metadata: ["kind": "manifest", "rev": rev])
+        }
+    }
+
+    /// One song's file, unless it's already on its way.
+    @objc(sendSong:id:) static func sendSong(_ path: String, id: String) {
+        sending.async {
+            guard hasWatch else { return }
+            let s = WCSession.default
+            if s.outstandingFileTransfers.contains(where: { $0.file.metadata?["id"] as? String == id }) { return }
+            let url = URL(fileURLWithPath: path)
+            s.transferFile(url, metadata: ["kind": "song", "id": id, "ext": url.pathExtension.lowercased()])
+        }
+    }
+
+    /// The songs on their way to the watch, as a JSON list of ids.
+    @objc static var sendingSongs: String {
+        guard WCSession.isSupported() else { return "[]" }
+        let ids = WCSession.default.outstandingFileTransfers.compactMap { t -> String? in
+            guard t.file.metadata?["kind"] as? String == "song" else { return nil }
+            return t.file.metadata?["id"] as? String
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: ids), let text = String(data: data, encoding: .utf8) else { return "[]" }
+        return text
+    }
+
+    @objc static var manifestOnItsWay: Bool {
+        guard WCSession.isSupported() else { return false }
+        return WCSession.default.outstandingFileTransfers.contains { $0.file.metadata?["kind"] as? String == "manifest" }
+    }
+
+    func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        if error != nil {
+            platter_watch_kick()
+        }
+    }
+
+    /// Plays and likes from the watch, queued until the phone was near.
+    /// They wait here while Platter starts, so none is lost.
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        guard let request = userInfo["q"] as? String else { return }
+        answers.async {
+            for _ in 0..<60 {
+                if !self.answer(request).contains(#""error":"starting""#) { return }
+                Thread.sleep(forTimeInterval: 1)
+            }
+        }
+    }
+
     private func answer(_ request: String) -> String {
         guard let out = request.withCString({ platter_watch_request($0) }) else {
             return #"{"error":"No answer."}"#
