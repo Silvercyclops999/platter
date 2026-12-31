@@ -109,7 +109,7 @@ describe("phone sign-in", () => {
     vi.spyOn(backend, "authStart").mockRejectedValueOnce({ kind: "network", message: "Couldn't reach plex.tv" });
     render(<PhoneSignIn />);
     fireEvent.click(screen.getByRole("button", { name: "Sign in with Plex" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach plex.tv");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Platter couldn't reach plex.tv");
   });
 
   it("picks a server: offline ones can't be picked, an online one connects", async () => {

@@ -513,7 +513,6 @@
 .ph-upnext__label { font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--color-text-muted); }
 .ph-upnext__title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ph-upnext__artist { font-size: 13px; color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ph-upnext__icon { flex: none; margin: 0 8px; color: var(--color-text-secondary); }
 .ph-upnext__turn { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; }
 /* The cards under the player line up with it, and sit on the room's colour rather than a grey box. */
 .ph-np__scroll > :is(.ph-card, .ph-sleeve-card) { margin: 0 var(--np-side) 16px; }
@@ -704,7 +703,7 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-sheet__body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--ph-gutter) 24px; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .ph-sheet__foot { flex: none; padding: 10px var(--ph-gutter) 14px; border-top: 1px solid var(--ph-line); }
 .ph-track-head { display: flex; align-items: center; gap: 14px; padding: 6px var(--ph-gutter) 12px; border-bottom: 1px solid var(--ph-line); }
-.ph-track-head .art { border-radius: 4px; }
+.ph-track-head .art:not(.art--round) { border-radius: 4px; }
 
 /* The queue reads as the computer's queue panel: bold section headings, Clear queue beside Next in queue, rows of cover, title and artist. */
 .ph-queue__tabs { margin: 0 0 4px; }
@@ -898,8 +897,8 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-song { display: flex; align-items: center; height: 64px; }
 .ph-song--edit { position: relative; }
 .ph-song--edit.is-dragging { z-index: 2; background: var(--color-bg-raised2); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); border-radius: 8px; }
-.ph-playlist__edit { min-width: 44px; justify-content: center; }
-.ph-playlist__edit.is-on { color: var(--color-accent); font-weight: 600; }
+.ph-playlist__done { min-width: 44px; justify-content: flex-end; padding: 0 4px; color: var(--color-accent); }
+.ph-playlist__hint { margin: 14px 0 8px; font-size: 13px; color: var(--color-text-secondary); }
 .ph-song__main { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; height: 100%; }
 .ph-song__num { flex: none; min-width: 22px; text-align: right; font-size: 14px; color: var(--color-text-muted); }
 .ph-song__num.is-playing { color: var(--color-accent); }
@@ -953,7 +952,16 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 /* ---------------------------------------------------------------- empty and loading */
 .ph-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 48px 0; }
 .ph-empty__title { margin: 0; font-family: var(--ph-title-font); font-size: 20px; font-weight: 600; }
+.ph-add-songs__done { color: var(--color-accent); }
 .ph-empty__text { margin: 0; font-size: 14px; line-height: 1.5; color: var(--color-text-secondary); }
+.ph-first-run { padding: 24px 0 32px; }
+.ph-first-run__progress { width: 100%; }
+.ph-first-run__bar { display: block; width: 100%; height: 6px; border: 0; border-radius: 999px; background: var(--color-state-selected); overflow: hidden; appearance: none; }
+.ph-first-run__bar::-webkit-progress-bar { background: var(--color-state-selected); }
+.ph-first-run__bar::-webkit-progress-value { background: var(--color-accent); border-radius: 999px; transition: width 0.3s ease; }
+.ph-first-run__count { margin: 6px 0 0; font-size: 13px; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.ph-first-run__steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.5; color: var(--color-text-secondary); }
+@media (prefers-reduced-motion: reduce) { .ph-first-run__bar::-webkit-progress-value { transition: none; } }
 .ph-loading { display: flex; flex-direction: column; gap: 12px; padding: calc(var(--ph-safe-top) + 56px) var(--ph-gutter); }
 .ph-loading__block { height: 64px; border-radius: 8px; background: var(--ph-faint); }
 .ph-loading__block--hero { height: 200px; width: 56%; align-self: center; }
@@ -1047,6 +1055,7 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-signin__words { display: flex; flex-direction: column; gap: 10px; margin-top: clamp(48px, 16vh, 160px); }
 .ph-signin__title { margin: 0; font-size: 34px; }
 .ph-signin__lead { margin: 0; font-size: 16px; line-height: 1.5; color: var(--color-text-secondary); }
+.ph-signin__steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 15px; line-height: 1.45; color: var(--color-text-secondary); }
 .ph-signin__actions { display: flex; flex-direction: column; gap: 12px; margin-top: auto; padding-top: 28px; }
 .ph-signin__fine { margin: 6px 4px 0; font-size: 13px; line-height: 1.45; text-align: center; color: var(--color-text-muted); }
 .ph-signin__waiting { display: flex; align-items: center; gap: 10px; margin: 6px 0 0; font-size: 15px; color: var(--color-text-secondary); }
@@ -1435,7 +1444,7 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-fits__title { margin-bottom: 2px; }
 .ph-fits__sub { margin: 0 0 8px; font-size: 13px; color: var(--color-text-secondary); }
 .ph-fits__refresh { margin-top: 12px; }
-.ph-search__from { margin: 4px 0 0; color: var(--color-text-secondary); }
+.ph-rows__note.ph-search__from { margin: 14px 0 0; color: var(--color-text-secondary); }
 
 /* ---------------------------------------------------------------- listening session */
 /* A slim accent bar over the mini player while in a session; the whole bar opens the session sheet. */

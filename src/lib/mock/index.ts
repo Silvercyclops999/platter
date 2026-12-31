@@ -10,6 +10,8 @@
  *   ?latency=ms     delay every command (default 120; 0 in tests)
  *   ?signedOut=1    start on the sign-in screen
  *   ?serverPick=1   start signed in with a server still to pick
+ *   ?setup=…        first setup: noServers, noServerList, signInFailed,
+ *                   firstSync (music arriving), firstOffline (server out of reach)
  *   ?albums=5000    pad the album list to N items (virtual grid perf check)
  *   ?httpArt=1      art URLs in the Windows app's form (http://art.localhost/…?w=&h=)
  *                   instead of generated SVGs, for memory checks that serve
@@ -241,11 +243,16 @@ import { mockLyricSearch } from "./lyricSearch";
 /** Record labels for the mock album footers. */
 const MOCK_LABELS = ["Northlight Records", "Harbor Sound", "Quiet Hours Music", "Glasshouse Recordings"];
 
+export type SetupDemo = "noServers" | "noServerList" | "signInFailed" | "firstSync" | "firstOffline";
+const SETUP_DEMOS: readonly SetupDemo[] = ["noServers", "noServerList", "signInFailed", "firstSync", "firstOffline"];
+
 export interface MockOptions {
   latencyMs: number;
   signedOut: boolean;
   /** Signed in, with a server still to pick (?serverPick=1). */
   serverPick?: boolean;
+  /** A first setup moment (?setup=noServers and so on, see the header). */
+  setup?: SetupDemo;
   albumCount?: number;
   /** Art URLs in the app's http://art.localhost form (see the header). */
   httpArt?: boolean;
@@ -369,14 +376,17 @@ export function shapeFixtures(fx: Fixtures, o: Partial<MockOptions>): Fixtures {
 
 export function optionsFromUrl(search: string): MockOptions {
   const p = new URLSearchParams(search);
+  const setup = SETUP_DEMOS.find((d) => d === p.get("setup"));
+  const firstRun = setup === "firstSync" || setup === "firstOffline";
   return {
+    setup,
     latencyMs: p.has("latency") ? Number(p.get("latency")) : isTestEnv ? 0 : 120,
     signedOut: p.get("signedOut") === "1",
     serverPick: p.get("serverPick") === "1",
     albumCount: p.has("albums") ? Number(p.get("albums")) : undefined,
     httpArt: p.get("httpArt") === "1",
     timelines: !isTestEnv,
-    health: isHealthDemo(p.get("health")) ? (p.get("health") as HealthDemo) : undefined,
+    health: setup === "firstOffline" ? "offline" : isHealthDemo(p.get("health")) ? (p.get("health") as HealthDemo) : undefined,
     autoApproveMs: isTestEnv ? null : 6000,
     updateAvailable: p.get("update") === "1",
     link: p.get("link") ?? undefined,
@@ -398,7 +408,7 @@ export function optionsFromUrl(search: string): MockOptions {
     statsCompare: p.get("compare") === "1",
     today: /^\d{4}-\d{2}-\d{2}$/.test(p.get("today") ?? "") ? (p.get("today") as string) : undefined,
     frame: FRAMES.find((f) => f === p.get("frame")),
-    emptyLibrary: p.get("library") === "empty",
+    emptyLibrary: firstRun || p.get("library") === "empty",
     longTitles: p.get("titles") === "long",
     missingArt: p.get("art") === "missing",
     asks: isAsksDemo(p.get("asks")) ? (p.get("asks") as AsksDemo) : undefined,
@@ -934,7 +944,13 @@ export class MockBackend implements Backend {
       this.opts.platterUnreachable,
       this.opts.platterPhone,
     );
-    this.auth = this.opts.signedOut
+    const setup = this.opts.setup;
+    if (setup && setup !== "signInFailed") this.sync = { phase: "idle", done: 0, total: 0, lastSyncAt: null };
+    this.auth = setup === "noServers" || setup === "noServerList"
+      ? { state: "signedIn", username: "listener", avatar: AVATAR, needsServerPick: false, problem: setup }
+      : setup === "signInFailed"
+        ? { state: "signedOut", needsServerPick: false, signInError: "The sign-in took too long, so plex.tv closed it. Press Sign in with Plex to start again." }
+        : this.opts.signedOut
       ? { state: "signedOut", needsServerPick: false }
       : this.opts.health === "signIn"
         ? { state: "signedOut", username: "listener", avatar: AVATAR, needsServerPick: false, reauthRequired: true }
@@ -1029,6 +1045,7 @@ export class MockBackend implements Backend {
 
   private runStartup() {
     this.later(700, () => this.setHealth(this.opts.health ?? "local"));
+    if (this.opts.setup === "firstSync") return this.later(900, () => this.firstSync());
     const h = this.opts.health;
     if (h && h !== "local" && h !== "remote" && h !== "relay" && h !== "scanning") return; // nothing to sync from
     // incremental sync
@@ -1133,12 +1150,14 @@ export class MockBackend implements Backend {
   }
   authStart(): Promise<PinInfo> {
     this.auth = { state: "pending", needsServerPick: false };
+    this.opts.setup = undefined;
     this.emit("auth://changed", this.auth);
     if (this.opts.autoApproveMs != null) this.later(this.opts.autoApproveMs, () => this.approvePin());
     return this.delay(() => ({
       code: "K7QX",
       authUrl: "https://app.plex.tv/auth#?code=K7QX",
       expiresAt: Math.floor(Date.now() / 1000) + 600,
+      opened: true,
     }));
   }
   /** Test/demo hook: the user approved the PIN in their browser. */
@@ -1322,6 +1341,58 @@ export class MockBackend implements Backend {
   }
 
   /** Simulated sync: each phase counts up, then idle + library://changed. */
+  /** The first look at a new library: slow counts, then the music is there. */
+  private firstSync() {
+    const phases: [SyncStatus["phase"], number][] = [
+      ["artists", 412],
+      ["albums", 1240],
+      ["tracks", 15_380],
+    ];
+    const run = (i: number) => {
+      const p = phases[i];
+      if (!p) {
+        this.restoreFixtures?.();
+        this.sync = { phase: "idle", done: 0, total: 0, lastSyncAt: Math.floor(Date.now() / 1000) };
+        this.emit("sync://progress", this.sync);
+        this.emit("library://changed", null);
+        return;
+      }
+      const [phase, total] = p;
+      let done = 0;
+      const tick = () => {
+        this.sync = { phase, done, total, lastSyncAt: null };
+        this.emit("sync://progress", this.sync);
+        if (done >= total) this.later(300, () => run(i + 1));
+        else {
+          done = Math.min(total, done + Math.ceil(total / 12));
+          this.later(700, tick);
+        }
+      };
+      tick();
+    };
+    run(0);
+  }
+  /** Test hook: the core's sign-in state changed. */
+  setAuth(a: AuthStatus) {
+    this.auth = a;
+    this.emit("auth://changed", this.auth);
+  }
+  /** Test hook: the library sync moved on. */
+  setSync(s: SyncStatus) {
+    this.sync = s;
+    this.emit("sync://progress", this.sync);
+  }
+  /** Puts back the music an empty first run hid (set by createMockBackend). */
+  restoreFixtures: (() => void) | null = null;
+  serverCheckNow() {
+    return this.delay(() => {
+      if (this.auth.problem !== "noServerList") return;
+      this.later(800, () => {
+        this.auth = { state: "signedIn", username: "listener", avatar: AVATAR, server: SERVER, needsServerPick: false };
+        this.emit("auth://changed", this.auth);
+      });
+    });
+  }
   private runSync(phases: SyncStatus["phase"][]) {
     const [phase, ...rest] = phases;
     if (!phase) {
@@ -3015,9 +3086,18 @@ export class MockBackend implements Backend {
       const artists = new Set([...have].map((t) => this.trackById(t)?.artistId));
       const pool = this.fx.tracks.filter((t) => !skip.has(t.id));
       const ranked = [...pool.filter((t) => artists.has(t.artistId)), ...pool.filter((t) => !artists.has(t.artistId))];
-      // One song once, whatever versions there are.
+      // One song once, whatever versions there are, and two of an artist.
       const seen = new Set<string>();
-      return ranked.filter((t) => !seen.has(t.title) && !!seen.add(t.title)).slice(0, n);
+      const of = new Map<string, number>();
+      return ranked
+        .filter((t) => {
+          const k = of.get(t.artistId) ?? 0;
+          if (k >= 2 || seen.has(t.title)) return false;
+          seen.add(t.title);
+          of.set(t.artistId, k + 1);
+          return true;
+        })
+        .slice(0, n);
     });
   }
   /**
@@ -5524,6 +5604,17 @@ export function createMockBackend(opts?: Partial<MockOptions>): MockBackend {
   // An empty library: the parts that read the fixtures see nothing.
   if ({ ...fromUrl, ...opts }.emptyLibrary) {
     const fx = mock.fx;
+    if ({ ...fromUrl, ...opts }.setup === "firstSync") {
+      const kept = { artists: [...fx.artists], albums: [...fx.albums], tracks: [...fx.tracks], playlists: [...fx.playlists], pt: new Map(fx.playlistTracks), tba: new Map(fx.tracksByAlbum) };
+      mock.restoreFixtures = () => {
+        fx.artists.push(...kept.artists);
+        fx.albums.push(...kept.albums);
+        fx.tracks.push(...kept.tracks);
+        fx.playlists.push(...kept.playlists);
+        kept.pt.forEach((v, k) => fx.playlistTracks.set(k, v));
+        kept.tba.forEach((v, k) => fx.tracksByAlbum.set(k, v));
+      };
+    }
     fx.artists.length = 0;
     fx.albums.length = 0;
     fx.tracks.length = 0;

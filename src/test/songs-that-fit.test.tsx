@@ -17,6 +17,7 @@ import { connectApp } from "../stores/app";
 import { player } from "../stores/player";
 import { useSettings } from "../stores/settings";
 import { useToasts } from "../stores/toasts";
+import { useUi } from "../stores/ui";
 
 const mock = backend as MockBackend;
 const SLOW = { timeout: 6000 };
@@ -93,8 +94,19 @@ describe("songs that fit, on the computer", () => {
     render(<PlaylistPage id={pl.id} />);
     const list = await fitsList();
     fireEvent.click(within(list).getAllByRole("button", { name: /^Play / })[0]);
+    // From there down the list, as in any list of songs.
     expect(play).toHaveBeenCalledTimes(1);
-    expect(play.mock.calls[0][0]).toHaveLength(1);
+    expect(play.mock.calls[0][0].length).toBeGreaterThan(1);
+    expect(play.mock.calls[0][1]).toBe(play.mock.calls[0][0][0]);
+  });
+
+  it("a right click opens the song's menu", async () => {
+    const pl = await playlistOf(2);
+    render(<PlaylistPage id={pl.id} />);
+    const list = await fitsList();
+    fireEvent.contextMenu(within(list).getAllByRole("listitem")[0]);
+    expect(useUi.getState().menu?.items.map((i) => i.label)).toContain("Add to queue");
+    act(() => useUi.setState({ menu: null }));
   });
 
   it("stays hidden when the setting is off, on an empty playlist, and when the lookup fails", async () => {

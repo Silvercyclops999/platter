@@ -9,6 +9,7 @@ import { ROLE_PAGE_LABEL } from "../../lib/sleeve";
 import type { CreditPage } from "../../lib/types";
 import { useLoad } from "../../lib/useLoad";
 import { nav } from "../../stores/router";
+import { phone } from "../phoneUi";
 import { PageFailed } from "./common";
 import { Empty, GhostRows, GoPill, PageFrame, Row } from "./kit";
 
@@ -51,6 +52,7 @@ export function PhoneCredits({ person }: { person: string }) {
                   title={e.album.title}
                   sub={[e.album.artistTitle, e.album.year, songsLine(e)].filter(Boolean).join(" · ")}
                   onOpen={() => nav.go({ name: "album", id: e.album.id })}
+                  onHold={() => phone.push({ kind: "album", album: e.album })}
                 />
               ))}
             </ul>

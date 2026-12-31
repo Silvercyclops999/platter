@@ -20,6 +20,7 @@ import { useGetSpots } from "../../pages/lidarrShared";
 import { player } from "../../stores/player";
 import { nav } from "../../stores/router";
 import { updateSettings, useSettings } from "../../stores/settings";
+import { phone } from "../phoneUi";
 import { PageFailed } from "./common";
 import { Empty, GhostRows, PageFrame, Pills, Row } from "./kit";
 
@@ -101,6 +102,7 @@ export function PhoneDiscographyView({
                     title={e.album.title}
                     sub={releaseLine(e)}
                     onOpen={() => nav.go({ name: "album", id: e.album!.id })}
+                    onHold={() => phone.push({ kind: "album", album: e.album! })}
                     end={<PlayAlbum album={e.album} />}
                   />
                 ) : (

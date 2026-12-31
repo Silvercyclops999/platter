@@ -121,13 +121,14 @@ export function useTitleStep(text: string | undefined) {
   return { header, column, step: state.step, compact: state.compact };
 }
 
-/** Publish the page title and play state for the sticky header in MainView. */
-export function usePageBar(title: string | undefined, playing: boolean, onPlay: () => void) {
+/** Publish the page title and play state for the sticky header in MainView. Without `onPlay` (music you don't have) the bar has the title alone. */
+export function usePageBar(title: string | undefined, playing = false, onPlay?: () => void) {
   const play = useRef(onPlay);
   play.current = onPlay;
+  const canPlay = !!onPlay;
   useEffect(() => {
     if (!title) return;
-    useUi.getState().setPageBar({ title, playing, onPlay: () => play.current() });
-  }, [title, playing]);
+    useUi.getState().setPageBar({ title, playing, onPlay: canPlay ? () => play.current?.() : null });
+  }, [title, playing, canPlay]);
   useEffect(() => () => useUi.getState().setPageBar(null), []);
 }

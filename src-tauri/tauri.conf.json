@@ -60,6 +60,14 @@
   },
   "plugins": {
     "deep-link": {
+      "mobile": [
+        {
+          "scheme": [
+            "platter"
+          ],
+          "appLink": false
+        }
+      ],
       "desktop": {
         "schemes": [
           "platter"

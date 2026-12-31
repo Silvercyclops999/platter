@@ -113,7 +113,7 @@ export interface SubmenuContext {
 export interface PageBar {
   title: string;
   playing: boolean;
-  onPlay: () => void;
+  onPlay: (() => void) | null;
 }
 
 export interface ContextMenuState {

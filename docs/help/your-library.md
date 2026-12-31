@@ -16,7 +16,7 @@ Settings, Library and lyrics, Remember library filters (under Advanced) keeps th
 
 Radio and mixes has every mix Platter made from your listening on one page: Made for you, By mood and By genre. Open it from the sections list in Index, Turntable, Gatefold and Console. Mixes refresh as you listen, and the first ones appear within a day of playing a few albums.
 
-To start radio, choose Go to song radio in a song's menu, or Go to artist radio in an album's or artist's menu. If the page says Mixes are off, **Open Settings** takes you to the switch.
+To start radio, choose Go to song radio in a song's menu, or Go to artist radio in an album's or artist's menu. On the phone, Song radio and Artist radio start playing at once; tap the name at the top of now playing to see their songs. If the page says Mixes are off, **Open Settings** takes you to the switch.
 
 ## The Archive
 

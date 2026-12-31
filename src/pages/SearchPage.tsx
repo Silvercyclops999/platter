@@ -620,7 +620,7 @@ export function SearchPage({ query }: { query: string }) {
             </div>
           )}
           <p className="sr-meta">
-            {res.source === "local" ? "From your library" : "From your server while your library finishes syncing"} · {Math.round(res.tookMs)} ms
+            {res.source === "local" ? "From your library" : "From your server while your library finishes syncing"}
             {hasCatalogue(cat) && <> · {catalogueNote(cat!)}</>}
           </p>
           {filter === "all" && <HelpResults hits={helpHits?.slice(0, 3) ?? null} />}
