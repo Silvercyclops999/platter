@@ -50,6 +50,20 @@ export function linesFromText(text: string): EditLine[] {
   return out;
 }
 
+/** Lines lyrics pages put in between, that come along with a copy. */
+const PAGE_LINE = /^(you might also like|\d+ contributors?.*|get tickets as low as .*|\d*embed)$/i;
+
+/** Text copied from the web to editor lines: timed lyrics keep their times, and the page's own lines go. */
+export function linesFromPaste(text: string): EditLine[] {
+  const own = text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .filter((l) => !PAGE_LINE.test(l.trim()))
+    .join("\n");
+  const timed = parseLrc(own);
+  return timed.some((l) => l.startMs !== null) ? timed : linesFromText(own);
+}
+
 /** Saved lyrics (LRC or plain) to editor lines. */
 export function parseLrc(text: string): EditLine[] {
   const out: EditLine[] = [];

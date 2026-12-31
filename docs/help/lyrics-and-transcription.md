@@ -43,6 +43,8 @@ Platter listens to a short part of the song and checks that the lyrics found bel
 
 ## Wrong lyrics?
 
+When a song has no lyrics, or Platter wrote the words down itself, Find the words online opens a web search for them. Copy the words, come back and press Paste, then Save. They follow the song like any other lyrics when Platter has heard it. Undo paste puts back what was there.
+
 The options button under the lyrics (or a song's menu) has Wrong lyrics?. It lists every set found. Pick another set, or choose Transcribe this song, Write or paste lyrics, or No lyrics for this song. Let Platter pick goes back to automatic. Look again asks the lyrics sources again, in case they have the song now.
 
 If the timing is off, choose Timing is off. Use the minus and plus buttons (or the `-` and `+` keys) to move the lyrics half a second at a time, or Tap to sync and click a line as it's sung.

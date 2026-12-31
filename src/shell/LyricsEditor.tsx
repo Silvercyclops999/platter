@@ -7,16 +7,16 @@
  * it by 0.1 s, and the timeline's marks can be dragged. Saved in the core,
  * keyed by the song; never written next to the music file.
  */
-import { Download, Pause, Play, RotateCcw, Search } from "lucide-react";
+import { ClipboardPaste, Download, Pause, Play, RotateCcw, Search, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Button, IconButton } from "../components/Button";
 import { Dialog } from "../components/Dialog";
 import { Switch } from "../components/Switch";
 import { backend } from "../lib/backend";
 import { trackArtistLine } from "../lib/format";
-import { clockTenths, isSynced, linesFromText, parseLrc, stampable, textFromLines, toLrc, unsyncedCount, type EditLine } from "../lib/lrc";
+import { clockTenths, isSynced, linesFromPaste, linesFromText, parseLrc, stampable, textFromLines, toLrc, unsyncedCount, type EditLine } from "../lib/lrc";
 import type { Track } from "../lib/types";
-import { closeLyricsEditor, ownLyricsChanged, useLyricsEditor } from "../stores/lyricsEditor";
+import { closeLyricsEditor, FIND_WORDS, findWordsOnline, ownLyricsChanged, useLyricsEditor } from "../stores/lyricsEditor";
 import { player, usePlayer } from "../stores/player";
 import { usePageVisible } from "../design/pageVisibility";
 import { toast } from "../stores/toasts";
@@ -107,6 +107,9 @@ function LyricsEditor({ track }: { track: Track }) {
   const baseline = useRef("|false");
   const textArea = useRef<HTMLTextAreaElement>(null);
   const preferId = useId();
+  const finding = useLyricsEditor((s) => s.finding);
+  // What was there before a paste, for Undo.
+  const [before, setBefore] = useState<{ text: string; lines: EditLine[] } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -142,7 +145,28 @@ function LyricsEditor({ track }: { track: Track }) {
   const onText = (v: string) => {
     setText(v);
     setLines((old) => reconcile(old, linesFromText(v)));
+    setBefore(null);
     setConfirm(null);
+  };
+
+  const paste = async () => {
+    const pasted = linesFromPaste((await backend.lyricsPaste().catch(() => null)) ?? "");
+    if (!pasted.some(stampable)) {
+      toast.info("Nothing to paste. Copy the words first.");
+      return;
+    }
+    setBefore({ text, lines });
+    setText(textFromLines(pasted));
+    // Over a transcription, lines that stay the same keep their times.
+    setLines(fromHeard && !isSynced(pasted) ? reconcile(lines, pasted) : pasted);
+    setConfirm(null);
+  };
+
+  const undoPaste = () => {
+    if (!before) return;
+    setText(before.text);
+    setLines(before.lines);
+    setBefore(null);
   };
 
   const cancel = () => {
@@ -187,14 +211,6 @@ function LyricsEditor({ track }: { track: Track }) {
     }
   };
 
-  const findOnline = async () => {
-    try {
-      await backend.lyricsSearchWeb(track.id);
-    } catch (e) {
-      toast.error(errorText(e, "Couldn't open the browser"));
-    }
-  };
-
   const toSync = () => {
     if (!hasWords) return;
     setConfirm(null);
@@ -206,7 +222,7 @@ function LyricsEditor({ track }: { track: Track }) {
   const title = had ? "Edit lyrics" : "Add lyrics";
 
   return (
-    <Dialog open onClose={cancel} label={`${title}: ${track.title}`} className="lyr-ed" initialFocus={textArea}>
+    <Dialog open onClose={cancel} label={`${title}: ${track.title}`} className="lyr-ed" initialFocus={finding ? undefined : textArea}>
       <header className="lyr-ed__head">
         <div className="lyr-ed__heading">
           <h2 className="lyr-ed__title">{title}</h2>
@@ -238,7 +254,9 @@ function LyricsEditor({ track }: { track: Track }) {
           />
           <div className="lyr-ed__under">
             <p className="lyr-ed__hint">
-              {fromHeard
+              {finding && !before
+                ? "Copy the words in your browser, come back and press Paste."
+                : fromHeard
                 ? "Change or paste over the words. Ones that fit the song keep following it."
                 : !hasWords
                   ? "Plain lyrics are fine to save as they are. Sync them to make them follow the song."
@@ -246,9 +264,20 @@ function LyricsEditor({ track }: { track: Track }) {
                     ? `${lines.filter(stampable).length} lines, synced.`
                     : `${lines.filter(stampable).length} lines${missing ? `, ${missing} still without a time` : ""}.`}
             </p>
-            <Button variant="ghost" size="sm" icon={<Search size={14} />} onClick={() => void findOnline()}>
-              Find the words online
-            </Button>
+            <div className="lyr-ed__find">
+              <Button variant="ghost" size="sm" icon={<Search size={14} />} onClick={() => void findWordsOnline(track)}>
+                {FIND_WORDS}
+              </Button>
+              {before ? (
+                <Button variant="secondary" size="sm" icon={<Undo2 size={14} />} onClick={undoPaste}>
+                  Undo paste
+                </Button>
+              ) : (
+                <Button variant={finding ? "primary" : "secondary"} size="sm" icon={<ClipboardPaste size={14} />} disabled={!loaded} onClick={() => void paste()}>
+                  Paste
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       ) : (

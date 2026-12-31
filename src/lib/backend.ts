@@ -558,6 +558,8 @@ export interface Backend {
   lyricsLookAgain(trackId: string): Promise<void>;
   /** Open a web search for the song's lyrics in the browser. */
   lyricsSearchWeb(trackId: string): Promise<void>;
+  /** The text on the clipboard, for the lyrics editor's Paste (null: none, or too long). */
+  lyricsPaste(): Promise<string | null>;
   /** The Bridge was asked lately to write this song's lyrics down, and they may still be coming. */
   lyricsAsked(trackId: string): Promise<boolean>;
   /** The song's lyrics timing offset in ms (positive: later). */
@@ -1601,6 +1603,7 @@ export function createTauriBackend(): Backend {
     lyricsChoose: (trackId, pick) => call("lyrics_choose", { trackId, pick }),
     lyricsLookAgain: (trackId) => call("lyrics_look_again", { trackId }),
     lyricsSearchWeb: (trackId) => call("lyrics_search_web", { trackId }),
+    lyricsPaste: () => call("lyrics_paste"),
     lyricsAsked: (trackId) => call("lyrics_asked", { trackId }),
     lyricsOffset: (trackId, offsetMs) => call("lyrics_offset", { trackId, offsetMs }),
     lyricsChoicesCount: () => call("lyrics_choices_count"),
