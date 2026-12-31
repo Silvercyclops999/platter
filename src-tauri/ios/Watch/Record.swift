@@ -8,7 +8,7 @@ struct SleeveWithRecord: View {
     let playing: Bool
     let side: CGFloat
 
-    private var peek: CGFloat { side * (playing ? 0.30 : 0.12) }
+    private var peek: CGFloat { side * (playing ? 0.34 : 0.12) }
 
     var body: some View {
         ZStack(alignment: .leading) {

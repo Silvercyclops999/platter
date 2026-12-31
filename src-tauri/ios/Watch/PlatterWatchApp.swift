@@ -11,7 +11,6 @@ struct PlatterWatchApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(model)
-                .tint(Shelf.brass)
         }
     }
 }
@@ -31,12 +30,14 @@ struct RootView: View {
                     ToolbarItem(placement: .topBarLeading) {
                         Button { path = [.library] } label: {
                             Image(systemName: "square.stack")
+                                .foregroundStyle(Shelf.text)
                         }
                         .accessibilityLabel("Library")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { path = [.queue] } label: {
                             Image(systemName: "list.bullet")
+                                .foregroundStyle(Shelf.text)
                         }
                         .accessibilityLabel("Up next")
                         .disabled(!(model.state?.hasSong ?? false))
@@ -65,8 +66,10 @@ struct RootView: View {
         }
         .animation(.easeOut(duration: 0.2), value: model.notice)
         .onAppear {
-            if let start = model.demo?.screen, start != .playing {
-                path = [start == .queue ? .queue : .library]
+            switch model.demo?.screen {
+            case .queue: path = [.queue]
+            case .library: path = [.library]
+            default: break
             }
         }
     }
