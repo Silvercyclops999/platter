@@ -90,7 +90,7 @@ impl Want {
 }
 
 /// An album by the artist already in the library.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LibraryAlbum {
     /// The library album's id.
     pub id: String,
@@ -297,7 +297,7 @@ pub fn clash<'a>(title: &str, library: &'a [LibraryAlbum]) -> Option<&'a Library
         if want.iter().zip(have.iter()).any(|(a, b)| !a.is_empty() && a == b) {
             return true;
         }
-        // "Kanye West Presents Good Music: Cruel Summer" is "Cruel Summer".
+        // "Northlight Presents: Long Summer" is "Long Summer".
         let have_tail = colon_tail(t);
         (!want_tail.is_empty() && (want_tail == have[0] || want_tail == have_tail)) || (!have_tail.is_empty() && have_tail == want[0])
     };
@@ -316,6 +316,17 @@ pub fn clash<'a>(title: &str, library: &'a [LibraryAlbum]) -> Option<&'a Library
 
 /// Whether the group passes every rule.
 pub fn vet(g: &Group, want: &Want, library: &[LibraryAlbum], allow_secondary: bool) -> Result<(), Refusal> {
+    vet_as(g, want, library, allow_secondary, false)
+}
+
+/// [`vet`] for a followed artist's new release: one they lead together
+/// with others ("Artist & Friend") passes too. Lidarr files it under the
+/// first artist credited, so it lands with the rest of theirs.
+pub fn vet_lead(g: &Group, want: &Want, library: &[LibraryAlbum]) -> Result<(), Refusal> {
+    vet_as(g, want, library, false, true)
+}
+
+fn vet_as(g: &Group, want: &Want, library: &[LibraryAlbum], allow_secondary: bool, lead: bool) -> Result<(), Refusal> {
     if !g.statuses.iter().any(|x| x == "official") {
         return Err(Refusal::NotOfficial);
     }
@@ -325,11 +336,13 @@ pub fn vet(g: &Group, want: &Want, library: &[LibraryAlbum], allow_secondary: bo
     if g.credit.iter().any(|c| c.id == VARIOUS_ARTISTS) || g.credit.iter().any(|c| fold_artist(&c.name).is_empty()) {
         return Err(Refusal::VariousArtists);
     }
+    let is_want = |c: &CreditArtist| match want.mbid.as_deref().filter(|m| is_mbid(m)) {
+        Some(m) => c.id.eq_ignore_ascii_case(m),
+        None => !want.fold().is_empty() && fold_artist(&c.name) == want.fold(),
+    };
     let alone = match g.credit.as_slice() {
-        [only] => match want.mbid.as_deref().filter(|m| is_mbid(m)) {
-            Some(m) => only.id.eq_ignore_ascii_case(m),
-            None => !want.fold().is_empty() && fold_artist(&only.name) == want.fold(),
-        },
+        [only] => is_want(only),
+        [first, ..] if lead => is_want(first),
         _ => false,
     };
     if !alone {
@@ -529,7 +542,69 @@ pub fn library_albums(c: &Connection, artist_id: Option<&str>, artist_name: &str
     Ok(out)
 }
 
+/// The songs the library holds as plain releases by an artist: title key
+/// and the album. Demos, leaks and other unreleased copies don't count.
+fn plain_songs(c: &Connection, artist_id: &str) -> AppResult<Vec<(String, String)>> {
+    use crate::db::release::track_unreleased;
+    let mut st = c.prepare_cached(
+        "SELECT t.id, t.title, al.id, al.title, al.format, al.subformats, al.matched, al.studio, coalesce(nullif(trim(ft.version), ''), at.version), mc.found
+         FROM tracks t JOIN albums al ON al.id = t.album_id
+         LEFT JOIN file_tags ft ON ft.part_key = t.part_key
+         LEFT JOIN album_tags at ON at.album_id = al.id
+         LEFT JOIN album_mb_check mc ON mc.album_id = al.id
+         WHERE t.artist_id = ?1",
+    )?;
+    let mut rows = st.query([artist_id])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let subs: Vec<String> = r.get::<_, Option<String>>(5)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let (track, album): (String, String) = (r.get(0)?, r.get(2)?);
+        let (format, studio, version): (Option<String>, Option<String>, Option<String>) = (r.get(4)?, r.get(7)?, r.get(8)?);
+        if !track_unreleased(&track, &album, format.as_deref(), &subs, r.get(6)?, studio.as_deref(), version.as_deref(), r.get(9)?) {
+            out.push((title_key(&r.get::<_, String>(1)?), r.get(3)?));
+        }
+    }
+    Ok(out)
+}
+
+/// The album a song is on, when the library holds it as a plain release by
+/// any of these artists (ids and names): under their own name, another name
+/// of theirs, or credited with others.
+pub fn held_song(c: &Connection, artist_ids: &[String], names: &[String], title: &str) -> AppResult<Option<String>> {
+    let want = title_key(title);
+    if want.is_empty() {
+        return Ok(None);
+    }
+    for id in artist_ids {
+        if let Some((_, album)) = plain_songs(c, id)?.into_iter().find(|(k, _)| *k == want) {
+            return Ok(Some(album));
+        }
+    }
+    for n in names {
+        if let Some(track) = crate::identity::index::holds_official(c, n, title, "")? {
+            return Ok(Some(c.query_row("SELECT album_title FROM tracks WHERE id = ?1", [track], |r| r.get(0))?));
+        }
+    }
+    Ok(None)
+}
+
+/// Every song held as a plain release by an artist, by title key.
+pub fn held_songs(c: &Connection, artist_id: &str) -> AppResult<Vec<String>> {
+    let keys: std::collections::BTreeSet<String> = plain_songs(c, artist_id)?.into_iter().map(|(k, _)| k).filter(|k| !k.is_empty()).collect();
+    Ok(keys.into_iter().collect())
+}
+
 // ---------------------------------------------------------------- MusicBrainz
+
+/// How long a search waits for a busy MusicBrainz before it says so.
+pub const SEARCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(8);
+/// The wait before asking again when MusicBrainz didn't answer at all.
+const SEARCH_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A search (`?query=`) rather than a lookup of one thing by id.
+fn is_search(url: &str) -> bool {
+    url.contains("?query=")
+}
 
 /// A GET to MusicBrainz's web service: `Ok(None)` when it has no such thing.
 #[async_trait]
@@ -546,6 +621,10 @@ pub struct MbCached {
     /// How long an answer is kept (seconds): [`CACHE_TTL`] for requests,
     /// shorter for the release radar's daily look.
     pub ttl: i64,
+    /// Someone is waiting on its searches (the Search page): a busy answer
+    /// is worth one more ask after a short wait. Background work (requests,
+    /// the radar) tries again later on its own and never holds things up.
+    pub waited_on: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -566,11 +645,31 @@ impl MbGet for MbCached {
         {
             return Ok(h.body.clone());
         }
-        let fresh = match self.limiter.get(self.http.as_ref(), url, &[]).await {
-            Ok(r) if r.ok() => Some(r.json::<Value>().map_err(|_| AppError::Network(MB_DOWN.into()))?),
-            Ok(r) if r.status == 404 || r.status == 400 => None,
+        let mut tried_again = false;
+        let fresh = loop {
+            let why = match self.limiter.get(self.http.as_ref(), url, &[]).await {
+                Ok(r) if r.ok() => break Some(r.json::<Value>().map_err(|_| AppError::Network(MB_DOWN.into()))?),
+                Ok(r) if r.status == 404 || r.status == 400 => break None,
+                Ok(r) => format!("answered {}", r.status),
+                Err(e) => e.to_string(),
+            };
             // Busy or unreachable: an old answer is better than none.
-            _ => return hit.map(|h| h.body).ok_or_else(|| AppError::Network(MB_DOWN.into())),
+            if let Some(h) = hit {
+                tracing::debug!("musicbrainz {why}; using the answer kept from before");
+                return Ok(h.body);
+            }
+            // Someone is waiting on a search, and MusicBrainz's search
+            // servers are often busy for a moment: wait out a short pause
+            // and ask once more.
+            let wait = self.limiter.paused_for().unwrap_or(SEARCH_RETRY_GAP);
+            if self.waited_on && is_search(url) && !tried_again && wait <= SEARCH_PATIENCE {
+                tracing::info!(ms = wait.as_millis() as u64, "musicbrainz search {why}; asking again");
+                tried_again = true;
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            tracing::warn!(search = is_search(url), "musicbrainz {why}");
+            return Err(AppError::Network(MB_DOWN.into()));
         };
         let json = serde_json::to_string(&Cached { at: now, body: fresh.clone() }).unwrap_or_default();
         let _ = self.db.write_async(move |c| kv_set(c, &key, &json)).await;
@@ -804,6 +903,13 @@ impl Picker {
     pub async fn vet_group(&self, rgid: &str, want: &Want, library: &[LibraryAlbum]) -> AppResult<Group> {
         let g = self.group(rgid).await?.ok_or_else(|| Refusal::NotFound.into_error())?;
         vet(&g, want, library, false).map_err(Refusal::into_error)?;
+        Ok(g)
+    }
+
+    /// [`Self::vet_group`] for a followed artist's new release ([`vet_lead`]).
+    pub async fn vet_group_lead(&self, rgid: &str, want: &Want, library: &[LibraryAlbum]) -> AppResult<Group> {
+        let g = self.group(rgid).await?.ok_or_else(|| Refusal::NotFound.into_error())?;
+        vet_lead(&g, want, library).map_err(Refusal::into_error)?;
         Ok(g)
     }
 }

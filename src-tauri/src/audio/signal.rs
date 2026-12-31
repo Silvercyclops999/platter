@@ -78,7 +78,8 @@ pub struct LoudnessStage {
 pub struct EqStage {
     pub eq: bool,
     pub correction: bool,
-    /// The correction profile's own preamp.
+    /// The correction profile's own preamp, when it is applied on its own
+    /// (now each song's gain makes the room instead, so this is None).
     pub correction_preamp_db: Option<f32>,
     /// "Volume before the equalizer".
     pub preamp_db: f32,
@@ -238,13 +239,17 @@ pub fn build(i: &Inputs) -> SignalPath {
     let audio = i.source.and_then(|s| s.audio);
     let gain_db = (dsp.leveling != Leveling::Off && i.track.is_some()).then(|| {
         let (g, _) = dsp::level_gain(audio.as_ref(), &level_off, i.album_in_order);
-        if g == 1.0 { 0.0 } else { 20.0 * g.log10() }
+        // The correction's preamp is handed back in the gain and taken off
+        // again by the correction: what's heard is the two together.
+        let db = if g == 1.0 { 0.0 } else { 20.0 * g.log10() } + dsp.correction.map_or(0.0, |c| c.preamp_db);
+        if db.abs() < 1e-4 { 0.0 } else { db }
     });
     let loudness = LoudnessStage { on: dsp.leveling != Leveling::Off, mode: leveling_name(dsp.leveling), gain_db };
     let eq = EqStage {
         eq: dsp.eq.is_some(),
         correction: dsp.correction.is_some(),
-        correction_preamp_db: dsp.correction.map(|c| c.preamp_db),
+        // Made up for in each song's gain (see the loudness stage).
+        correction_preamp_db: None,
         preamp_db: dsp.preamp_db,
         limiter: dsp.limiter,
     };

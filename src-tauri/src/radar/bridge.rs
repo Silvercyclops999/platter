@@ -56,9 +56,14 @@ pub struct PlanFollow {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RadarPlan {
-    /// New albums are got (the radar and "Get their new albums" are on).
+    /// New albums are got ("Get their new albums" is on and someone is
+    /// followed to get them; the Release radar shelf needn't show).
     pub on: bool,
     pub singles: bool,
+    /// What came out just before a follow is got too (a plan from an older
+    /// device, without it, keeps the default).
+    #[serde(default = "crate::settings::yes")]
+    pub recent: bool,
     pub cap: u32,
     pub follows: Vec<PlanFollow>,
 }
@@ -112,7 +117,8 @@ pub fn take_plan(db: &DbHandle, link: &str, p: Option<&RadarPlan>) -> AppResult<
     let mut s = crate::settings::try_load(db)?;
     s.release_radar = next.on;
     s.follow_get = next.on;
-    s.follow_get_singles = next.singles;
+    s.follow_singles = next.singles;
+    s.follow_recent = next.recent;
     s.auto_request_cap = next.cap;
     // Nobody reads the Bridge's notifications.
     s.radar_notify = false;

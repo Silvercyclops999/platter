@@ -154,6 +154,7 @@ import type {
   Settings,
   SettingsImportReport,
   DeepLinkOpen,
+  LinkFind,
   DiscordStatus,
   FeedStatus,
   DeckPluginStatus,
@@ -202,6 +203,7 @@ import type {
   FollowedArtist,
   WhatsNew,
   ListenView,
+  ListenFound,
   InviteAccepted,
   PersonWithAccess,
   ReceivedInvite,
@@ -254,6 +256,7 @@ import type {
   LidarrRequestInput,
   LidarrStatus,
   RadarPage,
+  FollowStatus,
   Bookmark,
   HiddenItem,
   HideRequest,
@@ -349,6 +352,8 @@ export interface Backend {
   authSignOut(): Promise<void>;
   serversList(): Promise<ServerInfo[]>;
   serverSelect(machineId: string): Promise<void>;
+  /** Try Plex again now: the server list if none came, else the server. */
+  serverCheckNow(): Promise<void>;
   /** The account's Plex Home users (empty when it isn't a Home). */
   homeUsers(): Promise<HomeUsers>;
   /** Switch to a Home user, with their PIN when they have one. The app restarts as them. */
@@ -431,6 +436,10 @@ export interface Backend {
   turnChoices(trackId: string): Promise<TurnChoice[]>;
   /** Turn it: the songs to put up next for a mood (track ids). `avoid`: songs already queued. */
   turnSongs(trackId: string, mood: string, avoid: string[]): Promise<string[]>;
+  /** "Songs that fit" a playlist: library songs in its style it doesn't have, leaving out `shown`. */
+  playlistFits(id: string, shown: string[], n: number): Promise<Track[]>;
+  /** What a music link from another app points at. notFound when the service doesn't know it. */
+  musicLinkFind(url: string): Promise<LinkFind>;
 
   // Playlist editing (docs/IPC.md "Playlist editing")
   /** A new playlist, named from Settings unless `title` is given, holding `trackIds`. */
@@ -550,6 +559,8 @@ export interface Backend {
   lyricsLookAgain(trackId: string): Promise<void>;
   /** Open a web search for the song's lyrics in the browser. */
   lyricsSearchWeb(trackId: string): Promise<void>;
+  /** The text on the clipboard, for the lyrics editor's Paste (null: none, or too long). */
+  lyricsPaste(): Promise<string | null>;
   /** The Bridge was asked lately to write this song's lyrics down, and they may still be coming. */
   lyricsAsked(trackId: string): Promise<boolean>;
   /** The song's lyrics timing offset in ms (positive: later). */
@@ -601,7 +612,8 @@ export interface Backend {
   setAbLoop(abLoop: AbLoop | null): Promise<void>;
   queueAdd(trackIds: string[], at: QueueAt): Promise<void>;
   queueRemove(itemId: string): Promise<void>;
-  queueMove(itemId: string, toIndex: number): Promise<void>;
+  /** `nextUp`: `toIndex` counts among the songs next from the album or playlist, and one of those stays there. */
+  queueMove(itemId: string, toIndex: number, nextUp?: boolean): Promise<void>;
   queueClear(): Promise<void>;
   queueJump(itemId: string): Promise<void>;
   playerState(): Promise<PlayerState>;
@@ -960,7 +972,11 @@ export interface Backend {
   /** End the session you host, or leave the one you're in. */
   listenStop(): Promise<void>;
   /** Join from an invite link. */
-  listenJoin(link: string): Promise<ListenView>;
+  listenJoin(link: string, room?: boolean): Promise<ListenView>;
+  /** A guest: in the room with the host (nothing plays here) or somewhere else (play along). */
+  listenSetRoom(room: boolean): Promise<ListenView>;
+  /** Search the host's music for songs to add (songs only, best first). */
+  listenFind(query: string): Promise<ListenFound[]>;
   /** Add songs to the session's queue (a guest's go to the host). */
   listenAdd(trackIds: string[]): Promise<void>;
   /** Play, pause, skip, seek or reorder for everyone (a guest's go to the host). */
@@ -1250,6 +1266,7 @@ export interface Backend {
   releaseRadar(): Promise<RadarPage>;
   /** Look now instead of waiting for the daily look. */
   releaseRadarCheck(): Promise<RadarPage>;
+  followStatus(id: string): Promise<FollowStatus>;
 
   // Discover: music that isn't in the library (MusicBrainz and ListenBrainz, paced and cached in the core)
   /** Artists, albums and songs from MusicBrainz the library lacks; `shown` false while off or offline. */
@@ -1461,6 +1478,7 @@ export function createTauriBackend(): Backend {
     authSignOut: () => call("auth_sign_out"),
     serversList: () => call("servers_list"),
     serverSelect: (machineId) => call("server_select", { machineId }),
+    serverCheckNow: () => call("server_check_now"),
     homeUsers: () => call("home_users"),
     homeSwitch: (uuid, pin) => call("home_switch", { uuid, pin: pin ?? null }),
     homeRememberSet: (on) => call("home_remember_set", { on }),
@@ -1522,6 +1540,8 @@ export function createTauriBackend(): Backend {
     radioPage: (seed, steer, salt) => call("radio_page", { seed, steer: steer ?? null, salt: salt ?? null }),
     turnChoices: (trackId) => call("turn_choices", { trackId }),
     turnSongs: (trackId, mood, avoid) => call("turn_songs", { trackId, mood, avoid }),
+    playlistFits: (id, shown, n) => call("playlist_fits", { id, shown, n }),
+    musicLinkFind: (url) => call("music_link_find", { url }),
     playlistCreate: (title, trackIds) => call("playlist_create", { title, trackIds }),
     playlistAdd: (id, trackIds, place) => call("playlist_add", { id, trackIds, after: place?.after, top: place?.top }),
     playlistDuplicates: (id, trackIds) => call("playlist_duplicates", { id, trackIds }),
@@ -1588,6 +1608,7 @@ export function createTauriBackend(): Backend {
     lyricsChoose: (trackId, pick) => call("lyrics_choose", { trackId, pick }),
     lyricsLookAgain: (trackId) => call("lyrics_look_again", { trackId }),
     lyricsSearchWeb: (trackId) => call("lyrics_search_web", { trackId }),
+    lyricsPaste: () => call("lyrics_paste"),
     lyricsAsked: (trackId) => call("lyrics_asked", { trackId }),
     lyricsOffset: (trackId, offsetMs) => call("lyrics_offset", { trackId, offsetMs }),
     lyricsChoicesCount: () => call("lyrics_choices_count"),
@@ -1622,7 +1643,7 @@ export function createTauriBackend(): Backend {
     setAbLoop: (abLoop) => call("set_ab_loop", { abLoop }),
     queueAdd: (trackIds, at) => call("queue_add", { trackIds, at }),
     queueRemove: (itemId) => call("queue_remove", { itemId }),
-    queueMove: (itemId, toIndex) => call("queue_move", { itemId, toIndex }),
+    queueMove: (itemId, toIndex, nextUp) => call("queue_move", nextUp ? { itemId, toIndex, nextUp } : { itemId, toIndex }),
     queueClear: () => call("queue_clear"),
     queueJump: (itemId) => call("queue_jump", { itemId }),
     playerState: () => call("player_state"),
@@ -1833,7 +1854,9 @@ export function createTauriBackend(): Backend {
     listenState: () => call("listen_state"),
     listenStart: () => call("listen_start"),
     listenStop: () => call("listen_stop"),
-    listenJoin: (link) => call("listen_join", { link }),
+    listenJoin: (link, room) => call("listen_join", { link, room: room ?? false }),
+    listenSetRoom: (room) => call("listen_set_room", { room }),
+    listenFind: (query) => call("listen_find", { query }),
     listenAdd: (trackIds) => call("listen_add", { trackIds }),
     listenInvite: (fresh) => call("listen_invite", { fresh: fresh ?? false }),
     listenControl: (op) => call("listen_control", { op }),
@@ -2037,6 +2060,7 @@ export function createTauriBackend(): Backend {
     musicSharePlexFolders: () => call("music_share_plex_folders"),
     releaseRadar: () => call("release_radar"),
     releaseRadarCheck: () => call("release_radar_check"),
+    followStatus: (id) => call("follow_status", { id }),
     miniplayerState: () => call("miniplayer_state"),
     miniplayerSet: (open) => call("miniplayer_set", { open }),
     miniplayerGo: (kind, id) => call("miniplayer_go", { kind, id }),

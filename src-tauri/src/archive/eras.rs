@@ -115,12 +115,13 @@ pub fn artist_eras(c: &Connection, artist_id: &str, show_edits: bool) -> AppResu
          FROM tracks t
          JOIN file_tags f ON f.part_key = t.part_key AND f.status = 'ok'
          LEFT JOIN albums al ON al.id = t.album_id
-         WHERE t.artist_id = ?1 AND trim(coalesce(f.era, '')) <> ''
+         WHERE t.artist_id IN (SELECT value FROM json_each(?1)) AND trim(coalesce(f.era, '')) <> ''
          ORDER BY t.album_id, t.disc_number, t.track_number",
     )?;
     let mut accs: Vec<Acc> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
-    let mut rows = st.query([artist_id])?;
+    let ids = serde_json::to_string(&crate::db::merge::names_of(c, artist_id)?).map_err(|e| crate::error::AppError::Internal(e.to_string()))?;
+    let mut rows = st.query([ids])?;
     while let Some(r) = rows.next()? {
         let flags: Option<String> = r.get(7)?;
         if !show_edits && crate::tags::is_edit(flags.as_deref()) {

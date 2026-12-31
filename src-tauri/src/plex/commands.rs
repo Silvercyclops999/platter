@@ -38,6 +38,7 @@ pub const COMMANDS: &[&str] = &[
     "auth_sign_out",
     "servers_list",
     "server_select",
+    "server_check_now",
     "health",
     "open_local_network_settings",
     "home_users",
@@ -94,6 +95,15 @@ pub async fn servers_list(state: State<'_, PlexState>) -> AppResult<Vec<ServerIn
 #[tauri::command]
 pub async fn server_select(state: State<'_, PlexState>, machine_id: String) -> AppResult<()> {
     state.select_server(&machine_id).await
+}
+
+/// Try Plex again now (the Try again buttons when nothing could be
+/// reached): a server list that never came is asked for again, and the
+/// server is checked right away instead of at the next ping.
+#[tauri::command]
+pub async fn server_check_now(state: State<'_, PlexState>) -> AppResult<()> {
+    state.check_now().await;
+    Ok(())
 }
 
 #[tauri::command]

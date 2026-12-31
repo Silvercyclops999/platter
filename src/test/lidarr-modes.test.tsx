@@ -44,6 +44,28 @@ describe("Managed and protected artists", () => {
     expect(mock.lidarrMock.prefs["b0000000-0000-0000-0000-000000000002"].mode).toBe("managed");
   });
 
+  it("an artist with curated files gets better copies only when that's turned on for them", async () => {
+    render(<SettingsPage />);
+    await screen.findByText("Protected: 403 files tagged unreleased or leaked");
+    const box = await screen.findByRole("checkbox", { name: "Look for better copies" });
+    expect((box as HTMLInputElement).checked).toBe(false);
+    await userEvent.click(box);
+    await waitFor(() => expect(mock.lidarrMock.prefs["b0000000-0000-0000-0000-000000000002"].hunt).toBe(true));
+  });
+
+  it("offers nothing that adds to or replaces curated files when Lidarr has its own folder for the artist", async () => {
+    const real = mock.lidarrModes.bind(mock);
+    mock.lidarrModes = async () => (await real()).map((m) => ({ ...m, beside: m.mode === "protected" }));
+    try {
+      render(<SettingsPage />);
+      await screen.findByText("Protected: 403 files tagged unreleased or leaked");
+      expect(screen.queryByRole("checkbox", { name: "Look for better copies" })).toBeNull();
+      expect(screen.queryByRole("checkbox", { name: "Add new official albums automatically" })).toBeNull();
+    } finally {
+      mock.lidarrModes = real;
+    }
+  });
+
   it("backing out of the first question changes nothing", async () => {
     render(<SettingsPage />);
     await screen.findByText("Protected: 403 files tagged unreleased or leaked");

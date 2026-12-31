@@ -14,8 +14,11 @@
 //! is read. An artist's first look only sets the scene: nothing found then
 //! is announced or requested automatically.
 //!
-//! Following an artist gets their new albums and EPs (singles too when that's
-//! on), unless the follow is set to just show them. Only releases found
+//! Following an artist gets their new albums, EPs and singles (and ones they
+//! lead with a guest), unless the follow is set to just show them. That runs
+//! with the Release radar shelf off too: then only followed artists are
+//! looked at. Found releases and follows are matched by MusicBrainz id, so
+//! an artist known by two names is one artist. Only releases found
 //! after the follow are asked for, at most the daily cap a day, and each goes
 //! through Lidarr's full request path: the owner check, the MusicBrainz
 //! guards (title clash with anything in the library, unreleased ones
@@ -59,6 +62,9 @@ pub const EVENT_CHANGED: &str = "radar://changed";
 const DAY: i64 = 24 * 3600;
 /// Releases from the last this many days (and any announced for later).
 pub const WINDOW_DAYS: i64 = 90;
+/// Releases out up to this many days before a follow (or since it, while
+/// nothing could be got) are got too, within the window.
+pub const REACH_BACK_DAYS: i64 = 60;
 /// A new look once this long has passed since the last ("about daily").
 pub const CHECK_EVERY: i64 = 20 * 3600;
 /// How long a MusicBrainz answer is kept for the radar.
@@ -130,6 +136,12 @@ struct Stored {
     /// Artists' MusicBrainz ids from the last look, by folded name, for
     /// the plan a Bridge gets (`bridge`).
     mbids: BTreeMap<String, String>,
+    /// A look has run that keeps releases an artist leads with others.
+    /// Before it, those were left out, so the first look that keeps them
+    /// takes the ones it finds as already there, not as new.
+    leads: bool,
+    /// Recent releases passed over by an older build were let through once.
+    reached_back: bool,
 }
 
 /// What new albums are got for: the settings and artists at one pass.
@@ -141,12 +153,16 @@ struct Getting {
     singles: bool,
     /// Followed artists (folded names) not set to just show.
     artists: Vec<String>,
+    /// Their MusicBrainz ids, as far as they're known, so an artist found
+    /// under another name ("Ye" for "Kanye West") is still theirs.
+    mbids: Vec<String>,
 }
 
 impl Getting {
     fn takes(&self, f: &Found) -> bool {
         let kind = f.kind == "album" || f.kind == "ep" || (f.kind == "single" && self.singles);
-        self.get && kind && self.artists.contains(&fold_artist(&f.artist))
+        let theirs = self.artists.contains(&fold_artist(&f.artist)) || self.mbids.iter().any(|m| m.eq_ignore_ascii_case(&f.artist_mbid));
+        self.get && kind && theirs
     }
 }
 
@@ -256,6 +272,18 @@ pub trait RadarLidarr: Send + Sync {
     }
     /// One more asked for on `day` by this one.
     fn note_asked(&self, _day: i64) {}
+    /// Asked for before by this one (on the list, or left it) and didn't fail.
+    fn asked_before(&self, _rgid: &str) -> bool {
+        false
+    }
+    /// Some device or Bridge has claimed `event` (it asked, or is about to).
+    fn claimed(&self, _event: &str) -> bool {
+        false
+    }
+    /// Why it isn't ready, in a few plain words.
+    fn not_ready_why(&self) -> String {
+        "Lidarr isn't ready yet, so nothing new comes in.".into()
+    }
 }
 
 /// New albums got for follows on one day, one count per device (each
@@ -280,11 +308,27 @@ impl RadarLidarr for crate::lidarr::Lidarr {
     async fn request_auto(&self, input: RequestInput) -> AppResult<RequestRecord> {
         crate::lidarr::Lidarr::request_auto(self, input).await
     }
+    fn asked_before(&self, rgid: &str) -> bool {
+        crate::lidarr::Lidarr::asked_before(self, rgid)
+    }
+    fn claimed(&self, event: &str) -> bool {
+        self.shared().holder(event).is_some()
+    }
     fn claim(&self, event: &str) -> AppResult<ClaimState> {
         crate::lidarr::Lidarr::claim(self, event)
     }
     fn asked_on(&self, day: i64) -> usize {
         self.shared().list::<FollowDay>(FOLLOW_DAY_PREFIX).into_iter().filter(|(_, d)| d.day == day).map(|(_, d)| d.n).sum()
+    }
+    fn not_ready_why(&self) -> String {
+        let st = self.status();
+        match () {
+            _ if st.not_owner => "Only the server's owner gets new music through Lidarr.".into(),
+            _ if st.home_quiet => "Platter at home isn't answering, so new music waits until it does.".into(),
+            _ if st.check_failed => "Lidarr's setup check found a problem, so nothing new comes in. Settings, Lidarr, says what.".into(),
+            _ if !st.home_side && !(st.url_set || st.away_set) => "Lidarr isn't set up, so new music can't come in by itself.".into(),
+            _ => "Lidarr isn't ready yet, so nothing new comes in.".into(),
+        }
     }
     fn note_asked(&self, day: i64) {
         let key = format!("{FOLLOW_DAY_PREFIX}{}", self.shared().device());
@@ -309,6 +353,29 @@ pub struct RadarDeps {
     pub usable: Arc<dyn Fn() -> bool + Send + Sync>,
     pub private_session: Arc<AtomicBool>,
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+/// Whether a followed artist's new music comes in, in words (the
+/// Following sheet and the artist page).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowStatus {
+    pub followed: bool,
+    /// Their new music comes in by itself.
+    pub getting: bool,
+    pub line: String,
+}
+
+/// `YYYY-MM-DD` (or `YYYY-MM`, `YYYY`) as "March 28, 2026".
+fn plain_date(d: &str) -> String {
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let mut parts = d.split('-');
+    let (y, m, day) = (parts.next().unwrap_or_default(), parts.next().and_then(|m| m.parse::<usize>().ok()), parts.next().and_then(|d| d.parse::<u32>().ok()));
+    match (m.and_then(|m| MONTHS.get(m.wrapping_sub(1))), day) {
+        (Some(m), Some(day)) => format!("{m} {day}, {y}"),
+        (Some(m), None) => format!("{m} {y}"),
+        _ => y.to_string(),
+    }
 }
 
 /// What a look found and did.
@@ -360,9 +427,10 @@ pub fn parse_search(v: &Value) -> Vec<Group> {
 }
 
 /// Whether a group belongs on the radar for this artist: every request
-/// rule but the title clash (shown separately), and a known date.
+/// rule for a followed artist's release but the title clash (shown
+/// separately), and a known date.
 pub fn fits(g: &Group, want: &Want) -> bool {
-    !g.first_release.trim().is_empty() && mbpick::vet(g, want, &[], false).is_ok()
+    !g.first_release.trim().is_empty() && mbpick::vet_lead(g, want, &[]).is_ok()
 }
 
 // ---------------------------------------------------------------- texts
@@ -403,7 +471,7 @@ pub fn summary(made: &[RequestRecord], waiting: usize, cap: u32) -> Option<(Stri
         [] => {}
         [r] => parts.push(format!("Getting {} by {}.", r.title, r.artist)),
         many => parts.push(format!(
-            "Getting {} new albums: {}.",
+            "Getting {} new releases: {}.",
             many.len(),
             many.iter().map(|r| r.title.as_str()).collect::<Vec<_>>().join(", ")
         )),
@@ -419,6 +487,41 @@ pub fn summary(made: &[RequestRecord], waiting: usize, cap: u32) -> Option<(Stri
         n => parts.push(format!("{n} more wait for tomorrow (up to {cap} a day).")),
     }
     Some(("New from artists you follow".into(), parts.join(" ")))
+}
+
+/// A followed artist's MusicBrainz id: their own, else the one the last
+/// look found for their name.
+fn follow_mbid(f: &FollowedArtist, found: &BTreeMap<String, String>) -> Option<String> {
+    f.mbid.clone().or_else(|| found.get(&fold_artist(&f.title)).cloned()).map(|m| m.to_ascii_lowercase()).filter(|m| is_mbid(m))
+}
+
+/// The follows a found release belongs to: by MusicBrainz id first (the
+/// same artist under another name, "Ye" and "Kanye West"), then by name.
+struct FollowsOf<'a> {
+    by_id: HashMap<String, &'a FollowedArtist>,
+    by_name: HashMap<String, &'a FollowedArtist>,
+}
+
+impl<'a> FollowsOf<'a> {
+    fn new(follows: &'a [FollowedArtist], mbids: &BTreeMap<String, String>) -> Self {
+        Self {
+            by_id: follows.iter().filter_map(|f| Some((follow_mbid(f, mbids)?, f))).collect(),
+            by_name: follows.iter().map(|f| (fold_artist(&f.title), f)).collect(),
+        }
+    }
+
+    fn of(&self, f: &Found) -> Option<&'a FollowedArtist> {
+        self.by_id.get(&f.artist_mbid.to_ascii_lowercase()).or_else(|| self.by_name.get(&fold_artist(&f.artist))).copied()
+    }
+}
+
+/// Out already, and recent for the follow: out since the
+/// [`REACH_BACK_DAYS`] before it, and within the window. A release that
+/// came out just before the follow, or while nothing could be got, comes
+/// in too, but never a back catalog.
+fn reaches_back(f: &Found, a: &FollowedArtist, now: i64) -> bool {
+    let from = ymd((a.followed_at - REACH_BACK_DAYS * DAY).max(now - WINDOW_DAYS * DAY));
+    f.date.len() == 10 && f.date.as_str() >= from.as_str() && f.date.as_str() <= ymd(now).as_str()
 }
 
 // ---------------------------------------------------------------- the radar
@@ -479,10 +582,29 @@ impl Radar {
         Ok(())
     }
 
+    /// Whether followed artists get their new music now: it's on in
+    /// Settings, someone is followed to get it and Lidarr is ready. Then the
+    /// daily look runs even with the Release radar shelf off, since it's
+    /// what finds their new music.
+    pub fn gets_follows(&self, s: &crate::settings::Settings) -> bool {
+        s.follow_get && self.inner.lidarr.ready() && self.inner.follows.list().unwrap_or_default().iter().any(|f| !f.just_show)
+    }
+
+    /// Whether the daily look runs at all: the shelf is on, or follows get
+    /// their new music.
+    fn runs(&self, s: &crate::settings::Settings) -> bool {
+        s.release_radar || self.gets_follows(s)
+    }
+
     /// The artists to look at: every followed one (up to `MAX_FOLLOWED`),
     /// then those played most while there's room. One entry per artist (by
     /// folded name).
     pub fn artists(&self) -> Vec<RadarArtist> {
+        self.artists_with(true)
+    }
+
+    /// [`Self::artists`], with those played most only when `top`.
+    fn artists_with(&self, top: bool) -> Vec<RadarArtist> {
         let mut out: Vec<RadarArtist> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         let mut add = |a: RadarArtist, cap: usize| {
@@ -494,8 +616,10 @@ impl Radar {
         for f in self.inner.follows.list().unwrap_or_default() {
             add(RadarArtist { id: Some(f.id), name: f.title }, MAX_FOLLOWED);
         }
-        for a in self.inner.top.top(TOP_ARTISTS) {
-            add(a, MAX_ARTISTS);
+        if top {
+            for a in self.inner.top.top(TOP_ARTISTS) {
+                add(a, MAX_ARTISTS);
+            }
         }
         out
     }
@@ -504,7 +628,7 @@ impl Radar {
     /// a day since the last (an hour after one that failed).
     pub fn due(&self) -> bool {
         let s = crate::settings::load(&self.inner.db);
-        if !s.release_radar || !(self.inner.usable)() {
+        if !self.runs(&s) || !(self.inner.usable)() {
             return false;
         }
         let st = self.stored();
@@ -522,7 +646,7 @@ impl Radar {
     pub async fn check(&self) -> AppResult<Outcome> {
         let _one = self.one.lock().await;
         let s = crate::settings::load(&self.inner.db);
-        if !s.release_radar {
+        if !self.runs(&s) {
             return Ok(Outcome::default());
         }
         if !(self.inner.usable)() {
@@ -547,14 +671,18 @@ impl Radar {
 
         // Who, with their MusicBrainz ids.
         let mut wants: BTreeMap<String, Want> = BTreeMap::new();
+        // Every name resolved, so two follows of one artist both know the id.
+        let mut names: BTreeMap<String, String> = BTreeMap::new();
         let sure: BTreeMap<String, String> =
             self.inner.follows.list().unwrap_or_default().into_iter().filter_map(|f| Some((f.id, f.mbid?))).collect();
-        for a in self.artists() {
+        // With the shelf off, only followed artists are looked at.
+        for a in self.artists_with(s.release_radar) {
             let mbid = match a.id.as_ref().and_then(|id| sure.get(id)) {
                 Some(m) => Some(m.clone()),
                 None => self.inner.mbids.artist_mbid(a.id.as_deref().unwrap_or_default(), &a.name).await,
             };
             if let Some(m) = mbid.map(|m| m.to_ascii_lowercase()).filter(|m| is_mbid(m)) {
+                names.insert(fold_artist(&a.name), m.clone());
                 wants.entry(m.clone()).or_insert(Want { name: a.name, mbid: Some(m), artist_id: a.id });
             }
         }
@@ -607,7 +735,7 @@ impl Radar {
                         kind: g.primary.clone().unwrap_or_default(),
                         date: g.first_release.clone(),
                         found_at: now,
-                        baseline: !known.contains(&m),
+                        baseline: !known.contains(&m) || (!st.leads && g.credit.len() > 1),
                     };
                     if !f.baseline {
                         new.push(f.clone());
@@ -621,11 +749,13 @@ impl Radar {
         items.truncate(MAX_ITEMS);
         st.items = items;
         st.known = wants.keys().cloned().collect();
-        st.mbids = wants.iter().map(|(m, w)| (fold_artist(&w.name), m.clone())).collect();
+        st.mbids = names;
+        st.leads = true;
         st.checked_at = Some(now);
         self.save(&st)?;
 
-        if s.radar_notify
+        if s.release_radar
+            && s.radar_notify
             && !self.inner.private_session.load(Ordering::Relaxed)
             && let Some((t, b)) = notice(&new)
         {
@@ -648,18 +778,32 @@ impl Radar {
         if !s.follow_get || follows.is_empty() || !self.inner.lidarr.ready() {
             return Ok((Vec::new(), 0));
         }
-        let on: HashMap<String, &FollowedArtist> = follows.iter().map(|f| (fold_artist(&f.title), f)).collect();
+        let mbids = st.mbids.clone();
+        let of = FollowsOf::new(&follows, &mbids);
         let now_getting = st.getting.clone().unwrap_or_default();
+        if s.follow_recent {
+            self.reach_back_once(&of, &now_getting, st, now)?;
+        }
         let tried: HashSet<String> = st.auto_tried.iter().cloned().collect();
-        let mut todo: Vec<Found> = st
+        // New since the follow: listed since, or announced before and out since.
+        let fresh = |f: &Found| of.of(f).is_some_and(|a| (!f.baseline && f.found_at > a.followed_at) || f.out_after(f.found_at.max(a.followed_at)));
+        let mut todo: Vec<(bool, Found)> = st
             .items
             .iter()
             .filter(|f| now_getting.takes(f) && !tried.contains(&f.release_group_id))
-            // New since the follow: listed since, or announced before and out since.
-            .filter(|f| on.get(&fold_artist(&f.artist)).is_some_and(|a| (!f.baseline && f.found_at > a.followed_at) || f.out_after(f.found_at.max(a.followed_at))))
-            .cloned()
+            .filter_map(|f| {
+                let a = of.of(f)?;
+                if fresh(f) {
+                    Some((true, f.clone()))
+                } else {
+                    (s.follow_recent && reaches_back(f, a, now)).then(|| (false, f.clone()))
+                }
+            })
             .collect();
-        todo.sort_by(|a, b| a.date.cmp(&b.date).then(a.title.cmp(&b.title)));
+        // What's new goes first, then recent ones, newest first.
+        todo.sort_by(|(fa, a), (fb, b)| {
+            fb.cmp(fa).then_with(|| if *fa { a.date.cmp(&b.date) } else { b.date.cmp(&a.date) }).then(a.title.cmp(&b.title))
+        });
         let today = now.div_euclid(DAY);
         let used = self
             .inner
@@ -673,15 +817,22 @@ impl Radar {
         let mut left = (s.auto_request_cap as usize).saturating_sub(used);
         let mut made = Vec::new();
         let mut waiting = 0;
-        for f in todo {
-            if left == 0 {
-                waiting += 1;
-                continue;
-            }
+        for (fresh, f) in todo {
             // Already on the list (asked for by hand, or by a Bridge): nothing to ask.
             if self.inner.lidarr.requests().iter().any(|r| r.release_group_id.eq_ignore_ascii_case(&f.release_group_id)) {
                 st.auto_tried.push(f.release_group_id.clone());
                 self.save(st)?;
+                continue;
+            }
+            // A recent one the library already has (got by hand, or there
+            // under its own title) isn't asked for.
+            if !fresh && self.in_library(&f) {
+                st.auto_tried.push(f.release_group_id.clone());
+                self.save(st)?;
+                continue;
+            }
+            if left == 0 {
+                waiting += 1;
                 continue;
             }
             // One device asks: the others leave it to the claim's holder,
@@ -699,12 +850,14 @@ impl Radar {
                     continue;
                 }
             }
+            // The id the look found them by goes along, so the request checks
+            // the credit by id, whatever name MusicBrainz gives them.
             let input = RequestInput {
                 release_group_id: f.release_group_id.clone(),
                 title: f.title.clone(),
                 artist: f.artist.clone(),
                 artist_id: f.artist_id.clone(),
-                artist_mbid: None,
+                artist_mbid: is_mbid(&f.artist_mbid).then(|| f.artist_mbid.clone()),
                 typed: None,
             };
             let rec = self.inner.lidarr.request_auto(input).await?;
@@ -721,19 +874,33 @@ impl Radar {
 
     /// Releases already on the radar that weren't being got at the last
     /// pass (or found before this build got them at all) are passed over:
-    /// getting starts with what's found from now on, never reaching back.
+    /// getting starts with what's found from now on, except what came out
+    /// recently for its follow ([`reaches_back`]).
     fn pass_over_older(&self, s: &crate::settings::Settings, follows: &[FollowedArtist], st: &mut Stored, now: i64) -> AppResult<()> {
         let mut artists: Vec<String> = follows.iter().map(|f| fold_artist(&f.title)).collect();
         artists.sort();
         artists.dedup();
-        let next = Getting { at: now, get: s.follow_get, singles: s.follow_get_singles, artists };
-        let before = st.getting.clone();
+        let mut mbids: Vec<String> = follows.iter().filter_map(|f| follow_mbid(f, &st.mbids)).collect();
+        mbids.sort();
+        mbids.dedup();
+        let next = Getting { at: now, get: s.follow_get, singles: s.follow_singles, artists, mbids };
+        // A pass from before ids were kept: an artist it got for, it got
+        // for under any name.
+        let before = st.getting.clone().map(|mut b| {
+            if b.mbids.is_empty() {
+                b.mbids = follows.iter().filter(|f| b.artists.contains(&fold_artist(&f.title))).filter_map(|f| follow_mbid(f, &st.mbids)).collect();
+            }
+            b
+        });
         let tried: HashSet<String> = st.auto_tried.iter().cloned().collect();
+        let of = FollowsOf::new(follows, &st.mbids);
         let passed: Vec<String> = st
             .items
             .iter()
             // One still to come out isn't older than anything.
             .filter(|f| !tried.contains(&f.release_group_id) && next.takes(f) && !f.out_after(now))
+            // Nor is one out recently for its follow.
+            .filter(|f| !(s.follow_recent && of.of(f).is_some_and(|a| reaches_back(f, a, now))))
             .filter(|f| match &before {
                 // A first pass: anything already on the radar stays shown only.
                 None => !f.baseline,
@@ -746,13 +913,45 @@ impl Radar {
         self.save(st)
     }
 
+    /// Once: recent releases an older build passed over (never asked for,
+    /// on no device's list) are let through, so what came out while
+    /// following couldn't get anything still comes in.
+    fn reach_back_once(&self, of: &FollowsOf, getting: &Getting, st: &mut Stored, now: i64) -> AppResult<()> {
+        if st.reached_back {
+            return Ok(());
+        }
+        let listed: HashSet<String> = self.inner.lidarr.requests().into_iter().map(|r| r.release_group_id.to_ascii_lowercase()).collect();
+        let back: HashSet<String> = st
+            .items
+            .iter()
+            .filter(|f| getting.takes(f) && of.of(f).is_some_and(|a| reaches_back(f, a, now)))
+            .map(|f| f.release_group_id.clone())
+            // Anything asked for was claimed first (a request cancelled or
+            // cleared since is off the list, but its claim stays).
+            .filter(|id| {
+                !listed.contains(&id.to_ascii_lowercase()) && !self.inner.lidarr.asked_before(id) && !self.inner.lidarr.claimed(&format!("follow:{id}"))
+            })
+            .collect();
+        st.auto_tried.retain(|id| !back.contains(id));
+        st.reached_back = true;
+        self.save(st)
+    }
+
+    /// The library has an album of this title by the artist.
+    fn in_library(&self, f: &Found) -> bool {
+        self.inner
+            .db
+            .read(|c| Ok(clash(&f.title, &library_albums(c, f.artist_id.as_deref(), &f.artist)?).is_some()))
+            .unwrap_or(false)
+    }
+
     /// Ask for new albums found earlier that are still to get (a claim
     /// that has settled since the look, or Lidarr ready again). Says so
     /// only when something was asked for.
     pub async fn get_waiting(&self) -> AppResult<Vec<RequestRecord>> {
         let _one = self.one.lock().await;
         let s = crate::settings::load(&self.inner.db);
-        if !s.release_radar {
+        if !self.runs(&s) {
             return Ok(Vec::new());
         }
         let mut st = self.stored();
@@ -775,7 +974,9 @@ impl Radar {
     /// can look for them before this device's next look.
     pub async fn bridge_plan(&self) -> bridge::RadarPlan {
         let s = crate::settings::load(&self.inner.db);
-        let on = s.release_radar && s.follow_get;
+        // Following gets new music whether the shelf shows or not; a device
+        // following nobody to get it hands over nothing new.
+        let on = s.follow_get && self.inner.follows.list().unwrap_or_default().iter().any(|f| !f.just_show);
         let mut ids = self.stored().mbids;
         if on && let Ok(_one) = self.one.try_lock() {
             let now = self.now();
@@ -825,7 +1026,49 @@ impl Radar {
         } else {
             Vec::new()
         };
-        bridge::RadarPlan { on, singles: s.follow_get_singles, cap: s.auto_request_cap, follows }
+        bridge::RadarPlan { on, singles: s.follow_singles, recent: s.follow_recent, cap: s.auto_request_cap, follows }
+    }
+
+    /// Whether a followed artist's new music comes in, and if not, why.
+    pub fn follow_status(&self, id: &str) -> FollowStatus {
+        let no = |line: String| FollowStatus { followed: true, getting: false, line };
+        let Some(f) = self.inner.follows.list().unwrap_or_default().into_iter().find(|f| f.id == id) else {
+            return FollowStatus { followed: false, getting: false, line: String::new() };
+        };
+        let s = crate::settings::load(&self.inner.db);
+        if f.just_show {
+            return no("Set to just show new releases, so nothing comes in by itself.".into());
+        }
+        if !s.follow_get {
+            return no("Getting new music for artists you follow is off in Settings.".into());
+        }
+        if !self.inner.lidarr.ready() {
+            return no(self.inner.lidarr.not_ready_why());
+        }
+        if !(self.inner.usable)() {
+            return no("Finding new releases needs MusicBrainz, which is off or out of reach right now.".into());
+        }
+        let st = self.stored();
+        let Some(mbid) = follow_mbid(&f, &st.mbids) else {
+            return if st.checked_at.is_some_and(|t| t >= f.followed_at) {
+                no(format!("Platter couldn't tell which artist {} is on MusicBrainz, so it can't watch for their new releases.", f.title))
+            } else {
+                FollowStatus { followed: true, getting: true, line: format!("Platter starts watching for {}'s new releases within a day.", f.title) }
+            };
+        };
+        let theirs = |r: &RequestRecord| {
+            r.auto && (r.artist_mbid.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(&mbid)) || fold_artist(&r.artist) == fold_artist(&f.title))
+        };
+        let last = self.inner.lidarr.requests().into_iter().filter(|r| theirs(r)).max_by_key(|r| r.created_at);
+        let kinds = if s.follow_singles { "New albums and singles" } else { "New albums and EPs" };
+        let mut line = format!("{kinds} come in by themselves.");
+        if let Some(r) = last.as_ref().filter(|r| r.state == RequestState::Failed) {
+            let why = r.message.clone().unwrap_or_default();
+            line = format!("{line} The last one, {}, couldn't be got. {why}", r.title).trim_end().to_string();
+        } else if let Some(newest) = st.items.iter().filter(|x| x.artist_mbid.eq_ignore_ascii_case(&mbid)).max_by(|a, b| a.date.cmp(&b.date)) {
+            line = format!("{line} Newest: {}, {}.", newest.title, plain_date(&newest.date));
+        }
+        FollowStatus { followed: true, getting: true, line }
     }
 
     /// Something the page shows changed elsewhere (a Bridge's requests).

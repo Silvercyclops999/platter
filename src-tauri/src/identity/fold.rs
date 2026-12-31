@@ -20,6 +20,14 @@ use unicode_normalization::char::is_combining_mark;
 /// the roman numeral stays as written, so they differ.
 pub const ROMAN_PART_EQUALS_NUMBER: bool = false;
 
+/// Artists who changed their name, folded: the name they go by in one place
+/// and the one they go by in another. Both fold to the second.
+pub const RENAMED: &[(&str, &str)] = &[("ye", "kanye west")];
+
+/// Names of a group a library may file under one of its members, folded.
+/// Not another name for the member: only a second place to look.
+const FILED_UNDER: &[(&str, &str)] = &[("\u{a5}$", "kanye west"), ("kids see ghosts", "kanye west")];
+
 /// Album artist names that say nothing about who made the song.
 const NO_ARTIST: &[&str] = &["various artists", "various", "va", "unknown artist", "unknown"];
 
@@ -175,8 +183,24 @@ fn credit_start(folded: &str) -> Option<usize> {
 
 /// Folded artist: "The Beatles" and "Beatles" match, "A & B" and "A and B"
 /// match, "A feat. B" is "a". An empty string for names that don't say who
-/// made the song ("Various Artists").
+/// made the song ("Various Artists"). An artist who changed their name folds
+/// to one name ([`RENAMED`]).
 pub fn fold_artist(s: &str) -> String {
+    let f = fold_artist_as_written(s);
+    match RENAMED.iter().find(|(from, _)| *from == f) {
+        Some((_, to)) => (*to).to_string(),
+        None => f,
+    }
+}
+
+/// The member a group's songs may be filed under, for a folded artist name.
+pub fn filed_under(artist_fold: &str) -> Option<&'static str> {
+    FILED_UNDER.iter().find(|(group, _)| *group == artist_fold).map(|(_, member)| *member)
+}
+
+/// [`fold_artist`] without the changed names, for keys that are stored: they
+/// stay what they were when a name is added to [`RENAMED`].
+pub fn fold_artist_as_written(s: &str) -> String {
     let mut f = fold_text(s);
     if let Some(i) = credit_start(&f) {
         f.truncate(i);

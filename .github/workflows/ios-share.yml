@@ -1,0 +1,69 @@
+name: ios-share
+
+# Builds Platter's entry in the iPhone Share menu (the share extension) for
+# the simulator, so a break shows up here instead of on the next phone
+# build. Nothing is signed.
+on:
+  push:
+    branches: [main, "check/**"]
+    paths:
+      - "src-tauri/ios/Share/**"
+      - "scripts/ios-share.mjs"
+      - ".github/workflows/ios-share.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src-tauri/ios/Share/**"
+      - "scripts/ios-share.mjs"
+      - ".github/workflows/ios-share.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-share-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  share:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - run: npm ci
+      - run: xcodebuild -version
+      - run: brew install xcodegen
+      - name: Make the Xcode project
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        run: npm run tauri ios init -- --ci
+      - name: Add the share extension
+        run: node scripts/ios-share.mjs
+      - name: Running the script again changes nothing
+        run: |
+          cp src-tauri/gen/apple/project.yml /tmp/project.yml
+          cp src-tauri/gen/apple/platter-share.yml /tmp/platter-share.yml
+          node scripts/ios-share.mjs --no-generate
+          diff /tmp/project.yml src-tauri/gen/apple/project.yml
+          diff /tmp/platter-share.yml src-tauri/gen/apple/platter-share.yml
+      - name: Build the share extension
+        run: >
+          xcodebuild -project src-tauri/gen/apple/platter.xcodeproj -target PlatterShare
+          -sdk iphonesimulator -configuration debug CODE_SIGNING_ALLOWED=NO build
+      - name: It is a share extension named Platter
+        run: |
+          appex=$(find src-tauri/gen/apple/build -name "PlatterShare.appex" -type d | head -1)
+          echo "appex: $appex"
+          test -n "$appex"
+          plutil -p "$appex/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$appex/Info.plist" | grep -q share-services
+          test "$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$appex/Info.plist")" = "Platter"
+          test "$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$appex/Info.plist")" = "com.silvercyclops999.platter.share"

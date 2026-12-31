@@ -67,12 +67,11 @@ describe("PlayerBar reflects the mock player", () => {
     expect(screen.getByText("-1:50")).toBeInTheDocument();
   });
 
-  it("the lyrics button is off for a song without lyrics", async () => {
+  it("the lyrics button says when a song has no lyrics, and still opens", async () => {
     mock.lyricsDown = true;
     clearLyricsCache();
     render(<PlayerBar />);
-    // Its name says why it's off.
-    await waitFor(() => expect(screen.getByRole("button", { name: "No lyrics for this song" })).toHaveAttribute("aria-disabled", "true"));
+    expect(await screen.findByRole("button", { name: "Lyrics, none for this song yet" })).not.toHaveAttribute("aria-disabled");
     mock.lyricsDown = false;
     clearLyricsCache();
     // The device picker works now (output picker tests cover it).

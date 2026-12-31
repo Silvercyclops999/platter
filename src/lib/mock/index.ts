@@ -10,6 +10,8 @@
  *   ?latency=ms     delay every command (default 120; 0 in tests)
  *   ?signedOut=1    start on the sign-in screen
  *   ?serverPick=1   start signed in with a server still to pick
+ *   ?setup=…        first setup: noServers, noServerList, signInFailed,
+ *                   firstSync (music arriving), firstOffline (server out of reach)
  *   ?albums=5000    pad the album list to N items (virtual grid perf check)
  *   ?httpArt=1      art URLs in the Windows app's form (http://art.localhost/…?w=&h=)
  *                   instead of generated SVGs, for memory checks that serve
@@ -36,7 +38,7 @@
  */
 import type { Backend, HapticKind, Unlisten } from "../backend";
 import { compareApproximate, compareMap, compareMapLoop } from "../compare";
-import type { BetterCopiesStatus, GoneSong, LastGet, SleepChoice, SleepTimerView, Tap, TapInput, TapOutcome } from "../types";
+import type { BetterCopiesStatus, FollowStatus, GoneSong, LastGet, SleepChoice, SleepTimerView, Tap, TapInput, TapOutcome } from "../types";
 import type {
   SongRow,
   SongsQuery,
@@ -241,11 +243,16 @@ import { mockLyricSearch } from "./lyricSearch";
 /** Record labels for the mock album footers. */
 const MOCK_LABELS = ["Northlight Records", "Harbor Sound", "Quiet Hours Music", "Glasshouse Recordings"];
 
+export type SetupDemo = "noServers" | "noServerList" | "signInFailed" | "firstSync" | "firstOffline";
+const SETUP_DEMOS: readonly SetupDemo[] = ["noServers", "noServerList", "signInFailed", "firstSync", "firstOffline"];
+
 export interface MockOptions {
   latencyMs: number;
   signedOut: boolean;
   /** Signed in, with a server still to pick (?serverPick=1). */
   serverPick?: boolean;
+  /** A first setup moment (?setup=noServers and so on, see the header). */
+  setup?: SetupDemo;
   albumCount?: number;
   /** Art URLs in the app's http://art.localhost form (see the header). */
   httpArt?: boolean;
@@ -369,14 +376,17 @@ export function shapeFixtures(fx: Fixtures, o: Partial<MockOptions>): Fixtures {
 
 export function optionsFromUrl(search: string): MockOptions {
   const p = new URLSearchParams(search);
+  const setup = SETUP_DEMOS.find((d) => d === p.get("setup"));
+  const firstRun = setup === "firstSync" || setup === "firstOffline";
   return {
+    setup,
     latencyMs: p.has("latency") ? Number(p.get("latency")) : isTestEnv ? 0 : 120,
     signedOut: p.get("signedOut") === "1",
     serverPick: p.get("serverPick") === "1",
     albumCount: p.has("albums") ? Number(p.get("albums")) : undefined,
     httpArt: p.get("httpArt") === "1",
     timelines: !isTestEnv,
-    health: isHealthDemo(p.get("health")) ? (p.get("health") as HealthDemo) : undefined,
+    health: setup === "firstOffline" ? "offline" : isHealthDemo(p.get("health")) ? (p.get("health") as HealthDemo) : undefined,
     autoApproveMs: isTestEnv ? null : 6000,
     updateAvailable: p.get("update") === "1",
     link: p.get("link") ?? undefined,
@@ -398,7 +408,7 @@ export function optionsFromUrl(search: string): MockOptions {
     statsCompare: p.get("compare") === "1",
     today: /^\d{4}-\d{2}-\d{2}$/.test(p.get("today") ?? "") ? (p.get("today") as string) : undefined,
     frame: FRAMES.find((f) => f === p.get("frame")),
-    emptyLibrary: p.get("library") === "empty",
+    emptyLibrary: firstRun || p.get("library") === "empty",
     longTitles: p.get("titles") === "long",
     missingArt: p.get("art") === "missing",
     asks: isAsksDemo(p.get("asks")) ? (p.get("asks") as AsksDemo) : undefined,
@@ -934,7 +944,13 @@ export class MockBackend implements Backend {
       this.opts.platterUnreachable,
       this.opts.platterPhone,
     );
-    this.auth = this.opts.signedOut
+    const setup = this.opts.setup;
+    if (setup && setup !== "signInFailed") this.sync = { phase: "idle", done: 0, total: 0, lastSyncAt: null };
+    this.auth = setup === "noServers" || setup === "noServerList"
+      ? { state: "signedIn", username: "listener", avatar: AVATAR, needsServerPick: false, problem: setup }
+      : setup === "signInFailed"
+        ? { state: "signedOut", needsServerPick: false, signInError: "The sign-in took too long, so plex.tv closed it. Press Sign in with Plex to start again." }
+        : this.opts.signedOut
       ? { state: "signedOut", needsServerPick: false }
       : this.opts.health === "signIn"
         ? { state: "signedOut", username: "listener", avatar: AVATAR, needsServerPick: false, reauthRequired: true }
@@ -1029,6 +1045,7 @@ export class MockBackend implements Backend {
 
   private runStartup() {
     this.later(700, () => this.setHealth(this.opts.health ?? "local"));
+    if (this.opts.setup === "firstSync") return this.later(900, () => this.firstSync());
     const h = this.opts.health;
     if (h && h !== "local" && h !== "remote" && h !== "relay" && h !== "scanning") return; // nothing to sync from
     // incremental sync
@@ -1133,12 +1150,14 @@ export class MockBackend implements Backend {
   }
   authStart(): Promise<PinInfo> {
     this.auth = { state: "pending", needsServerPick: false };
+    this.opts.setup = undefined;
     this.emit("auth://changed", this.auth);
     if (this.opts.autoApproveMs != null) this.later(this.opts.autoApproveMs, () => this.approvePin());
     return this.delay(() => ({
       code: "K7QX",
       authUrl: "https://app.plex.tv/auth#?code=K7QX",
       expiresAt: Math.floor(Date.now() / 1000) + 600,
+      opened: true,
     }));
   }
   /** Test/demo hook: the user approved the PIN in their browser. */
@@ -1322,6 +1341,58 @@ export class MockBackend implements Backend {
   }
 
   /** Simulated sync: each phase counts up, then idle + library://changed. */
+  /** The first look at a new library: slow counts, then the music is there. */
+  private firstSync() {
+    const phases: [SyncStatus["phase"], number][] = [
+      ["artists", 412],
+      ["albums", 1240],
+      ["tracks", 15_380],
+    ];
+    const run = (i: number) => {
+      const p = phases[i];
+      if (!p) {
+        this.restoreFixtures?.();
+        this.sync = { phase: "idle", done: 0, total: 0, lastSyncAt: Math.floor(Date.now() / 1000) };
+        this.emit("sync://progress", this.sync);
+        this.emit("library://changed", null);
+        return;
+      }
+      const [phase, total] = p;
+      let done = 0;
+      const tick = () => {
+        this.sync = { phase, done, total, lastSyncAt: null };
+        this.emit("sync://progress", this.sync);
+        if (done >= total) this.later(300, () => run(i + 1));
+        else {
+          done = Math.min(total, done + Math.ceil(total / 12));
+          this.later(700, tick);
+        }
+      };
+      tick();
+    };
+    run(0);
+  }
+  /** Test hook: the core's sign-in state changed. */
+  setAuth(a: AuthStatus) {
+    this.auth = a;
+    this.emit("auth://changed", this.auth);
+  }
+  /** Test hook: the library sync moved on. */
+  setSync(s: SyncStatus) {
+    this.sync = s;
+    this.emit("sync://progress", this.sync);
+  }
+  /** Puts back the music an empty first run hid (set by createMockBackend). */
+  restoreFixtures: (() => void) | null = null;
+  serverCheckNow() {
+    return this.delay(() => {
+      if (this.auth.problem !== "noServerList") return;
+      this.later(800, () => {
+        this.auth = { state: "signedIn", username: "listener", avatar: AVATAR, server: SERVER, needsServerPick: false };
+        this.emit("auth://changed", this.auth);
+      });
+    });
+  }
   private runSync(phases: SyncStatus["phase"][]) {
     const [phase, ...rest] = phases;
     if (!phase) {
@@ -1830,6 +1901,16 @@ export class MockBackend implements Backend {
     });
   }
 
+  /** What's on the clipboard. */
+  clipboard: string | null = "[Verse 1]\nA line copied from the web\nAnd the one that follows it\n\nYou might also like\n[Chorus]\nSing it back to me";
+  pastes = 0;
+  lyricsPaste() {
+    return this.delay(() => {
+      this.pastes++;
+      return this.clipboard;
+    });
+  }
+
   /** Songs a Bridge was asked to write down (the core's ask, faked). */
   lyricsAskedIds = new Set<string>();
   lyricsAsked(trackId: string) {
@@ -2079,6 +2160,15 @@ export class MockBackend implements Backend {
               rank(this.fx.tracks, (t) => t.artistTitle, (t) => t.viewCount).filter((t) => score(t.title) === 0),
             )
           : [];
+      // Several words: a song naming its title and artist ("artist song"), as the core finds them.
+      const words = q.split(/\s+/).filter(Boolean);
+      if ((f === "all" || f === "songs") && words.length > 1) {
+        const named = this.fx.tracks.filter((t) => {
+          const text = `${t.title} ${t.trackArtist ?? ""} ${t.artistTitle}`.toLowerCase();
+          return !songs.includes(t) && words.every((w) => text.includes(w));
+        });
+        songs.unshift(...named.filter((t) => words.some((w) => t.title.toLowerCase().includes(w))));
+      }
       const playlists = f === "all" || f === "playlists" ? rank(this.fx.playlists, (p) => p.title, () => 0) : [];
       let top: SearchResults["top"] = null;
       const cands: [number, NonNullable<SearchResults["top"]>][] = [];
@@ -2801,6 +2891,7 @@ export class MockBackend implements Backend {
       automixWhere: d.automixWhere,
       automixStyle: d.automixStyle,
       leveling: d.leveling,
+      loudnessLevel: d.loudnessLevel,
       preampDb: d.preampDb,
       limiter: d.limiter,
       eqEnabled: d.eqEnabled,
@@ -2994,6 +3085,55 @@ export class MockBackend implements Backend {
       return out;
     });
   }
+  /**
+   * "Songs that fit": library songs the playlist doesn't have, its own
+   * artists' first, leaving out what was shown.
+   */
+  playlistFits(id: string, shown: string[], n: number) {
+    return this.delay(() => {
+      const have = new Set(this.fx.playlistTracks.get(id) ?? []);
+      if (!have.size) return [];
+      const skip = new Set([...have, ...shown]);
+      const artists = new Set([...have].map((t) => this.trackById(t)?.artistId));
+      const pool = this.fx.tracks.filter((t) => !skip.has(t.id));
+      const ranked = [...pool.filter((t) => artists.has(t.artistId)), ...pool.filter((t) => !artists.has(t.artistId))];
+      // One song once, whatever versions there are, and two of an artist.
+      const seen = new Set<string>();
+      const of = new Map<string, number>();
+      return ranked
+        .filter((t) => {
+          const k = of.get(t.artistId) ?? 0;
+          if (k >= 2 || seen.has(t.title)) return false;
+          seen.add(t.title);
+          of.set(t.artistId, k + 1);
+          return true;
+        })
+        .slice(0, n);
+    });
+  }
+  /**
+   * A music link from another app: a song, album or artist from the
+   * fixtures (picked by the link's text), or one the library doesn't have
+   * when the link says "missing". A link with "unknown" isn't known.
+   */
+  musicLinkFind(url: string) {
+    return this.delay(() => {
+      if (url.includes("unknown")) return this.notFound("Link");
+      const n = [...url].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+      if (url.includes("missing")) return { kind: "song" as const, title: "Lucid Dreams", artist: "Juice WRLD", query: "Juice WRLD Lucid Dreams" };
+      if (/\/artist\//.test(url)) {
+        const a = this.fx.artists[n % this.fx.artists.length];
+        return { kind: "artist" as const, title: a.title, artist: "", query: a.title };
+      }
+      if (/\/album\//.test(url) && !url.includes("?i=")) {
+        const a = this.fx.albums[n % this.fx.albums.length];
+        return { kind: "album" as const, title: a.title, artist: a.artistTitle, query: `${a.artistTitle} ${a.title}` };
+      }
+      const t = this.fx.tracks[n % this.fx.tracks.length];
+      const artist = t.trackArtist || t.artistTitle;
+      return { kind: "song" as const, title: t.title, artist, query: `${artist} ${t.title}` };
+    });
+  }
   /** Shuffle for the playing context; remembered for its id. */
   private applyShuffle(shuffle: boolean) {
     if (this.ctxInfo?.id) this.storeShufflePref(this.ctxInfo.id, shuffle);
@@ -3063,11 +3203,24 @@ export class MockBackend implements Backend {
       this.emitState();
     });
   }
-  queueMove(itemId: string, toIndex: number) {
+  queueMove(itemId: string, toIndex: number, nextUp?: boolean) {
     return this.act(() => {
+      const k = nextUp ? this.ctxOrder.findIndex((i) => i.itemId === itemId) : -1;
+      if (nextUp && k > this.ctxPos) {
+        const [it] = this.ctxOrder.splice(k, 1);
+        this.ctxOrder.splice(Math.min(this.ctxPos + 1 + toIndex, this.ctxOrder.length), 0, it);
+        this.emitState();
+        return;
+      }
       const from = this.userQueue.findIndex((i) => i.itemId === itemId);
-      if (from < 0) return;
-      const [it] = this.userQueue.splice(from, 1);
+      let it: QueueItem | undefined;
+      if (from >= 0) [it] = this.userQueue.splice(from, 1);
+      else {
+        // A song next from the album or playlist dragged among the added ones joins them, as the player does.
+        const c = this.ctxOrder.findIndex((i) => i.itemId === itemId);
+        if (c > this.ctxPos) it = { ...this.ctxOrder.splice(c, 1)[0], source: "user" };
+      }
+      if (!it) return;
       this.userQueue.splice(Math.max(0, Math.min(toIndex, this.userQueue.length)), 0, it);
       this.emitState();
     });
@@ -3293,7 +3446,9 @@ export class MockBackend implements Backend {
       const exact = hifi.modelMatch(name);
       const words = name.replace(/\(\d\)|\b(bluetooth|stereo|headphones)\b|[()]/gi, " ").trim();
       const near = words ? hifi.search(words.split(/\s+/)[0]).filter((h) => h.path !== exact?.path) : [];
-      return { outputName: name, matches: [...(exact ? [exact] : []), ...near].slice(0, 5) };
+      const family = name.replace(/^.*?'s /, "").replace(/^apple /i, "").trim().toLowerCase();
+      const unmeasured = family === "airpods pro" ? "AirPods Pro 3" : null;
+      return { outputName: name, matches: [...(exact ? [exact] : []), ...near].slice(0, 5), unmeasured };
     });
   }
   headphoneSearch(query: string) {
@@ -3898,6 +4053,19 @@ export class MockBackend implements Backend {
   followJustShow(id: string, justShow: boolean) {
     return this.delay(() => this.social.justShow(id, justShow));
   }
+  followStatus(id: string): Promise<FollowStatus> {
+    return this.delay(() => {
+      const f = this.social.list().find((x) => x.id === id);
+      if (!f) return { followed: false, getting: false, line: "" };
+      if (f.justShow) return { followed: true, getting: false, line: "Set to just show new releases, so nothing comes in by itself." };
+      if (this.settings.followGet === false)
+        return { followed: true, getting: false, line: "Getting new music for artists you follow is off in Settings." };
+      if (!this.lidarr.status(this.settings).ready)
+        return { followed: true, getting: false, line: "Lidarr isn't set up, so new music can't come in by itself." };
+      const kinds = this.settings.followSingles === false ? "New albums and EPs" : "New albums and singles";
+      return { followed: true, getting: true, line: `${kinds} come in by themselves.` };
+    });
+  }
   whatsNew() {
     return this.delay(() => this.social.whatsNew());
   }
@@ -3985,8 +4153,14 @@ export class MockBackend implements Backend {
   listenStop() {
     return this.delay(() => this.social.stop());
   }
-  listenJoin(link: string) {
-    return this.delay(() => this.social.join(link));
+  listenJoin(link: string, room?: boolean) {
+    return this.delay(() => this.social.join(link, room ?? false));
+  }
+  listenSetRoom(room: boolean) {
+    return this.delay(() => this.social.setRoom(room));
+  }
+  listenFind(query: string) {
+    return this.delay(() => this.social.find(query));
   }
   listenAdd(trackIds: string[]) {
     return this.delay(() => this.social.add(trackIds));
@@ -5443,6 +5617,17 @@ export function createMockBackend(opts?: Partial<MockOptions>): MockBackend {
   // An empty library: the parts that read the fixtures see nothing.
   if ({ ...fromUrl, ...opts }.emptyLibrary) {
     const fx = mock.fx;
+    if ({ ...fromUrl, ...opts }.setup === "firstSync") {
+      const kept = { artists: [...fx.artists], albums: [...fx.albums], tracks: [...fx.tracks], playlists: [...fx.playlists], pt: new Map(fx.playlistTracks), tba: new Map(fx.tracksByAlbum) };
+      mock.restoreFixtures = () => {
+        fx.artists.push(...kept.artists);
+        fx.albums.push(...kept.albums);
+        fx.tracks.push(...kept.tracks);
+        fx.playlists.push(...kept.playlists);
+        kept.pt.forEach((v, k) => fx.playlistTracks.set(k, v));
+        kept.tba.forEach((v, k) => fx.tracksByAlbum.set(k, v));
+      };
+    }
     fx.artists.length = 0;
     fx.albums.length = 0;
     fx.tracks.length = 0;

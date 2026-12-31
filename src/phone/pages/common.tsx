@@ -15,6 +15,7 @@ import { isUnavailable, useApp, type AppStore } from "../../stores/app";
 import { useIsDownloaded } from "../../stores/downloads";
 import { phone, type InPlaylist } from "../phoneUi";
 import { SongSwipeUnder, useSongSwipe } from "../rowSwipe";
+import { holdRef } from "../gestures";
 
 /**
  * The bar over a page that was opened from another: Back, and once the page
@@ -95,6 +96,7 @@ export function SongRow({
   sub,
   onPlay,
   inPlaylist,
+  action,
 }: {
   track: Track;
   index?: number;
@@ -102,6 +104,8 @@ export function SongRow({
   sub?: ReactNode;
   onPlay: () => void;
   inPlaylist?: InPlaylist;
+  /** A button in place of the three dots (Add, under a playlist); the menu is then only a long press away. */
+  action?: ReactNode;
 }) {
   const playing = usePlayer((s) => s.state?.track?.id === track.id);
   const here = useIsDownloaded(track.id);
@@ -109,11 +113,12 @@ export function SongRow({
   const unplayable = useApp((s) => songCantPlay(track.id, s, { playing, downloaded: here }));
   // Swipe right: into the queue (not a song that can't play). Swipe left: like it, or unlike it.
   const swipe = useSongSwipe(track, { queue: !unplayable });
+  const menu = () => phone.push({ kind: "track", track, inPlaylist });
   return (
-    <li ref={swipe.ref} className={`ph-song ${swipe.className} ${unplayable ? "is-unplayable" : ""}`} aria-disabled={unplayable || undefined} {...swipe.props}>
+    <li ref={swipe.ref} className={`ph-song ${swipe.className} ${unplayable ? "is-unplayable" : ""}`} aria-disabled={unplayable || undefined} data-hold {...swipe.props}>
       <SongSwipeUnder trackId={track.id} queue={!unplayable} />
       {/* A song that can't play now takes the press and does nothing. */}
-      <button type="button" className="ph-song__main" onClick={unplayable ? undefined : onPlay} aria-current={playing ? "true" : undefined}>
+      <button type="button" ref={holdRef(action ? menu : undefined)} className="ph-song__main" onClick={unplayable ? undefined : onPlay} aria-current={playing ? "true" : undefined}>
         {index !== undefined && (
           <span className={`ph-song__num tabular ${playing ? "is-playing" : ""}`}>{playing ? <PlayingBars /> : index}</span>
         )}
@@ -129,9 +134,11 @@ export function SongRow({
           </span>
         </span>
       </button>
-      <button type="button" className="ph-icon-btn" aria-label={`More for ${track.title}`} onClick={() => phone.push({ kind: "track", track, inPlaylist })}>
-        <MoreHorizontal size={20} aria-hidden="true" />
-      </button>
+      {action ?? (
+        <button type="button" className="ph-icon-btn" aria-label={`More for ${track.title}`} data-hold-menu onClick={menu}>
+          <MoreHorizontal size={20} aria-hidden="true" />
+        </button>
+      )}
     </li>
   );
 }
@@ -196,8 +203,11 @@ export function ShelfCard({
   marks,
   art,
   onOpen,
+  onHold,
 }: {
   title: string;
+  /** A long press: the record's or playlist's sheet. */
+  onHold?: () => void;
   /** A cover of its own in place of the picture (a mix's sleeve). */
   art?: ReactNode;
   sub?: string;
@@ -213,7 +223,7 @@ export function ShelfCard({
   onOpen: () => void;
 }) {
   return (
-    <button type="button" className={`ph-card-tile ${round ? "is-round" : ""}`} onClick={onOpen}>
+    <button type="button" ref={holdRef(onHold)} className={`ph-card-tile ${round ? "is-round" : ""}`} onClick={onOpen}>
       {art ?? <Art path={thumb} size={round ? 112 : 136} round={round} kind={kind} tint={tint} sleeve={kind === "album" ? { title, artist: artist ?? sub } : undefined} monogram={kind === "artist" ? title : undefined} />}
       <span className="ph-card-tile__title">{title}</span>
       {(sub || marks) && (

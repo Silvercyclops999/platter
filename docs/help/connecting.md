@@ -27,6 +27,8 @@ You can pick a different quality for each.
 
 A file that's already smaller than the chosen rate plays as it is. Changes apply from the next song.
 
+On a phone, Settings, Stream quality away from home is its own choice, since away from home is mostly mobile data. Automatic, the default, plays CD-quality lossless files as they are and makes a 320 kbps copy of anything bigger, like hi-res files. If the signal can't keep up, songs come smaller for a while.
+
 ## The Plex relay
 
 When your server can't be reached directly, Plex passes the music through its relay. It works anywhere, but never sends more than 128 kbps, so quality drops and Platter shows a banner.

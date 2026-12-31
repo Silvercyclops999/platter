@@ -277,4 +277,15 @@ describe("stream quality on the device card", () => {
     expect(streamQuality(flac, "local", { qualityHome: "256", qualityAway: "320" })).toBe("MP3 256");
     expect(streamQuality(flac, "relay", { qualityHome: "original", qualityAway: "original" })).toBe(`MP3 ${RELAY_MAX_KBPS}`);
   });
+
+  it("on a phone, away from home follows the phone's own choice", () => {
+    const cd = { codec: "flac", bitDepth: 16, sampleRate: 44100, bitrate: 900 };
+    const auto = { ...s, phoneMobileQuality: "auto" } as const;
+    expect(streamQuality(cd, "remote", auto, true)).toBe("FLAC");
+    expect(streamQuality(flac, "remote", auto, true)).toBe("MP3 320");
+    expect(streamQuality(cd, "relay", auto, true)).toBe(`MP3 ${RELAY_MAX_KBPS}`);
+    expect(streamQuality(cd, "remote", { ...s, phoneMobileQuality: "192" }, true)).toBe("MP3 192");
+    // A computer keeps its away setting.
+    expect(streamQuality(cd, "remote", auto)).toBe("MP3 320");
+  });
 });

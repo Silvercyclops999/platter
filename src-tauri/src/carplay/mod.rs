@@ -516,8 +516,11 @@ fn artist(c: &Connection, which: &CarList, id: &str, view: &View, page: usize) -
 
 /// An artist's songs that are on the phone, most played first.
 fn kept_by_artist(c: &Connection, id: &str, kept: &Kept) -> AppResult<Vec<String>> {
-    let mut st = c.prepare_cached("SELECT id FROM tracks WHERE artist_id = ?1 ORDER BY view_count DESC, id")?;
-    let ids = st.query_map([id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    let names = serde_json::to_string(&crate::db::merge::names_of(c, id)?).unwrap_or_else(|_| "[]".into());
+    let mut st = c.prepare_cached(
+        "SELECT id FROM tracks WHERE artist_id IN (SELECT value FROM json_each(?1)) ORDER BY view_count DESC, id",
+    )?;
+    let ids = st.query_map([names], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
     Ok(ids.into_iter().filter(|t| kept.tracks.contains(t)).collect())
 }
 

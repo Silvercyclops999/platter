@@ -124,6 +124,10 @@ pub(super) struct State {
     pub(super) refuse_clear: bool,
     /// Releases sent to the download client (guids).
     pub(super) grabbed: Vec<String>,
+    /// What Lidarr sees in any folder it's asked about (`GET /filesystem`).
+    pub(super) folders: Vec<String>,
+    /// The artist's folder isn't there yet: Lidarr lists the one above.
+    pub(super) no_folder: bool,
     /// Imported files (`GET /trackfile`).
     pub(super) track_files: Vec<Value>,
 }
@@ -144,7 +148,7 @@ impl FakeLidarr {
     }
 
     fn catalog(rgid: &str) -> Option<&'static str> {
-        [(RG_SECOND, "Second Wind"), (RG_EP, "Small Hours"), ("10000000-0000-0000-0000-000000000001", "First Light")]
+        [(RG_SECOND, "Second Wind"), (RG_EP, "Small Hours"), (super::mbpick::tests::RG_SINGLE, "Second Wind"), ("10000000-0000-0000-0000-000000000001", "First Light")]
             .into_iter()
             .find(|(id, _)| *id == rgid)
             .map(|(_, t)| t)
@@ -182,7 +186,11 @@ impl FakeLidarr {
             (Method::Get, "/qualityprofile") => (200, json!([{"id": 2, "name": "Lossless", "upgradeAllowed": false}])),
             (Method::Get, "/importlist") => (200, json!([])),
             (Method::Get, "/metadataprofile") => (200, json!([{"id": 3, "name": "Standard"}])),
-            (Method::Get, "/filesystem") => (200, json!({"directories": [], "files": []})),
+            (Method::Get, "/filesystem") => {
+                let asked = q("path").unwrap_or_default();
+                let at = if st.no_folder { super::modes::parent_raw(&asked).unwrap_or_default() } else { asked.trim_end_matches('/').to_string() };
+                (200, json!({"directories": st.folders.iter().map(|n| json!({"type": "folder", "name": n, "path": format!("{at}/{n}/")})).collect::<Vec<_>>(), "files": []}))
+            }
             (Method::Get, "/album/lookup") => {
                 if st.lookup_down {
                     return (503, json!({"message": "Search failed. Unable to communicate with metadata service."}));
@@ -247,6 +255,7 @@ impl FakeLidarr {
                 let stuck: Vec<Value> = (0..st.queue_stuck).map(|i| json!({"id": 900 + i, "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": "importFailed"})).chain(st.queue.iter().cloned()).collect();
                 (200, json!({"page": 1, "pageSize": 500, "totalRecords": st.queue_total + stuck.len() as u64, "records": stuck}))
             }
+            (Method::Get, "/history/since") => (200, json!([])),
             (Method::Get, "/history") => (200, json!({"records": st.history.clone()})),
             (Method::Post, "/artist") => {
                 let b: Value = serde_json::from_str(body).unwrap();
@@ -685,6 +694,52 @@ async fn a_new_artists_album_that_appears_late_is_finished_by_the_retry() {
     assert_eq!(rec.state, RequestState::Searching);
     assert_eq!(r.web.writes().iter().filter(|(_, p, _)| p == "/api/v1/artist").count(), 1, "the artist is added once");
     assert_only_allowed_writes(&r.web);
+}
+
+/// Lidarr lists an artist's new release only after its next refresh of
+/// them, and never a single their metadata profile leaves out: for an
+/// artist Lidarr has, the album goes in on its own.
+#[tokio::test]
+async fn a_release_lidarr_doesnt_list_for_an_artist_it_has_goes_in_on_its_own() {
+    let r = rig();
+    r.web.st.lock().artists.push(json!({"id": 5, "artistName": "Northlight", "foreignArtistId": ARTIST, "path": "/downloads/lidarr/Northlight", "monitored": true}));
+    let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    assert_eq!(rec.state, RequestState::Searching, "{:?}", rec.message);
+    assert!(!rec.added_artist);
+    let writes: Vec<String> = r.web.writes().into_iter().map(|(_, p, _)| p).collect();
+    assert!(writes.contains(&"/api/v1/album".to_string()), "{writes:?}");
+    assert!(!writes.contains(&"/api/v1/artist".to_string()), "the artist Lidarr has is left as it is");
+    let st = r.web.st.lock();
+    let monitored: Vec<&str> = st.albums.iter().filter(|a| a["monitored"] == true).filter_map(|a| a["foreignAlbumId"].as_str()).collect();
+    assert_eq!(monitored, vec![RG_SECOND], "only that album is marked for download");
+}
+
+/// A new artist's single that Lidarr doesn't list once it has read them
+/// goes in on its own on the next try.
+#[tokio::test]
+async fn a_new_artists_release_lidarr_never_lists_goes_in_on_its_own_next_time() {
+    let r = rig();
+    r.web.st.lock().albums_delay = 1_000;
+    let rec = r.lidarr.request_auto(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    assert_eq!(rec.state, RequestState::Queued);
+    // Lidarr's list of theirs never shows it (their profile leaves it out).
+    {
+        let mut st = r.web.st.lock();
+        st.albums_delay = 0;
+        st.albums.retain(|a| a["foreignAlbumId"] != RG_SECOND);
+        // Still reading them: the album isn't added over the refresh.
+        st.refresh_polls = 1_000;
+    }
+    r.lidarr.retry_queued().await.unwrap();
+    assert_eq!(r.lidarr.requests()[0].state, RequestState::Queued);
+    assert_eq!(r.web.writes().iter().filter(|(_, p, _)| p == "/api/v1/album").count(), 0);
+    r.web.st.lock().refresh_polls = 0;
+    *r.now.lock() += 3600;
+    r.lidarr.retry_queued().await.unwrap();
+    let rec = &r.lidarr.requests()[0];
+    assert_eq!(rec.state, RequestState::Searching, "{:?}", rec.message);
+    assert_eq!(r.web.writes().iter().filter(|(_, p, _)| p == "/api/v1/artist").count(), 1, "the artist is added once");
+    assert_eq!(r.web.writes().iter().filter(|(_, p, _)| p == "/api/v1/album").count(), 1);
 }
 
 #[tokio::test]
@@ -1355,6 +1410,38 @@ async fn get_another_copy_leaves_anything_else_alone() {
     assert!(r.lidarr.another_copy(&req, "dl77").await.is_err());
     assert_eq!(r.lidarr.requests()[0].blocked.as_deref(), Some("dl77"));
     assert_eq!(r.web.st.lock().queue.len(), 1, "it's all still there");
+}
+
+#[tokio::test]
+async fn another_copy_leaves_albums_marked_since_alone() {
+    // Platter added the artist for Second Wind; Small Hours was asked for after.
+    let r = rig();
+    let (req, _) = blocked(&r).await;
+    let ep = r.lidarr.request(input(RG_EP, "Small Hours", None)).await.unwrap();
+    assert_eq!(ep.state, RequestState::Searching);
+    let rec = r.lidarr.another_copy(&req, "dl77").await.unwrap();
+    assert_eq!(rec.state, RequestState::Searching, "{:?}", rec.message);
+    let on: Vec<String> =
+        r.web.st.lock().albums.iter().filter(|a| a["monitored"] == true).map(|a| a["title"].as_str().unwrap().to_string()).collect();
+    assert!(on.contains(&"Small Hours".to_string()) && on.contains(&"Second Wind".to_string()), "{on:?}");
+    assert!(!r.web.writes().iter().any(|(_, p, b)| p == "/api/v1/album/monitor" && b.contains("false")), "nothing turned off");
+}
+
+#[tokio::test]
+async fn a_send_retried_after_an_error_still_checks_the_artists_marks() {
+    let r = rig();
+    blocked(&r).await;
+    let mut rec = r.lidarr.request(input(RG_EP, "Small Hours", None)).await.unwrap();
+    rec.added_artist = true;
+    rec.lidarr_album_id = None;
+    assert!(super::request::fresh_artist(&rec), "first send");
+    rec.lidarr_album_id = Some(7);
+    assert!(super::request::fresh_artist(&rec), "marked, then the search failed: the retry still checks");
+    rec.dropped.push("dl77".into());
+    assert!(!super::request::fresh_artist(&rec), "another copy: albums marked since stay");
+    rec.added_artist = false;
+    rec.dropped.clear();
+    assert!(!super::request::fresh_artist(&rec), "an artist already there is never touched");
 }
 
 #[tokio::test]

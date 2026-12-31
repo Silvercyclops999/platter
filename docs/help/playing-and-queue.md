@@ -28,6 +28,14 @@ The Recently played tab lists what you played before.
 
 Platter saves the next few songs on your computer ahead of time, so they start at once and keep playing if your connection drops. Settings, Playback and sound, Songs to load ahead sets how many (5 to begin with).
 
+## On the phone
+
+Hold a song, album, playlist or artist to open its menu. The three dots on a page open the same menu. An artist's menu has Artist radio, Follow and Add top songs to queue.
+
+Swipe a song right to add it to the queue, or left to like it.
+
+To move songs around in a playlist of yours, open its menu and tap **Change the order**. Drag a song by its handle, then tap **Done**.
+
 ## Shuffle
 
 Press the shuffle button or `Ctrl+S` (`⌘S` on a Mac). Settings, Playback and sound, Shuffle style decides how songs are mixed:
@@ -49,7 +57,11 @@ Skipping always cuts straight to the next song. Settings, Playback and sound, Ne
 
 ## Loudness leveling
 
-Settings, Playback and sound, Level loudness between songs plays songs at a similar volume, using Plex's loudness analysis. Smart keeps an album's own dynamics when you play it in order, and levels each song otherwise. You can also pick Track, Album or Off.
+Settings, Playback and sound, Level loudness between songs plays songs at a similar volume, using Plex's loudness analysis and Platter's own measurement of each song. Smart keeps an album's own dynamics when you play it in order, and levels each song otherwise. You can also pick Track, Album or Off.
+
+Settings, Playback and sound, How loud songs play sets where songs land. Normal, the default, is about as loud as other music apps. A quiet song is turned up only as far as its loudest moment allows, so nothing is squashed. Loud turns quiet songs up further and holds back their very loudest moments a little, which helps in the car or on a noisy street. Quiet leaves more room for soft passages. Each device keeps its own choice.
+
+Headphone correction and the equalizer used to turn everything down to make room for their boosts. Now each song makes only the room it needs, so a correction doesn't make music quieter.
 
 Settings, Playback and sound, Volume before the equalizer raises or lowers every song, and Settings, Playback and sound, Keep loud parts from distorting stops loud peaks from distorting.
 
@@ -57,7 +69,7 @@ Settings, Playback and sound, Volume before the equalizer raises or lowers every
 
 Turn on Settings, Playback and sound, Use the equalizer to shape the sound with ten bands. Drag the points, or pick a preset such as Bass boost, Vocal or Late night. You can save your own and give each output device its own profile.
 
-Settings, Playback and sound, Headphone correction evens out the sound of your headphones with a measured profile for your model.
+Settings, Playback and sound, Headphone correction evens out the sound of your headphones with a measured profile for your model. Profiles come from people who measure headphones and share the results openly. A model nobody has measured yet has no profile, and Platter says so instead of offering another model's, which would make them sound wrong. AirPods Pro 3 are one of those for now. They already adjust their sound to your ears as they play, so they sound right without one.
 
 With Settings, Playback and sound, Tune for my headphones on (it starts on), Platter does that for you. When headphones start playing it looks up their model by name, uses its profile and says "Tuned for" with an Undo. On a phone each pair of headphones, the speaker and the car keep their own equalizer and correction, and the speaker, the car, AirPlay and TVs are never corrected. If Platter can't tell the model from the name, nothing changes and Headphone correction suggests the closest ones. Undo, or turning the correction off, means it's never picked for those headphones again.
 

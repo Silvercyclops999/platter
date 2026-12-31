@@ -7,10 +7,13 @@ import { create } from "zustand";
 import { backend } from "../lib/backend";
 import type { Track } from "../lib/types";
 import { markReviewed } from "./lyricsShare";
+import { toast } from "./toasts";
 
 interface LyricsEditorState {
   /** The song being edited, or null when the editor is closed. */
   track: Track | null;
+  /** The words are being looked for in the browser, to paste here. */
+  finding: boolean;
   /** Songs with their own lyrics. */
   ownIds: ReadonlySet<string>;
   version: number;
@@ -18,18 +21,35 @@ interface LyricsEditorState {
 
 export const useLyricsEditor = create<LyricsEditorState>()(() => ({
   track: null,
+  finding: false,
   ownIds: new Set(),
   version: 0,
 }));
 
 export function openLyricsEditor(track: Track) {
-  useLyricsEditor.setState({ track });
+  useLyricsEditor.setState({ track, finding: false });
   // Opening the editor counts as checking the lyrics (sharing a transcription).
   void markReviewed(track.id);
 }
 
 export function closeLyricsEditor() {
-  useLyricsEditor.setState({ track: null });
+  useLyricsEditor.setState({ track: null, finding: false });
+}
+
+/** The button that looks for a song's words. */
+export const FIND_WORDS = "Find the words online";
+
+/** Open a web search for the song's words, with the editor behind it, ready to paste them. */
+export async function findWordsOnline(track: Track): Promise<void> {
+  const finding = (on: boolean) => useLyricsEditor.setState((s) => (s.track?.id === track.id ? { finding: on } : {}));
+  if (useLyricsEditor.getState().track?.id !== track.id) openLyricsEditor(track);
+  finding(true);
+  try {
+    await backend.lyricsSearchWeb(track.id);
+  } catch {
+    finding(false);
+    toast.error("Couldn't open the browser");
+  }
 }
 
 /** Whether the song has lyrics the user wrote. */

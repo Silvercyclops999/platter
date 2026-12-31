@@ -69,6 +69,8 @@ pub struct SongIn {
     pub isrc: Option<String>,
     /// The service's own id for the song (kept for re-imports, never matched on).
     pub service_id: Option<String>,
+    /// The other artists the song credits, when the source lists them.
+    pub also: Vec<String>,
 }
 
 /// A playlist from an import file.
@@ -83,6 +85,8 @@ pub struct PlaylistIn {
 pub struct AlbumIn {
     pub artist: String,
     pub album: String,
+    /// The other artists the album is credited to, when the source lists them.
+    pub also: Vec<String>,
 }
 
 /// One play from a history file: the song, when and for how long. Nothing

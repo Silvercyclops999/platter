@@ -59,9 +59,9 @@ fn server() -> (FeedServer, Arc<FakeSource>, Arc<Events>) {
     (FeedServer::new(src.clone(), ev.clone()), src, ev)
 }
 
-/// A free loopback port (bound and let go).
+/// A free loopback port no other test is handed.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    crate::test_ports::spare_port()
 }
 
 async fn get(addr: SocketAddr, path: &str, host: &str) -> std::io::Result<(u16, String, Vec<u8>)> {

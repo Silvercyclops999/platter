@@ -150,6 +150,7 @@ impl DiscoveredServer {
             online,
             version: self.version.clone(),
             connection,
+            has_music: None,
         }
     }
 }
@@ -628,12 +629,9 @@ mod tests {
         Connection { uri: s.uri(), kind }
     }
 
-    /// A dead address: bound then dropped, so connects are refused.
+    /// A dead address: connects are refused.
     fn dead() -> String {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        drop(l);
-        format!("http://{addr}")
+        crate::test_ports::dead_uri()
     }
 
     #[tokio::test]

@@ -6,7 +6,8 @@
  * lyrics time each word, the current line lights word by word, as on the
  * computer; otherwise the whole line lights.
  */
-import { AlertTriangle, ChevronDown, Clock, Languages, LocateFixed, Maximize2, Minus, MoreHorizontal, Pause, PenLine, Play, Plus, RotateCw } from "lucide-react";
+import { usePullToClose } from "./pullToClose";
+import { AlertTriangle, ChevronDown, Clock, Languages, LocateFixed, Maximize2, Minus, MoreHorizontal, Pause, PenLine, Play, Plus, RotateCw, Search } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { backend } from "../lib/backend";
 import { trackArtistLine } from "../lib/format";
@@ -16,12 +17,11 @@ import { currentLineIndex, lyricsChanged, timedLines, useLyrics, useLyricsComing
 import { HOME_WRITING_TEXT, WRITING_TEXT } from "../shell/TranscribeOffer";
 import { LyricWords, usePlayhead } from "../shell/lyricWords";
 import { useLyricExtras, type Extras } from "../shell/lyricExtras";
-import { OPTIONS_LABEL, TIMING_HELD, TIMING_ITEM, offsetText, useTimingHeld } from "../shell/LyricsTrust";
-import { openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
+import { OPTIONS_LABEL, heardNote, TIMING_HELD, TIMING_ITEM, offsetText, useTimingHeld } from "../shell/LyricsTrust";
+import { FIND_WORDS, findWordsOnline, openLyricsEditor, useLyricsEditor } from "../stores/lyricsEditor";
 import { NUDGE_MS, nudgeLyricsOffset, offsetArrived, openWrongLyrics, setLyricsOffset, useWrongLyrics } from "../stores/wrongLyrics";
 import { useTheme } from "../stores/theme";
 import { toast } from "../stores/toasts";
-import "./pages/parity.css";
 import { player, usePlayer } from "../stores/player";
 import { SheetFrame, tap } from "./bits";
 import { useLyricFollow } from "./lyricsFollow";
@@ -47,6 +47,8 @@ export interface CardLine {
   text: string;
   sung: boolean;
   words?: LyricWord[];
+  /** Heard, and not surely right. */
+  guess?: boolean;
 }
 
 /** The card's lines: from the current line on (or the first ones untimed). */
@@ -62,7 +64,7 @@ export function cardWindowAt(l: Lyrics, line: number): CardLine[] {
   const i = Math.max(0, line);
   return timed.slice(i, i + CARD_LINES).map((x, k) => {
     const now = k === 0 && line >= 0;
-    return { text: x.text.trim() || "♪", sung: now, ...(now && x.text.trim() && x.words?.length ? { words: x.words } : {}) };
+    return { text: x.text.trim() || "♪", sung: now, ...(now && x.text.trim() && x.words?.length ? { words: x.words } : {}), ...(x.guess ? { guess: true } : {}) };
   });
 }
 
@@ -85,7 +87,7 @@ export function LyricsCard({ track }: { track: Track }) {
       </div>
       <button type="button" className="ph-lyrics-card__lines" onClick={phone.openLyrics} aria-label="Open lyrics">
         {lines.map((l, i) => (
-          <span key={i} className={`ph-lyrics-card__line ${l.sung ? "is-sung" : ""} ${l.words ? "is-worded" : ""}`}>
+          <span key={i} className={`ph-lyrics-card__line ${l.sung ? "is-sung" : ""} ${l.words ? "is-worded" : ""} ${l.guess ? "is-guess" : ""}`}>
             {l.words ? <LyricWords words={l.words} word={head.word} /> : l.text}
           </span>
         ))}
@@ -133,15 +135,20 @@ function LyricsFull({ track }: { track: Track }) {
   const extras = useLyricExtras(texts);
   const [options, setOptions] = useState(false);
   const [timing, setTiming] = useState(false);
+  // Pulled down by its top bar, the lyrics close (the lines scroll on their own).
+  const screen = useRef<HTMLElement>(null);
+  const top = useRef<HTMLElement>(null);
+  usePullToClose(screen, top, phone.closeLyrics);
   return (
     <section
+      ref={screen}
       className="ph-lyrics"
       role="dialog"
       aria-modal="true"
       aria-label="Lyrics"
       style={{ "--ph-tint": colours?.vivid ?? "var(--color-bg-overlay)" } as CSSProperties}
     >
-      <header className="ph-lyrics__top">
+      <header ref={top} className="ph-lyrics__top">
         <button type="button" className="ph-icon-btn" aria-label="Close lyrics" onClick={phone.closeLyrics}>
           <ChevronDown size={26} aria-hidden="true" />
         </button>
@@ -174,6 +181,14 @@ function LyricsFull({ track }: { track: Track }) {
         onTouchMove={timed ? pause : undefined}
         onWheel={timed ? pause : undefined}
       >
+        {lyrics && heardNote(lyrics) && (
+          <div className="ph-lyrics__heard">
+            <p className="ph-lyrics__note">{heardNote(lyrics)}</p>
+            <button type="button" className="ph-pill" onClick={() => findWords(track)}>
+              <Search size={16} aria-hidden="true" /> {FIND_WORDS}
+            </button>
+          </div>
+        )}
         {timed ? (
           <TimedLines lines={timed} current={current} word={word} onSeek={seekTo} extras={extras} />
         ) : lyrics ? (
@@ -340,6 +355,12 @@ export function TimingBar({ lyrics, track, onDone }: { lyrics: Lyrics; track: Tr
   );
 }
 
+/** The editor opens over the player, so the lyrics make room for it. */
+function findWords(track: Track) {
+  phone.closeLyrics();
+  void findWordsOnline(track);
+}
+
 /**
  * A song with no lyrics: say so plainly, and offer to look again (the
  * sources may have it now) or to write them.
@@ -374,6 +395,13 @@ export function NoLyrics({ track }: { track: Track }) {
         <button
           type="button"
           className="ph-pill is-primary"
+          onClick={() => findWords(track)}
+        >
+          <Search size={16} aria-hidden="true" /> {FIND_WORDS}
+        </button>
+        <button
+          type="button"
+          className="ph-pill"
           onClick={() => {
             phone.closeLyrics();
             openLyricsEditor(track);
@@ -430,11 +458,12 @@ const TimedLine = memo(function TimedLine({
     <button
       type="button"
       data-line={i}
-      className={`ph-lyric ${sung ? "is-sung" : ""} ${now ? "is-current" : ""} ${words ? "is-worded" : ""} ${gap ? "ph-lyric--gap" : ""}`}
+      className={`ph-lyric ${sung ? "is-sung" : ""} ${now ? "is-current" : ""} ${words ? "is-worded" : ""} ${gap ? "ph-lyric--gap" : ""} ${line.guess ? "is-guess" : ""}`}
       aria-current={now ? "true" : undefined}
       onClick={() => onSeek(line.startMs)}
     >
       {gap ? <span aria-label="Instrumental">♪</span> : words ? <LyricWords words={words} word={word} /> : line.text}
+      {line.guess && !gap && <span className="sr-only"> (best guess)</span>}
       {!gap && <LineExtras pron={pron} trans={trans} />}
     </button>
   );

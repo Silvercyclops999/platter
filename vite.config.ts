@@ -6,9 +6,20 @@ import path from "node:path";
 
 const host = process.env.TAURI_DEV_HOST;
 
+/**
+ * Which shell the app being built opens with (set by the Tauri CLI; not in
+ * the browser). It goes in the first file the app reads: see src/firstShell.ts.
+ */
+const platform = process.env.TAURI_ENV_PLATFORM;
+const firstShell = platform && (platform === "ios" || platform === "android" ? "phone" : "computer");
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react()],
+
+  resolve: {
+    alias: firstShell ? [{ find: /^\.\/firstShell$/, replacement: path.resolve(import.meta.dirname, `src/firstShell.${firstShell}.ts`) }] : [],
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   // 1. prevent Vite from obscuring rust errors

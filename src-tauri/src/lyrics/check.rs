@@ -21,6 +21,8 @@
 //!   window), the lyrics aren't in a language the check can read, or the
 //!   windows didn't agree that it's another song.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -252,9 +254,44 @@ const HIT: i32 = 2;
 const MISS: i32 = -1;
 const GAP: i32 = -1;
 
+/// Which words are the same as sung, worked out once per spelling: an
+/// alignment asks about every pair of words several times over.
+struct Alike {
+    hits: Vec<bool>,
+    lyric_words: usize,
+}
+
+impl Alike {
+    /// The table, and both texts as numbers into it.
+    fn new(heard: &[&str], lyric: &[&str]) -> (Self, Vec<usize>, Vec<usize>) {
+        fn numbered<'a>(words: &[&'a str]) -> (Vec<&'a str>, Vec<usize>) {
+            let mut seen = HashMap::new();
+            let mut all = Vec::new();
+            let ids = words
+                .iter()
+                .map(|w| {
+                    *seen.entry(*w).or_insert_with(|| {
+                        all.push(*w);
+                        all.len() - 1
+                    })
+                })
+                .collect();
+            (all, ids)
+        }
+        let (hs, h) = numbered(heard);
+        let (ls, l) = numbered(lyric);
+        let hits = hs.iter().flat_map(|a| ls.iter().map(move |b| same(a, b))).collect();
+        (Self { hits, lyric_words: ls.len() }, h, l)
+    }
+
+    fn same(&self, heard: usize, lyric: usize) -> bool {
+        self.hits[heard * self.lyric_words + lyric]
+    }
+}
+
 /// One local alignment (Smith-Waterman) of heard words against lyric words:
 /// its score, the heard range it covers, and the matched pairs.
-fn local(heard: &[&str], lyric: &[&str]) -> (i32, usize, usize, Vec<(usize, usize)>) {
+fn local(alike: &Alike, heard: &[usize], lyric: &[usize]) -> (i32, usize, usize, Vec<(usize, usize)>) {
     let (n, m) = (heard.len(), lyric.len());
     if n == 0 || m == 0 {
         return (0, 0, 0, Vec::new());
@@ -266,7 +303,7 @@ fn local(heard: &[&str], lyric: &[&str]) -> (i32, usize, usize, Vec<(usize, usiz
     let (mut best, mut bi, mut bj) = (0, 0, 0);
     for i in 1..=n {
         for j in 1..=m {
-            let hit = same(heard[i - 1], lyric[j - 1]);
+            let hit = alike.same(heard[i - 1], lyric[j - 1]);
             let d = h[(i - 1) * w + j - 1] + if hit { HIT } else { MISS };
             let u = h[(i - 1) * w + j] + GAP;
             let l = h[i * w + j - 1] + GAP;
@@ -284,7 +321,7 @@ fn local(heard: &[&str], lyric: &[&str]) -> (i32, usize, usize, Vec<(usize, usiz
     while i > 0 && j > 0 && h[i * w + j] > 0 {
         match dir[i * w + j] {
             1 => {
-                if same(heard[i - 1], lyric[j - 1]) {
+                if alike.same(heard[i - 1], lyric[j - 1]) {
                     pairs.push((i - 1, j - 1));
                 }
                 i -= 1;
@@ -302,23 +339,30 @@ fn local(heard: &[&str], lyric: &[&str]) -> (i32, usize, usize, Vec<(usize, usiz
 /// Local alignments taken again on the heard words left over on each side
 /// (repeats, ad-libs), summed. Returns the total and every matched pair.
 fn align(heard: &[&str], lyric: &[&str]) -> (i32, Vec<(usize, usize)>) {
-    fn go(heard: &[&str], lyric: &[&str], base: usize, depth: u8, total: &mut i32, pairs: &mut Vec<(usize, usize)>) {
+    fn go(alike: &Alike, heard: &[usize], lyric: &[usize], base: usize, depth: u8, total: &mut i32, pairs: &mut Vec<(usize, usize)>) {
         if heard.len() < 3 || depth > 6 {
             return;
         }
-        let (score, from, to, p) = local(heard, lyric);
+        let (score, from, to, p) = local(alike, heard, lyric);
         if score < 4 {
             return;
         }
         *total += score;
         pairs.extend(p.into_iter().map(|(i, j)| (i + base, j)));
-        go(&heard[..from], lyric, base, depth + 1, total, pairs);
-        go(&heard[to..], lyric, base + to, depth + 1, total, pairs);
+        go(alike, &heard[..from], lyric, base, depth + 1, total, pairs);
+        go(alike, &heard[to..], lyric, base + to, depth + 1, total, pairs);
     }
     let (mut total, mut pairs) = (0, Vec::new());
-    go(heard, lyric, 0, 0, &mut total, &mut pairs);
+    let (alike, heard, lyric) = Alike::new(heard, lyric);
+    go(&alike, &heard, &lyric, 0, 0, &mut total, &mut pairs);
     pairs.sort_unstable();
     (total, pairs)
+}
+
+/// Heard words that are lyric words, in runs, as (heard, lyric) indexes in
+/// the order heard. A part sung twice points at the same lyric words twice.
+pub fn runs(heard: &[&str], lyric: &[&str]) -> Vec<(usize, usize)> {
+    align(heard, lyric).1
 }
 
 /// Share of the heard words found, in order, in runs of the lyrics: 0 to 1.
@@ -434,6 +478,8 @@ pub const SONG_SHARE: f32 = 0.4;
 /// another version of the song shares the chorus but not the verses, and a
 /// song that borrows a hook has it among many other words.
 pub const SONG_COVER: f32 = 0.4;
+/// What both have to be when only the part the hearing got to is looked at.
+const SONG_SHARE_CUT: f32 = 0.6;
 /// Windows whose offsets are this close to each other agree on the timing.
 const SONG_STEADY_MS: i64 = 500;
 
@@ -452,7 +498,11 @@ pub struct SongMatch {
 /// Compare lyrics with a transcription of this very recording. Some when
 /// they are the words sung. A transcription mishears words, so it can vouch
 /// for lyrics but never rules any out.
-pub fn judge_song(heard: &Lyrics, lyrics: &Lyrics) -> Option<SongMatch> {
+///
+/// `same_length`: the lyrics were written for a recording as long as this
+/// one. The hearing sometimes gives up partway, so then only the part it
+/// got to has to agree.
+pub fn judge_song(heard: &Lyrics, lyrics: &Lyrics, same_length: bool) -> Option<SongMatch> {
     let heard: Vec<HeardWord> = lyric_words(heard).into_iter().filter_map(|w| Some(HeardWord { ms: w.ms?, text: w.text })).collect();
     let words = lyric_words(lyrics);
     if heard.len() < SONG_HEARD || words.is_empty() {
@@ -493,8 +543,16 @@ pub fn judge_song(heard: &Lyrics, lyrics: &Lyrics) -> Option<SongMatch> {
         }
     }
     let share = in_lyrics as f32 / heard.len() as f32;
-    let cover = covered.iter().filter(|c| **c).count() as f32 / words.len() as f32;
-    if share < SONG_SHARE || cover < SONG_COVER {
+    let got = |of: &mut dyn Iterator<Item = usize>| {
+        let (n, yes) = of.fold((0, 0), |(n, yes), i| (n + 1, yes + covered[i] as usize));
+        yes as f32 / n.max(1) as f32
+    };
+    let cover = got(&mut (0..words.len()));
+    let cut_short = || {
+        let end = heard[heard.len() - 1].ms.saturating_add(WINDOW_MS / 4);
+        same_length && synced && share >= SONG_SHARE_CUT && got(&mut (0..words.len()).filter(|&i| words[i].ms.is_some_and(|t| t <= end))) >= SONG_SHARE_CUT
+    };
+    if share < SONG_SHARE || (cover < SONG_COVER && !cut_short()) {
         return None;
     }
     let (timing_fits, points) = if synced { song_timing(offsets) } else { (true, Vec::new()) };

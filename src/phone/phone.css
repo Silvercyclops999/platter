@@ -68,6 +68,14 @@
 }
 @keyframes ph-page-in { from { opacity: 0; transform: translateY(8px); } }
 .ph-page::-webkit-scrollbar { display: none; }
+/* Pull to refresh: the page's own pull stands in for the system's bounce at the top. */
+.ph-page.can-refresh { overscroll-behavior-y: none; }
+.ph-page.is-pulling > :not(.ph-pull) { translate: 0 var(--ph-pull, 0px); transition: translate 280ms var(--ph-ease); }
+/* The A to Z index is fixed to the screen; inside a moving page it would jump, so it steps away until the page is back. */
+.ph-page.is-pulling .ph-lib-index { visibility: hidden; }
+.ph-page.is-following > :not(.ph-pull) { transition: none; }
+.ph-pull { position: absolute; left: 0; right: 0; top: calc(var(--ph-safe-top) + 10px); display: flex; justify-content: center; color: var(--color-text-secondary); pointer-events: none; }
+.ph-pull.is-armed, .ph-pull.is-refreshing { color: var(--color-accent); }
 /* A full-screen view over the pages (Wrapped) holds them still. */
 .phone.is-under-full .ph-page { overflow: hidden; }
 
@@ -225,6 +233,9 @@
 /* The level bars before a playing song's title, on rows without a number. */
 .ph-row__title > .ph-eq { margin-right: 7px; vertical-align: 1px; }
 .ph-row__sub { display: block; font-size: 13px; line-height: 1.3; color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The Following sheet's line says why new music doesn't come in, whole. */
+.ph-follow-status { white-space: normal; }
+.ph-follow-status.is-off { color: var(--color-warning-text); }
 .ph-row__lyric { display: block; font-size: 12px; line-height: 1.3; font-style: italic; color: var(--color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* On an album the artist line goes when it only repeats the album's artist (its marks, like E, stay). */
 .ph-row__sub.is-marks-only:has(> .ph-glyphs:empty) { display: none; }
@@ -287,7 +298,10 @@
   color: #f6f1e8;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
-.ph-mini__open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; height: 100%; }
+/* The mini player takes its own sideways and upward swipes (nothing scrolls under it). */
+.ph-mini.is-swipeable { touch-action: none; }
+.ph-mini__open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; height: 100%; overflow: hidden; margin-left: -6px; padding-left: 6px; }
+.ph-mini__slide { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; height: 100%; }
 .ph-mini__art { flex: none; border-radius: 5px; overflow: hidden; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
 .ph-mini__text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .ph-mini__title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -499,7 +513,6 @@
 .ph-upnext__label { font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--color-text-muted); }
 .ph-upnext__title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ph-upnext__artist { font-size: 13px; color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ph-upnext__icon { flex: none; margin: 0 8px; color: var(--color-text-secondary); }
 .ph-upnext__turn { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; }
 /* The cards under the player line up with it, and sit on the room's colour rather than a grey box. */
 .ph-np__scroll > :is(.ph-card, .ph-sleeve-card) { margin: 0 var(--np-side) 16px; }
@@ -580,7 +593,7 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
   color: #fffaf0;
   animation: ph-rise var(--ph-slide) var(--ph-ease);
 }
-.ph-lyrics__top { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; padding: calc(var(--ph-safe-top) + 4px) 10px 4px; }
+.ph-lyrics__top { touch-action: none; display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; padding: calc(var(--ph-safe-top) + 4px) 10px 4px; }
 .ph-lyrics__top .ph-icon-btn { color: #fffaf0; }
 .ph-lyrics__who { display: flex; flex-direction: column; align-items: center; text-align: center; min-width: 0; }
 .ph-lyrics__title { font-size: 15px; font-weight: 700; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -613,8 +626,12 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 /* Reduced motion: the words light at once, no fade. */
 :root[data-reduced-motion="true"] :is(.ph-lyric, .ph-lyrics-card__line) .lyrics__word { transition: none; }
 @media (prefers-reduced-motion: reduce) { :is(.ph-lyric, .ph-lyrics-card__line) .lyrics__word { transition: none !important; } }
+/* Heard, and not surely right. */
+:is(.ph-lyric, .ph-lyrics-card__line).is-guess { font-style: italic; font-weight: 500; }
 .ph-lyric--gap { min-height: 1.28em; letter-spacing: 0.2em; }
-.ph-lyrics__none, .ph-lyrics__credit { margin: 24px 0 0; font-size: 13px; color: rgba(255, 250, 240, 0.7); }
+.ph-lyrics__none, .ph-lyrics__note, .ph-lyrics__credit { margin: 24px 0 0; font-size: 13px; color: rgba(255, 250, 240, 0.7); }
+.ph-lyrics__heard { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 24px 0 0; }
+.ph-lyrics__heard .ph-lyrics__note { margin: 0; flex: 1 1 180px; }
 /* After a hand scroll: back to the current line, just above the controls. */
 .ph-lyrics__follow {
   position: absolute;
@@ -690,7 +707,7 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-sheet__body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--ph-gutter) 24px; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .ph-sheet__foot { flex: none; padding: 10px var(--ph-gutter) 14px; border-top: 1px solid var(--ph-line); }
 .ph-track-head { display: flex; align-items: center; gap: 14px; padding: 6px var(--ph-gutter) 12px; border-bottom: 1px solid var(--ph-line); }
-.ph-track-head .art { border-radius: 4px; }
+.ph-track-head .art:not(.art--round) { border-radius: 4px; }
 
 /* The queue reads as the computer's queue panel: bold section headings, Clear queue beside Next in queue, rows of cover, title and artist. */
 .ph-queue__tabs { margin: 0 0 4px; }
@@ -706,6 +723,9 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-queue__row { height: 64px; position: relative; }
 .ph-queue__line { display: flex; align-items: center; gap: 4px; height: 100%; }
 .ph-queue__row.is-dragging { z-index: 2; background: var(--color-bg-raised2); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); border-radius: 8px; }
+/* While a row is dragged, the ones it passes step aside; the dragged one follows the finger with no lag. */
+.ph-queue__row.is-making-room, .ph-song.is-making-room { transition: transform 200ms var(--ph-ease); }
+:root[data-reduced-motion="true"] :is(.ph-queue__row, .ph-song).is-making-room { transition: none; }
 .ph-queue__song { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; height: 100%; text-align: left; }
 .ph-queue__smart { display: inline-flex; margin-right: 4px; vertical-align: -1px; color: var(--color-accent); }
 .ph-queue__by { display: grid; place-items: center; flex: none; width: 32px; }
@@ -879,6 +899,10 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-artist .ph-songs { transition: opacity var(--ph-quick) var(--ph-ease); }
 .ph-songs--waiting { opacity: .45; }
 .ph-song { display: flex; align-items: center; height: 64px; }
+.ph-song--edit { position: relative; }
+.ph-song--edit.is-dragging { z-index: 2; background: var(--color-bg-raised2); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); border-radius: 8px; }
+.ph-playlist__done { min-width: 44px; justify-content: flex-end; padding: 0 4px; color: var(--color-accent); }
+.ph-playlist__hint { margin: 14px 0 8px; font-size: 13px; color: var(--color-text-secondary); }
 .ph-song__main { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; height: 100%; }
 .ph-song__num { flex: none; min-width: 22px; text-align: right; font-size: 14px; color: var(--color-text-muted); }
 .ph-song__num.is-playing { color: var(--color-accent); }
@@ -932,7 +956,16 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 /* ---------------------------------------------------------------- empty and loading */
 .ph-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 48px 0; }
 .ph-empty__title { margin: 0; font-family: var(--ph-title-font); font-size: 20px; font-weight: 600; }
+.ph-add-songs__done { color: var(--color-accent); }
 .ph-empty__text { margin: 0; font-size: 14px; line-height: 1.5; color: var(--color-text-secondary); }
+.ph-first-run { padding: 24px 0 32px; }
+.ph-first-run__progress { width: 100%; }
+.ph-first-run__bar { display: block; width: 100%; height: 6px; border: 0; border-radius: 999px; background: var(--color-state-selected); overflow: hidden; appearance: none; }
+.ph-first-run__bar::-webkit-progress-bar { background: var(--color-state-selected); }
+.ph-first-run__bar::-webkit-progress-value { background: var(--color-accent); border-radius: 999px; transition: width 0.3s ease; }
+.ph-first-run__count { margin: 6px 0 0; font-size: 13px; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.ph-first-run__steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.5; color: var(--color-text-secondary); }
+@media (prefers-reduced-motion: reduce) { .ph-first-run__bar::-webkit-progress-value { transition: none; } }
 .ph-loading { display: flex; flex-direction: column; gap: 12px; padding: calc(var(--ph-safe-top) + 56px) var(--ph-gutter); }
 .ph-loading__block { height: 64px; border-radius: 8px; background: var(--ph-faint); }
 .ph-loading__block--hero { height: 200px; width: 56%; align-self: center; }
@@ -1026,6 +1059,7 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 .ph-signin__words { display: flex; flex-direction: column; gap: 10px; margin-top: clamp(48px, 16vh, 160px); }
 .ph-signin__title { margin: 0; font-size: 34px; }
 .ph-signin__lead { margin: 0; font-size: 16px; line-height: 1.5; color: var(--color-text-secondary); }
+.ph-signin__steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 15px; line-height: 1.45; color: var(--color-text-secondary); }
 .ph-signin__actions { display: flex; flex-direction: column; gap: 12px; margin-top: auto; padding-top: 28px; }
 .ph-signin__fine { margin: 6px 4px 0; font-size: 13px; line-height: 1.45; text-align: center; color: var(--color-text-muted); }
 .ph-signin__waiting { display: flex; align-items: center; gap: 10px; margin: 6px 0 0; font-size: 15px; color: var(--color-text-secondary); }
@@ -1408,3 +1442,73 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 /* Status is said in words, not lit dots. */
 .ph-server__lamp, .ph-signin__pulse { display: none; }
 .ph-server__state.is-on { color: var(--color-accent); }
+
+/* Songs that fit, under your own playlist. */
+.ph-fits { margin-top: 32px; }
+.ph-fits__title { margin-bottom: 2px; }
+.ph-fits__sub { margin: 0 0 8px; font-size: 13px; color: var(--color-text-secondary); }
+.ph-fits__refresh { margin-top: 12px; }
+.ph-rows__note.ph-search__from { margin: 14px 0 0; color: var(--color-text-secondary); }
+
+/* ---------------------------------------------------------------- listening session */
+/* A slim accent bar over the mini player while in a session; the whole bar opens the session sheet. */
+.ph-session-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% - 16px);
+  min-height: 44px;
+  margin: 0 8px 6px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--color-accent) !important;
+  color: var(--color-text-on-accent);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+}
+.ph-session-bar.is-stopped { background: var(--color-bg-raised2) !important; color: var(--color-text-secondary); }
+.ph-session-bar__faces { display: inline-flex; flex: none; }
+.ph-session-bar__faces > .person-face { box-shadow: 0 0 0 2px var(--color-accent); }
+.ph-session-bar__faces > .person-face + .person-face { margin-left: -6px; }
+.ph-session-bar__text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ph-session-bar__trouble { flex: none; font-weight: 400; opacity: 0.85; }
+.ph-session-bar:active { transform: scale(0.985); }
+@media (prefers-reduced-motion: no-preference) { .ph-session-bar { transition: transform 120ms var(--ph-ease); } }
+
+/* The invite: the code is big enough to scan from across a room, on white so every camera reads it. */
+.ph-session-invite { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 4px 0 8px; }
+.ph-session-invite__qr { width: min(240px, 64vw); height: min(240px, 64vw); padding: 12px; border-radius: 16px; background: #fff; }
+.ph-session-invite__text { margin: 0; max-width: 34ch; font-size: 14px; line-height: 1.45; text-align: center; color: var(--color-text-secondary); }
+.ph-session-invite__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.ph-session-invite__renewed { margin: 0; font-size: 13px; text-align: center; color: var(--color-text-muted); }
+
+/* A guest in the room: what's on the host's speaker. */
+.ph-session-now { margin-bottom: 8px; }
+.ph-session-now__artist { font-size: 14px; color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ph-session-now__time { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr auto; gap: 6px 0; margin-top: 10px; font-size: 12px; color: var(--color-text-muted); }
+.ph-session-now__time > :last-child { text-align: right; }
+.ph-session-now__time > :nth-child(2) { grid-row: 2; }
+.ph-session-now__bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--color-ink) 12%, transparent); }
+.ph-session-now__bar > span { display: block; height: 100%; background: var(--color-accent); }
+.ph-session-now__controls { grid-column: 1 / -1; display: flex; justify-content: center; align-items: center; gap: 24px; margin-top: 8px; }
+.ph-session-now__play { width: 56px; height: 56px; border-radius: 50%; background: var(--color-text-primary) !important; color: var(--color-bg-base); }
+.ph-session-now__note { grid-column: 1 / -1; margin: 10px 0 0; font-size: 13px; color: var(--color-text-muted); }
+
+.ph-session-room { gap: 16px; }
+.ph-session-person { min-height: 56px; }
+.ph-session-person__ask { display: flex; gap: 6px; flex: none; }
+.ph-session-person__ask .ph-pill { min-height: 36px; padding: 0 12px; }
+.ph-session-next { min-height: 52px; }
+
+/* Adding songs in the sheet: full width rows, touch-sized buttons. */
+.phone .session-add { min-width: 0; }
+.phone .session-add__input { height: 44px; font-size: 16px; }
+.phone .session-add__rows { max-height: none; }
+.phone .session-add__row { min-height: 56px; }
+.phone .session-add__title { font-size: 16px; font-weight: 600; }
+.phone .session-add__add { width: 44px; height: 44px; }
+.phone .session-add__input:focus { outline: none; }
+/* Under the card in Where music plays, set apart from the places to play. */
+.ph-device-card + .ph-device-row { border-bottom: 1px solid var(--ph-line); }

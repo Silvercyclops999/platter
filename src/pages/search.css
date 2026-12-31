@@ -213,3 +213,4 @@
 .sr-help__item:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .sr-help__title { font-weight: var(--font-weight-semibold); color: var(--color-text-primary); }
 .sr-help__snippet { color: var(--color-text-secondary); font-size: var(--font-size-sm); }
+.sr-from { margin: 0 var(--space-3) var(--space-3); font-size: var(--font-size-sm); color: var(--color-text-secondary); }

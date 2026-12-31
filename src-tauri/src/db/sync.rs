@@ -269,9 +269,14 @@ async fn sync_extra_libraries(db: &DbHandle, main_tag: Option<&str>, full: bool,
             if let Some(tags) = &tags {
                 store::drop_playlists_except(&tx, tags)?;
             }
-            super::merge::rebuild(&tx)?;
-            crate::identity::index::rebuild(&tx)?;
-            crate::archive::refresh_all(&tx)?;
+            // Going through the whole library again takes seconds on a
+            // phone: only when its rows changed since the last time.
+            if !store::derived_current(&tx)? {
+                super::merge::rebuild(&tx)?;
+                crate::identity::index::rebuild(&tx)?;
+                crate::archive::refresh_all(&tx)?;
+                store::set_derived_current(&tx)?;
+            }
             tx.commit()?;
             Ok(dropped)
         })
@@ -554,6 +559,17 @@ fn note_broken(kind: &str, id: &str, fields: &[(&str, &str)]) -> bool {
     true
 }
 
+/// Whether the server has exactly as many of `kind` as this library does here.
+async fn same_count(ctx: &Ctx, section_id: &str, kind: ItemKind) -> AppResult<bool> {
+    if !ctx.source.exact_counts() {
+        return Ok(false);
+    }
+    let there = ctx.source.count(section_id, kind).await?;
+    let src = ctx.src.clone();
+    let here = ctx.db.read_async(move |c| store::count_in(c, kind, &src)).await?;
+    Ok(there == here)
+}
+
 /// Returns `None` when cancelled.
 async fn incremental_pass(ctx: &Ctx, section_id: &str, since: i64, gen_: i64) -> AppResult<Option<(u64, u64)>> {
     ctx.progress(SyncPhase::Incremental, 0, 0);
@@ -589,8 +605,18 @@ async fn incremental_pass(ctx: &Ctx, section_id: &str, since: i64, gen_: i64) ->
         if ctx.cancelled() {
             return Ok(None);
         }
+        // What was added is in here by now, so the same number on both
+        // sides means nothing was removed. One small question instead of
+        // every id, which for a big library is most of what a sync
+        // downloads. The weekly full sync still compares every item.
+        if same_count(ctx, section_id, kind).await? {
+            continue;
+        }
         let ids: HashSet<String> = ctx.source.all_ids(section_id, kind).await?.into_iter().collect();
         keep.push((kind, ids));
+    }
+    if keep.is_empty() {
+        return Ok(Some((changed, 0)));
     }
     let src = ctx.src.clone();
     let deleted = ctx

@@ -15,6 +15,7 @@ import { toast } from "../stores/toasts";
 import { SheetFrame, tap } from "./bits";
 import { routeLine, useAudioRoute, useWatchRoute } from "./audioRoute";
 import { phone } from "./phoneUi";
+import { SessionDeviceRow } from "./SessionSheet";
 
 const KIND_ICON: Record<PlayerKind, typeof Speaker> = {
   computer: Laptop,
@@ -112,6 +113,7 @@ export function DeviceSheet() {
           </div>
         )}
       </div>
+      <SessionDeviceRow />
       <ul className="ph-rows" aria-label="Other places to play">
         {remote && (
           <DeviceRow name="This phone" line="Play here" Icon={Smartphone} busy={busy === null} onPick={() => void returnHere()} />
@@ -120,7 +122,7 @@ export function DeviceSheet() {
           <DeviceRow
             key={p.id}
             name={p.name}
-            line={p.unsupported ?? (p.playing ? playingLine(p.playing) : p.via === "platter" ? "Platter · picks up where you are" : VIA_LINE[p.via])}
+            line={p.unsupported ?? (p.playing ? playingLine(p.playing) : p.via === "platter" ? "Platter · picks up where you are" : p.via === "dlna" ? p.product : VIA_LINE[p.via])}
             Icon={p.via === "cast" ? Cast : KIND_ICON[p.kind]}
             busy={busy === p.id}
             disabled={!!p.unsupported || p.unreachable}

@@ -53,13 +53,13 @@ pub fn prepare(c: &Connection, source: &str, parsed: Parsed, ranks: HashMap<Stri
         if by_key.contains_key(&k) {
             continue;
         }
-        let o = m.find(s)?;
+        let o = m.find_released(s)?;
         by_key.insert(k.clone(), songs.len());
         songs.push((k, s.clone(), o));
     }
     let mut albums_found = Vec::new();
     for a in parsed.albums.iter().flatten() {
-        albums_found.push(album_found(c, &a.artist, &a.album)?);
+        albums_found.push(album_found(c, &a.artist, &a.also, &a.album)?);
     }
     let mut plays = Vec::with_capacity(parsed.plays.len());
     let mut kept = SamePlays::default();
@@ -94,7 +94,7 @@ pub fn prepare(c: &Connection, source: &str, parsed: Parsed, ranks: HashMap<Stri
 pub fn play_id(source: &str, ended_at: i64, s: &SongIn) -> String {
     let t = fold::fold_title(&s.title);
     let when = if has_seconds(ended_at) { format!("{}s", ended_at.div_euclid(1000)) } else { ended_at.div_euclid(60_000).to_string() };
-    format!("{source}:{when}:{}:{}", fold::fold_artist(&s.artist), t.title)
+    format!("{source}:{when}:{}:{}", fold::fold_artist_as_written(&s.artist), t.title)
 }
 
 /// The short history logs the minute a play ended; the extended one the
@@ -161,6 +161,16 @@ fn imported_already(c: &Connection, artist: &str, title: &str, end: i64, ms: u64
     Ok(false)
 }
 
+/// The other artists as stored: a JSON list, or nothing for none.
+fn also_json(also: &[String]) -> Option<String> {
+    if also.is_empty() { None } else { serde_json::to_string(also).ok() }
+}
+
+/// [`also_json`] read back.
+pub(crate) fn also_of(raw: Option<String>) -> Vec<String> {
+    raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
 pub(crate) fn name_key(name: &str) -> String {
     fold::fold_text(name.trim())
 }
@@ -174,12 +184,12 @@ pub fn write(c: &mut Connection, source: &str, file_name: Option<&str>, p: Prepa
     {
         let mut up = tx.prepare_cached(
             "INSERT INTO import_songs (source, song_key, artist, title, album, duration_ms, isrc, service_id, artist_fold, title_fold,
-                                       status, track_id, tier, confidence, candidates, matched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                                       status, track_id, tier, confidence, candidates, matched_at, also)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?18)
              ON CONFLICT (source, song_key) DO UPDATE SET
                  artist = excluded.artist, title = excluded.title, album = excluded.album,
                  duration_ms = coalesce(excluded.duration_ms, duration_ms), isrc = coalesce(excluded.isrc, isrc),
-                 service_id = coalesce(excluded.service_id, service_id),
+                 service_id = coalesce(excluded.service_id, service_id), also = coalesce(excluded.also, also),
                  status = CASE WHEN reviewed = 1 THEN status ELSE excluded.status END,
                  track_id = CASE WHEN reviewed = 1 THEN track_id ELSE excluded.track_id END,
                  tier = CASE WHEN reviewed = 1 THEN tier ELSE excluded.tier END,
@@ -212,6 +222,7 @@ pub fn write(c: &mut Connection, source: &str, file_name: Option<&str>, p: Prepa
                     // it didn't arrive. A file says so by when it was brought.
                     o.track_id.as_ref().filter(|_| source != super::account::SOURCE).map(|_| now_ms),
                     o.track_id.as_ref().map(|_| now_ms),
+                    also_json(&s.also),
                 ],
                 |r| r.get(0),
             )?;
@@ -265,10 +276,10 @@ pub fn write(c: &mut Connection, source: &str, file_name: Option<&str>, p: Prepa
     if let Some(albums) = &p.parsed.albums {
         tx.execute("DELETE FROM import_albums WHERE source = ?1", [source])?;
         let mut ins = tx.prepare_cached(
-            "INSERT OR REPLACE INTO import_albums (source, artist_fold, album_fold, artist, album, found) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO import_albums (source, artist_fold, album_fold, artist, album, found, also) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         for (a, found) in albums.iter().zip(&p.albums_found) {
-            ins.execute(params![source, fold::fold_artist(&a.artist), fold::fold_album(&a.album), a.artist, a.album, *found as i64])?;
+            ins.execute(params![source, fold::fold_artist_as_written(&a.artist), fold::fold_album(&a.album), a.artist, a.album, *found as i64, also_json(&a.also)])?;
         }
     }
 

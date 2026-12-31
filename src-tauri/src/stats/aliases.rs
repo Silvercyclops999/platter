@@ -1,10 +1,12 @@
 //! One artist under two names. An artist who renamed can sit in Plex as two
 //! artists, and plays are counted by name, so stats would list them twice.
 //! Two names count as one artist when their library artists share a
-//! MusicBrainz artist id (Plex's `mbid://` guid, stored at sync), or when the
+//! MusicBrainz artist id (Plex's `mbid://` guid, stored at sync), when it's a
+//! changed name the app knows (`identity::fold::RENAMED`), or when the
 //! user said so with "Same artist as..." (kept in the sync store's
 //! `artistAliases` namespace, keyed by the artist's stats key, the lower-case
-//! name). Their plays add up, and the list shows the name played most.
+//! name). Their plays add up, and the list shows the name played most. The
+//! library shows them as one artist too (`db::merge`).
 //!
 //! Joining by MusicBrainz id can be switched off (`artistAliasesAuto`), and
 //! one pair it joined can be kept apart ("Not the same artist", an entry in
@@ -162,9 +164,6 @@ fn by_mbid(c: &Connection, apart: &HashSet<(String, String)>) -> AppResult<Vec<V
             })
             .or_insert(Some(mbid));
     }
-    if by_name.is_empty() {
-        return Ok(Vec::new());
-    }
     let mut st = c.prepare_cached(
         "SELECT s.artist_key, a.mbid FROM stats_artist s LEFT JOIN artists a ON a.id = s.artist_id AND a.mbid <> ''
          ORDER BY s.plays DESC, s.artist_key",
@@ -173,7 +172,9 @@ fn by_mbid(c: &Connection, apart: &HashSet<(String, String)>) -> AppResult<Vec<V
     let mut members: HashMap<String, Vec<String>> = HashMap::new();
     for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))? {
         let (key, mbid) = row?;
-        let Some(mbid) = mbid.or_else(|| by_name.get(&key).cloned().flatten()) else { continue };
+        // A changed name the app knows needs no id.
+        let known = renamed(&key).map(str::to_string);
+        let Some(mbid) = known.or(mbid).or_else(|| by_name.get(&key).cloned().flatten()) else { continue };
         if !members.contains_key(&mbid) {
             ids.push(mbid.clone());
         }
@@ -202,6 +203,64 @@ fn apart_pairs(manual: &[(String, ArtistAlias)]) -> HashSet<(String, String)> {
         .collect()
 }
 
+/// What says two artist names are one artist, for the library
+/// (`db::merge`): the same rules stats count by.
+pub struct Names {
+    auto: bool,
+    apart: HashSet<(String, String)>,
+    /// Lower-case name → the names joined to it by hand.
+    by_hand: HashMap<String, String>,
+}
+
+/// What a key two artists share by hand starts with ([`Names::keys`]).
+pub const BY_HAND: &str = "hand:";
+
+impl Names {
+    pub fn load(c: &Connection) -> AppResult<Self> {
+        let m = manual(c)?;
+        let mut parent: HashMap<String, String> = HashMap::new();
+        for (key, a) in &m {
+            if !a.apart && !a.same_as.is_empty() && a.same_as != *key {
+                union(&mut parent, key, &a.same_as);
+            }
+        }
+        let keys: Vec<String> = parent.keys().cloned().collect();
+        let by_hand = keys.into_iter().map(|k| { let g = find(&mut parent, &k); (k, g) }).collect();
+        Ok(Self { auto: auto_on(c), apart: apart_pairs(&m), by_hand })
+    }
+
+    /// Nothing here joins any names (MusicBrainz ids aside).
+    pub fn is_empty(&self) -> bool {
+        !self.auto && self.by_hand.is_empty()
+    }
+
+    /// What an artist shares with its other names.
+    pub fn keys(&self, name: &str, mbid: Option<&str>) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(g) = self.by_hand.get(name) {
+            out.push(format!("{BY_HAND}{g}"));
+        }
+        if self.auto {
+            out.extend(mbid.map(|m| format!("mbid:{}", m.to_ascii_lowercase())));
+            out.extend(renamed(name).map(|n| format!("name:{n}")));
+        }
+        out
+    }
+
+    /// Kept apart by hand.
+    pub fn apart(&self, a: &str, b: &str) -> bool {
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        self.apart.contains(&(lo.to_string(), hi.to_string()))
+    }
+}
+
+/// The one name both names of an artist who changed theirs go by
+/// (`identity::fold::RENAMED`), for either of them.
+fn renamed(name: &str) -> Option<&'static str> {
+    let f = crate::identity::fold::fold_artist_as_written(name);
+    crate::identity::fold::RENAMED.iter().find(|(a, b)| f == *a || f == *b).map(|(_, b)| *b)
+}
+
 /// Names joined because they share a MusicBrainz id, as Settings lists
 /// them (each with the name played most). Empty while that's switched off.
 pub fn auto_pairs(c: &Connection) -> AppResult<Vec<AutoPair>> {
@@ -217,6 +276,17 @@ pub fn auto_pairs(c: &Connection) -> AppResult<Vec<AutoPair>> {
         let top = &g[0];
         for k in &g[1..] {
             out.push(AutoPair { key: k.clone(), name: name(k), same_as: top.clone(), same_as_name: name(top) });
+        }
+    }
+    // Joined in the library, with no plays under one of the names yet.
+    let counted = groups(c)?;
+    let mut st = c.prepare_cached("SELECT a.title, b.title FROM artist_shown s JOIN artists a ON a.id = s.id JOIN artists b ON b.id = s.shown ORDER BY a.title")?;
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (a, b) = row?;
+        let (k, top) = (a.to_lowercase(), b.to_lowercase());
+        let listed = counted.get(&k).is_some_and(|g| counted.get(&top) == Some(g)) || out.iter().any(|p| p.key == k);
+        if k != top && !listed {
+            out.push(AutoPair { key: k, name: a, same_as: top, same_as_name: b });
         }
     }
     Ok(out)
@@ -486,6 +556,7 @@ pub async fn artist_aliases(aliases: tauri::State<'_, Aliases>) -> AppResult<Vec
 #[tauri::command]
 pub async fn artist_alias_set(
     aliases: tauri::State<'_, Aliases>,
+    db: tauri::State<'_, crate::db::DbHandle>,
     key: String,
     name: Option<String>,
     same_as: Option<String>,
@@ -493,16 +564,19 @@ pub async fn artist_alias_set(
     on: bool,
 ) -> AppResult<Vec<AliasRow>> {
     let a = aliases.inner().clone();
-    tokio::task::spawn_blocking(move || {
+    let rows = tokio::task::spawn_blocking(move || {
         a.set(&key, name.as_deref().unwrap_or(""), same_as.as_deref().unwrap_or(""), same_as_name.as_deref().unwrap_or(""), on)
     })
     .await
-    .map_err(|e| AppError::Internal(e.to_string()))?
+    .map_err(|e| AppError::Internal(e.to_string()))??;
+    rejoin(&db).await;
+    Ok(rows)
 }
 
 #[tauri::command]
 pub async fn artist_alias_apart(
     aliases: tauri::State<'_, Aliases>,
+    db: tauri::State<'_, crate::db::DbHandle>,
     key: String,
     name: Option<String>,
     other: String,
@@ -510,9 +584,24 @@ pub async fn artist_alias_apart(
     on: bool,
 ) -> AppResult<Vec<AliasRow>> {
     let a = aliases.inner().clone();
-    tokio::task::spawn_blocking(move || a.apart(&key, name.as_deref().unwrap_or(""), &other, other_name.as_deref().unwrap_or(""), on))
+    let rows = tokio::task::spawn_blocking(move || a.apart(&key, name.as_deref().unwrap_or(""), &other, other_name.as_deref().unwrap_or(""), on))
         .await
-        .map_err(|e| AppError::Internal(e.to_string()))?
+        .map_err(|e| AppError::Internal(e.to_string()))??;
+    rejoin(&db).await;
+    Ok(rows)
+}
+
+/// The library shows the artists joined (or kept apart) from now on, not
+/// from its next sync.
+pub(crate) async fn rejoin(db: &crate::db::DbHandle) {
+    match db.write_async(crate::db::merge::rejoin_artists).await {
+        Ok(_) => {
+            if let Some(ev) = db.events() {
+                ev.library_changed();
+            }
+        }
+        Err(e) => tracing::warn!("artists not joined: {e}"),
+    }
 }
 
 /// Names joined because they share a MusicBrainz id.

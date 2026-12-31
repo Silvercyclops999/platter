@@ -132,7 +132,7 @@ fn items_by_keys(c: &Connection, keys: &[(String, String)]) -> AppResult<Vec<Hom
         };
         out.extend(item);
     }
-    Ok(out)
+    super::merge::show_joined_items(c, out)
 }
 
 /// Recently played albums, artists and playlists.
@@ -151,7 +151,7 @@ pub fn top_artists(c: &Connection, limit: usize) -> AppResult<Vec<Artist>> {
              FROM artists ar WHERE ar.view_count > 0
              ORDER BY plays DESC, ar.sort_title COLLATE NOCASE LIMIT ?1",
         )?;
-        return Ok(st.query_map([limit as i64], row_artist)?.collect::<Result<Vec<_>, _>>()?);
+        return super::merge::show_joined(c, st.query_map([limit as i64], row_artist)?.collect::<Result<Vec<_>, _>>()?);
     }
     let mut st = c.prepare_cached(
         "SELECT ar.id, ar.title, ar.sort_title, ar.thumb, ar.art,
@@ -162,7 +162,12 @@ pub fn top_artists(c: &Connection, limit: usize) -> AppResult<Vec<Artist>> {
                            AND (o.view_count > ar.view_count OR (o.view_count = ar.view_count AND o.id < ar.id)))
          ORDER BY plays DESC, ar.sort_title COLLATE NOCASE LIMIT ?1",
     )?;
-    Ok(st.query_map([limit as i64], row_artist)?.collect::<Result<Vec<_>, _>>()?)
+    super::merge::show_joined(c, st.query_map([limit as i64], row_artist)?.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// One library artist.
+pub fn artist(c: &Connection, id: &str) -> AppResult<Option<Artist>> {
+    Ok(c.query_row(&format!("SELECT {ARTIST_COLS} FROM artists ar WHERE ar.id = ?1"), [id], row_artist).optional()?)
 }
 
 /// Playlists, most recently played here first, then by title.
@@ -535,25 +540,36 @@ fn unhidden(tracks: Vec<Track>, page_id: &str, hidden: Option<&HiddenSet>) -> Ve
 /// An artist's own albums in the page's order (albums, then EPs and the
 /// other sections; newest first in each), at most `limit`.
 pub fn artist_albums(c: &Connection, id: &str, limit: usize) -> AppResult<Vec<Album>> {
+    let ids = serde_json::to_string(&super::merge::names_of(c, id)?).map_err(|e| AppError::Internal(e.to_string()))?;
     let mut st = c.prepare_cached(&format!(
-        "SELECT {ALBUM_COLS} FROM albums al WHERE al.artist_id = ?1
+        "SELECT {ALBUM_COLS} FROM albums al WHERE al.artist_id IN (SELECT value FROM json_each(?1))
          ORDER BY al.section_rank, al.year IS NULL, al.year DESC, al.added_at DESC LIMIT ?2"
     ))?;
-    Ok(st.query_map(params![id, limit as i64], row_album)?.collect::<Result<Vec<_>, _>>()?)
+    Ok(st.query_map(params![ids, limit as i64], row_album)?.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// [`artist_page_by`] leaving hidden songs and artists out of Popular.
+/// [`artist_page_by`] leaving hidden songs and artists out of Popular. An
+/// artist under two names in one library has the music of both.
 pub fn artist_page_with(c: &Connection, id: &str, source: PopularSource, hidden: Option<&HiddenSet>) -> AppResult<ArtistPage> {
     if let Some(key) = popular::credit_key(id) {
         return credited_page(c, id, key, source, hidden);
     }
-    let artist = c
-        .query_row(&format!("SELECT {ARTIST_COLS} FROM artists ar WHERE ar.id = ?1"), [id], row_artist)
-        .optional()?
-        .ok_or_else(|| AppError::NotFound(format!("artist {id}")))?;
-    let mut st = c.prepare_cached(&format!("SELECT {TRACK_COLS} FROM tracks t WHERE t.artist_id = ?1 ORDER BY t.pk"))?;
-    let own = st.query_map([id], row_track)?.collect::<Result<Vec<_>, _>>()?;
-    let credited = popular::credited_tracks(c, &artist.title, Some(id))?;
+    let artist = artist(c, id)?.ok_or_else(|| AppError::NotFound(format!("artist {id}")))?;
+    let ids = super::merge::names_of(c, id)?;
+    let mut own = Vec::new();
+    let mut credited: Vec<Track> = Vec::new();
+    {
+        let mut st = c.prepare_cached(&format!("SELECT {TRACK_COLS} FROM tracks t WHERE t.artist_id = ?1 ORDER BY t.pk"))?;
+        for one in &ids {
+            own.extend(st.query_map([one], row_track)?.collect::<Result<Vec<_>, _>>()?);
+            let title = if one == id { artist.title.clone() } else { self::artist(c, one)?.map(|a| a.title).unwrap_or_default() };
+            for t in popular::credited_tracks(c, &title, Some(one))? {
+                if !ids.contains(&t.artist_id) && credited.iter().all(|x| x.id != t.id) {
+                    credited.push(t);
+                }
+            }
+        }
+    }
     let appears_on = appears_on(c, &credited)?;
     let global = global_for(c, id, source)?;
     let every: Vec<Track> = own.into_iter().chain(credited).collect();
@@ -565,7 +581,15 @@ pub fn artist_page_with(c: &Connection, id: &str, source: PopularSource, hidden:
             "SELECT {ALBUM_COLS} FROM albums al WHERE al.artist_id = ?1
              ORDER BY al.section_rank, al.year IS NULL, al.year DESC, al.added_at DESC"
         ))?;
-        st.query_map([id], row_album)?.collect::<Result<Vec<_>, _>>()?
+        let mut all = Vec::new();
+        for one in &ids {
+            all.extend(st.query_map([one], row_album)?.collect::<Result<Vec<_>, _>>()?);
+        }
+        if ids.len() > 1 {
+            // Each section newest first, as one artist's are.
+            all.sort_by_key(|a: &Album| (a.year.is_none(), std::cmp::Reverse(a.year), std::cmp::Reverse(a.added_at)));
+        }
+        all
     };
     let sections = SECTION_ORDER
         .iter()
@@ -574,8 +598,10 @@ pub fn artist_page_with(c: &Connection, id: &str, source: PopularSource, hidden:
             (!albums.is_empty()).then_some(ArtistSection { section: *s, albums, custom: None })
         })
         .collect();
-    let plays: i64 =
-        c.query_row("SELECT COALESCE(sum(view_count), 0) FROM tracks WHERE artist_id = ?1", [id], |r| r.get(0))?;
+    let mut plays: i64 = 0;
+    for one in &ids {
+        plays += c.query_row("SELECT COALESCE(sum(view_count), 0) FROM tracks WHERE artist_id = ?1", [one], |r| r.get::<_, i64>(0))?;
+    }
     let (about, similar_names): (Option<String>, String) =
         c.query_row("SELECT summary, similar FROM artists WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let about = about.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());

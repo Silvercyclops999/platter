@@ -170,14 +170,28 @@ impl Social {
         panel
     }
 
+    /// The artists followed, as the library shows them.
     pub fn follows(&self) -> AppResult<Vec<FollowedArtist>> {
-        self.inner.follows.list()
+        Ok(follows::as_shown(&self.inner.db, self.inner.follows.list()?))
+    }
+
+    /// The id the follow list has this artist under.
+    fn followed_as(&self, id: &str) -> AppResult<String> {
+        Ok(follows::followed_as(&self.inner.db, &self.inner.follows.list()?, id))
     }
 
     /// Follow or unfollow an artist; tells the UI and refreshes the badge.
     pub fn set_follow(&self, id: String, title: String, thumb: Option<String>, on: bool) -> AppResult<Vec<FollowedArtist>> {
-        let artist = FollowedArtist { id, title, thumb, followed_at: self.now(), just_show: false, mbid: None };
-        let all = follows::set_follow(self.inner.follows.as_ref(), artist, on)?;
+        // Off takes every name of theirs off.
+        loop {
+            let artist =
+                FollowedArtist { id: self.followed_as(&id)?, title: title.clone(), thumb: thumb.clone(), followed_at: self.now(), just_show: false, mbid: None };
+            let n = self.inner.follows.list()?.len();
+            if follows::set_follow(self.inner.follows.as_ref(), artist, on)?.len() == n || on {
+                break;
+            }
+        }
+        let all = self.follows()?;
         self.inner.events.emit(EVENT_FOLLOWS, serde_json::to_value(&all).unwrap_or_default());
         self.badge();
         Ok(all)
@@ -185,6 +199,7 @@ impl Social {
 
     /// Follow an artist known for certain ([`follows::follow_sure`]).
     pub fn follow_sure(&self, artist: FollowedArtist) -> AppResult<bool> {
+        let artist = FollowedArtist { id: self.followed_as(&artist.id)?, ..artist };
         let took = follows::follow_sure(self.inner.follows.as_ref(), artist)?;
         self.inner.events.emit(EVENT_FOLLOWS, serde_json::to_value(self.follows()?).unwrap_or_default());
         self.badge();
@@ -193,7 +208,8 @@ impl Social {
 
     /// Get a followed artist's new albums, or just show them.
     pub fn set_just_show(&self, id: &str, just_show: bool) -> AppResult<Vec<FollowedArtist>> {
-        let all = follows::set_just_show(self.inner.follows.as_ref(), id, just_show)?;
+        follows::set_just_show(self.inner.follows.as_ref(), &self.followed_as(id)?, just_show)?;
+        let all = self.follows()?;
         self.inner.events.emit(EVENT_FOLLOWS, serde_json::to_value(&all).unwrap_or_default());
         Ok(all)
     }

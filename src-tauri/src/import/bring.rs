@@ -39,12 +39,13 @@ use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::matching::{Matcher, Status, album_found, tier_name};
+use super::matching::{Matcher, Status, album_found, library_has, tier_name};
+use super::store::also_of;
 use super::{SongIn, files, leaving, played, sources, store};
 use crate::db::DbHandle;
 use crate::db::merge::Rank;
 use crate::error::{AppError, AppResult};
-use crate::identity::fold::{fold_album, fold_artist};
+use crate::identity::fold::{filed_under, fold_album, fold_artist, fold_artist_as_written};
 use crate::lidarr::waves::QueuedGet;
 
 /// Where step 1 says to request a file: a streaming service's privacy page
@@ -52,6 +53,9 @@ use crate::lidarr::waves::QueuedGet;
 /// app that connects an account. The page opens these and no others.
 pub const REQUEST_PAGES: [&str; 3] = ["https://www.spotify.com/account/privacy/", "https://takeout.google.com/", "https://developer.spotify.com/dashboard/create"];
 
+/// What the page says for an album by an artist whose files are left alone
+/// when the library has some of it.
+pub const HAVE: &str = "Your library has music from this album already, so it's left alone.";
 /// What the page says for an album nothing could be found for.
 pub const NOT_FOUND: &str = "Lidarr couldn't find it";
 /// How often the watcher looks for arrivals and albums to pick while Platter is open.
@@ -93,7 +97,7 @@ pub fn list_target(source: &str, name_key: &str) -> String {
 
 /// The key an album is kept under: folded artist and title.
 pub fn album_key(artist: &str, album: &str) -> String {
-    format!("{}\u{1f}{}", fold_artist(artist), fold_album(album))
+    format!("{}\u{1f}{}", fold_artist_as_written(artist), fold_album(album))
 }
 
 // ------------------------------------------------------------------ step 1
@@ -416,7 +420,7 @@ const LISTS: &str = concat!(
 );
 /// Their saved albums, as for likes.
 const SAVED: &str = concat!(
-    "(SELECT x.source, x.artist, x.album, x.artist_fold, x.album_fold, x.found FROM import_albums x
+    "(SELECT x.source, x.artist, x.album, x.artist_fold, x.album_fold, x.found, x.also FROM import_albums x
                       WHERE x.source IN ",
     brought_sql!(),
     " AND NOT (x.source = 'streaming'
@@ -478,11 +482,11 @@ pub fn summary(c: &Connection) -> AppResult<Summary> {
         }
     }
     s.playlists = c.query_row(&format!("SELECT count(*) FROM {LISTS}"), [], |r| r.get::<_, i64>(0))? as u64;
-    let mut st = c.prepare_cached(&format!("SELECT min(artist), min(album), max(found) FROM {SAVED} GROUP BY artist_fold, album_fold"))?;
-    for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)))? {
-        let (artist, album, found) = r?;
+    let mut st = c.prepare_cached(&format!("SELECT min(artist), min(album), max(found), max(also) FROM {SAVED} GROUP BY artist_fold, album_fold"))?;
+    for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get(3)?)))? {
+        let (artist, album, found, also) = r?;
         s.saved.total += 1;
-        s.saved.found += (found || album_found(c, &artist, &album)?) as u64;
+        s.saved.found += (found || album_found(c, &artist, &also_of(also), &album)?) as u64;
     }
     (s.plays, s.plays_since) =
         c.query_row("SELECT count(*), min(played_at) FROM imported_plays WHERE source = 'file'", [], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?;
@@ -829,7 +833,7 @@ pub fn mark_gone(c: &Connection, target: &str) -> AppResult<()> {
 pub fn rematch(c: &mut Connection, ranks: HashMap<String, Rank>, now_ms: i64) -> AppResult<usize> {
     let rows: Vec<(i64, SongIn)> = {
         let mut st = c.prepare_cached(&format!(
-            "SELECT id, artist, title, album, duration_ms, isrc FROM import_songs s
+            "SELECT id, artist, title, album, duration_ms, isrc, also FROM import_songs s
              WHERE source IN {BROUGHT} AND status = 'missing' AND reviewed = 0"
         ))?;
         st.query_map([], |r| {
@@ -842,6 +846,7 @@ pub fn rematch(c: &mut Connection, ranks: HashMap<String, Rank>, now_ms: i64) ->
                     duration_ms: r.get::<_, Option<i64>>(4)?.map(|d| d.max(0) as u64),
                     isrc: r.get(5)?,
                     service_id: None,
+                    also: also_of(r.get(6)?),
                 },
             ))
         })?
@@ -854,7 +859,7 @@ pub fn rematch(c: &mut Connection, ranks: HashMap<String, Rank>, now_ms: i64) ->
     {
         let mut m = Matcher::new(c, ranks);
         for (id, s) in &rows {
-            let o = m.find(s)?;
+            let o = m.find_released(s)?;
             if o.status != Status::Missing {
                 found.push((*id, o));
             }
@@ -948,12 +953,15 @@ pub enum Group {
 pub enum Why {
     Protected,
     Blocked,
+    /// By an artist whose own files Platter leaves alone, and the library
+    /// has the album ([`LeftOut::kept`]).
+    Have,
 }
 
 impl Why {
     fn group(self) -> Group {
         match self {
-            Why::Protected => Group::Protected,
+            Why::Protected | Why::Have => Group::Protected,
             Why::Blocked => Group::Blocked,
         }
     }
@@ -962,6 +970,7 @@ impl Why {
         match self {
             Why::Protected => "protected",
             Why::Blocked => "blocked",
+            Why::Have => "have",
         }
     }
 }
@@ -978,8 +987,30 @@ pub struct LeftOut {
     pub names: BTreeMap<String, Why>,
     /// By MusicBrainz artist id.
     pub mbids: BTreeMap<String, Why>,
-    /// Release groups of the Protected artists.
+    /// Release groups the library has by the Protected artists.
     pub groups: BTreeSet<String>,
+    /// Every Protected artist's folded name, by folded name and by id, those
+    /// Lidarr keeps in a folder of their own too (`ArtistMode::beside`). What
+    /// the library has nothing of by the latter may come in there; an album
+    /// it has any of never does, by hand either.
+    pub kept: BTreeMap<String, String>,
+}
+
+/// The artists on Lidarr's import list exclusions, without those `beside`:
+/// their exclusion keeps Lidarr's own lists off them, and Lidarr has them.
+pub async fn blocked(lidarr: &crate::lidarr::Lidarr) -> AppResult<Vec<crate::lidarr::api::Exclusion>> {
+    let mut all = lidarr.excluded().await?;
+    if !all.is_empty() {
+        match lidarr.modes_now().await {
+            Ok(modes) => all.retain(|e| {
+                !modes.iter().any(|m| m.beside && m.mbid.as_deref().is_some_and(|x| x.trim().eq_ignore_ascii_case(e.foreign_id.trim())))
+            }),
+            // Not known who has a folder of their own: everyone on the list
+            // stays left out.
+            Err(e) => tracing::info!("artist folders not read: {}", e.message()),
+        }
+    }
+    Ok(all)
 }
 
 impl LeftOut {
@@ -994,11 +1025,57 @@ impl LeftOut {
         put(&mut self.mbids, mbid.unwrap_or_default().trim().to_ascii_lowercase());
     }
 
+    pub(super) fn add_kept(&mut self, modes: &[crate::lidarr::modes::ArtistMode]) {
+        for m in modes.iter().filter(|m| m.protected()) {
+            let name = fold_artist(&m.name);
+            self.kept.insert(name.clone(), name.clone());
+            self.kept.extend(m.mbid.as_deref().map(|x| (x.trim().to_ascii_lowercase(), name)));
+            self.groups.extend(m.release_groups.iter().map(|g| g.trim().to_ascii_lowercase()));
+        }
+        self.kept.remove("");
+    }
+
+    /// Those of these artists (names, and MusicBrainz ids) whose own files
+    /// are left alone ([`LeftOut::kept`]), by folded name.
+    fn kept_among<'a>(&self, names: impl IntoIterator<Item = &'a str>, ids: &[String]) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        if self.kept.is_empty() {
+            return out;
+        }
+        for n in names {
+            let a = fold_artist(n);
+            out.extend(self.kept.get(&a).or_else(|| self.kept.get(filed_under(&a)?)).map(String::as_str));
+        }
+        out.extend(ids.iter().filter_map(|i| self.kept.get(&i.trim().to_ascii_lowercase())).map(String::as_str));
+        out
+    }
+
+    /// Whether an album is by an artist whose own files are left alone, alone
+    /// or with others, and the library has something of it under any of
+    /// `titles`: then it's never asked for.
+    fn has_already(&self, c: &Connection, artist: &str, also: &[String], ids: &[String], titles: &[&str]) -> AppResult<bool> {
+        let names = || std::iter::once(artist).chain(also.iter().map(String::as_str));
+        let kept = self.kept_among(names(), ids);
+        if kept.is_empty() {
+            return Ok(false);
+        }
+        for t in titles {
+            if library_has(c, names().chain(kept.iter().copied()), t)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Read from Lidarr now.
     pub async fn read(lidarr: &crate::lidarr::Lidarr) -> AppResult<LeftOut> {
         let mut out = LeftOut::default();
-        for m in lidarr.modes_now().await? {
-            let why = if m.excluded {
+        let modes = lidarr.modes_now().await?;
+        out.add_kept(&modes);
+        for m in modes {
+            let why = if m.beside {
+                continue;
+            } else if m.excluded {
                 Why::Blocked
             } else if m.protected() {
                 Why::Protected
@@ -1006,9 +1083,8 @@ impl LeftOut {
                 continue;
             };
             out.add(&m.name, m.mbid.as_deref(), why);
-            out.groups.extend(m.release_groups.iter().map(|g| g.trim().to_ascii_lowercase()));
         }
-        for e in lidarr.excluded().await? {
+        for e in blocked(lidarr).await? {
             out.add(&e.artist_name, Some(&e.foreign_id), Why::Blocked);
         }
         Ok(out)
@@ -1018,7 +1094,7 @@ impl LeftOut {
     /// protected artist's is theirs to ask for, a blocked one's never.
     pub fn by_hand(&self) -> LeftOut {
         let blocked = |m: &BTreeMap<String, Why>| m.iter().filter(|(_, w)| **w == Why::Blocked).map(|(k, w)| (k.clone(), *w)).collect();
-        LeftOut { names: blocked(&self.names), mbids: blocked(&self.mbids), groups: BTreeSet::new() }
+        LeftOut { names: blocked(&self.names), mbids: blocked(&self.mbids), groups: self.groups.clone(), kept: self.kept.clone() }
     }
 
     /// Whether an album waiting on the queue is to be left out. One queued
@@ -1031,15 +1107,29 @@ impl LeftOut {
         if q.by_hand { find(&self.by_hand()) } else { find(self) }
     }
 
+    /// Whether the library has something of an album on the queue by now, by
+    /// an artist whose own files are left alone ([`LeftOut::queued`] doesn't
+    /// look there).
+    pub fn queued_have(&self, c: &Connection, q: &QueuedGet) -> AppResult<bool> {
+        if q.artist_mbid.is_some() || q.artist_id.is_some() {
+            return Ok(false);
+        }
+        self.has_already(c, &q.artist, &[], &q.credits, &[&q.title])
+    }
+
     pub fn by_name(&self, artist: &str) -> Option<Why> {
-        self.names.get(&fold_artist(artist)).copied()
+        let a = fold_artist(artist);
+        self.names.get(&a).or_else(|| self.names.get(filed_under(&a)?)).copied()
     }
 
     pub fn by_id<'a>(&self, release_group: &str, artists: impl IntoIterator<Item = &'a str>) -> Option<Why> {
-        artists
-            .into_iter()
-            .find_map(|m| self.mbids.get(&m.trim().to_ascii_lowercase()).copied())
-            .or_else(|| self.groups.contains(&release_group.trim().to_ascii_lowercase()).then_some(Why::Protected))
+        let ids: Vec<String> = artists.into_iter().map(|m| m.trim().to_ascii_lowercase()).collect();
+        let rg = release_group.trim().to_ascii_lowercase();
+        // An album can be on the exclusion list by itself.
+        if let Some(why) = ids.iter().chain([&rg]).find_map(|m| self.mbids.get(m).copied()) {
+            return Some(why);
+        }
+        self.groups.contains(&rg).then_some(Why::Have)
     }
 }
 
@@ -1083,6 +1173,9 @@ pub struct BringAlbum {
     /// Asked for by name, not with the rest.
     #[serde(skip)]
     by_hand: bool,
+    /// The other artists it or its songs are credited to.
+    #[serde(skip)]
+    also: Vec<String>,
 }
 
 impl BringAlbum {
@@ -1102,7 +1195,22 @@ impl BringAlbum {
             held: false,
             taken_off: false,
             by_hand: false,
+            also: Vec::new(),
         }
+    }
+
+    fn credit(&mut self, also: Option<String>) {
+        for a in also_of(also) {
+            if !self.also.contains(&a) {
+                self.also.push(a);
+            }
+        }
+    }
+
+    /// By an artist whose files are left alone, and the library has some of
+    /// it: never asked for, not by name either.
+    fn have(&self) -> bool {
+        self.group == Group::Protected && self.reason.as_deref() == Some(HAVE)
     }
 
     /// Wanted for one song only.
@@ -1130,14 +1238,15 @@ const ASKED_BY_HAND: &str = "askedByHand";
 pub fn albums(c: &Connection, left: &LeftOut) -> AppResult<Vec<BringAlbum>> {
     let mut by_key: HashMap<String, BringAlbum> = HashMap::new();
     let mut st = c.prepare_cached(&format!(
-        "SELECT s.artist, s.album, max(EXISTS (SELECT 1 FROM {LIKES} l WHERE l.song_id = s.id)) FROM import_songs s
+        "SELECT s.artist, s.album, max(EXISTS (SELECT 1 FROM {LIKES} l WHERE l.song_id = s.id)), max(s.also) FROM import_songs s
          WHERE s.source IN {BROUGHT} AND s.status = 'missing' AND trim(coalesce(s.album, '')) <> '' AND {}
          GROUP BY s.song_key",
         wanted()
     ))?;
     // By song, so one two sources want counts once.
-    let rows: Vec<(String, String, bool)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
-    for (artist, album, liked) in rows {
+    type Song = (String, String, bool, Option<String>);
+    let rows: Vec<Song> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+    for (artist, album, liked, also) in rows {
         let key = album_key(&artist, &album);
         if key.ends_with('\u{1f}') {
             continue;
@@ -1145,19 +1254,27 @@ pub fn albums(c: &Connection, left: &LeftOut) -> AppResult<Vec<BringAlbum>> {
         let a = by_key.entry(key.clone()).or_insert_with(|| BringAlbum::new(key, artist, album));
         a.songs += 1;
         a.liked += liked as u64;
+        a.credit(also);
     }
     // Saved albums the library lacks.
-    let mut st = c.prepare_cached(&format!("SELECT artist, album FROM {SAVED} WHERE found = 0"))?;
-    let saved: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-    for (artist, album) in saved {
+    let mut st = c.prepare_cached(&format!("SELECT artist, album, also FROM {SAVED} WHERE found = 0"))?;
+    let saved: Vec<(String, String, Option<String>)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    for (artist, album, also) in saved {
         let key = album_key(&artist, &album);
-        if key.ends_with('\u{1f}') || album_found(c, &artist, &album)? {
+        if key.ends_with('\u{1f}') || album_found(c, &artist, &also_of(also.clone()), &album)? {
             continue;
         }
-        by_key.entry(key.clone()).or_insert_with(|| BringAlbum::new(key, artist, album)).saved = true;
+        let a = by_key.entry(key.clone()).or_insert_with(|| BringAlbum::new(key, artist, album));
+        a.saved = true;
+        a.credit(also);
     }
     for a in by_key.values_mut() {
         a.group = match left.by_name(&a.artist) {
+            Some(Why::Blocked) => Group::Blocked,
+            _ if left.has_already(c, &a.artist, &a.also, &[], &[&a.album])? => {
+                a.reason = Some(HAVE.into());
+                Group::Protected
+            }
             Some(why) => why.group(),
             None if a.single() => Group::Single,
             None => Group::Main,
@@ -1168,20 +1285,24 @@ pub fn albums(c: &Connection, left: &LeftOut) -> AppResult<Vec<BringAlbum>> {
     type Raw = (String, String, String, String, Option<String>, Option<String>);
     let asked: Vec<Raw> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<Result<_, _>>()?;
     for (key, artist, album, state, rg, reason) in asked {
-        if matches!(state.as_str(), HELD | TAKEN_OFF | "protected" | "blocked") {
+        if matches!(state.as_str(), HELD | TAKEN_OFF | "protected" | "blocked" | "have") {
             // Not asked for: on the list only while something wants it.
             if let Some(a) = by_key.get_mut(&key) {
                 match state.as_str() {
                     HELD => a.held = true,
                     TAKEN_OFF => a.taken_off = true,
+                    "have" => {
+                        a.group = Group::Protected;
+                        a.reason = Some(HAVE.into());
+                    }
                     "protected" => a.group = Group::Protected,
                     _ => a.group = Group::Blocked,
                 }
             }
             continue;
         }
-        let here = album_found(c, &artist, &album)?;
-        let a = by_key.entry(key.clone()).or_insert_with(|| BringAlbum::new(key, artist, album));
+        let a = by_key.entry(key.clone()).or_insert_with(|| BringAlbum::new(key, artist.clone(), album.clone()));
+        let here = album_found(c, &artist, &a.also, &album)?;
         a.state = if here { AlbumState::Here } else { AlbumState::parse(&state) };
         a.by_hand = matches!(state.as_str(), PICKING_BY_HAND | ASKED_BY_HAND);
         a.thumb = rg.as_deref().and_then(crate::lidarr::request::cover_thumb);
@@ -1259,7 +1380,7 @@ pub fn note_got_all(c: &Connection, sources: &[String]) -> AppResult<()> {
 /// (key, artist, album, state), for another device to go on with. What
 /// Lidarr or MusicBrainz said is looked up again there.
 pub fn album_choices(c: &Connection) -> AppResult<Vec<(String, String, String, String)>> {
-    let mut st = c.prepare("SELECT key, artist, album, state FROM import_bring_albums WHERE state NOT IN ('protected', 'blocked') ORDER BY asked_at, rowid")?;
+    let mut st = c.prepare("SELECT key, artist, album, state FROM import_bring_albums WHERE state NOT IN ('protected', 'blocked', 'have') ORDER BY asked_at, rowid")?;
     Ok(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?)
 }
 
@@ -1313,7 +1434,7 @@ pub enum Ask {
     /// The ones wanted for one song.
     Singles,
     /// These, by key: a not-found one again, or one by a Protected artist.
-    /// Never one by a blocked artist.
+    /// Never one by a blocked artist, or one the library has ([`HAVE`]).
     These(Vec<String>),
 }
 
@@ -1330,7 +1451,7 @@ pub fn mark_wanted(c: &mut Connection, ask: &Ask, left: &LeftOut, now_ms: i64) -
         for a in &list {
             let missing = a.state == AlbumState::Missing;
             let state = match ask {
-                Ask::These(k) if k.contains(&a.key) && a.state != AlbumState::Here && a.group != Group::Blocked => PICKING_BY_HAND,
+                Ask::These(k) if k.contains(&a.key) && a.state != AlbumState::Here && a.group != Group::Blocked && !a.have() => PICKING_BY_HAND,
                 Ask::Main if missing && a.group == Group::Main => "picking",
                 Ask::Singles if missing && a.group == Group::Single => "picking",
                 // Not one MusicBrainz said is by someone left out: that's kept.
@@ -1440,6 +1561,8 @@ pub trait Getter: Send + Sync {
     /// Off that queue again, by release group. False when it isn't waiting
     /// there: Lidarr was asked already, or someone else queued it.
     fn unqueue(&self, release_group_id: &str) -> AppResult<bool>;
+    /// The albums on the queue.
+    fn waiting(&self) -> Vec<QueuedGet>;
     /// Takes the albums off that queue that are to be left out by now, and
     /// returns their release groups.
     fn unqueue_left_out(&self, left: &LeftOut) -> AppResult<Vec<String>>;
@@ -1718,7 +1841,7 @@ impl Bring {
                 if known(c)?.is_some_and(|k| k.left != new) {
                     // Someone may not be left out any more: MusicBrainz's
                     // word on these is looked at again.
-                    c.execute("DELETE FROM import_bring_albums WHERE state IN ('protected', 'blocked')", [])?;
+                    c.execute("DELETE FROM import_bring_albums WHERE state IN ('protected', 'blocked', 'have')", [])?;
                 }
                 crate::db::store::kv_set(c, LEFT_OUT, &json)
             })
@@ -1932,6 +2055,7 @@ impl Bring {
             return Ok(0);
         }
         let left = self.read_left_out().await?;
+        let held = self.guard_held(&left).await?;
         let off = self.inner.getter.unqueue_left_out(&left)?;
         let n = off.len();
         if n > 0 {
@@ -1948,6 +2072,63 @@ impl Bring {
                     Ok(())
                 })
                 .await?;
+        }
+        Ok(n + held)
+    }
+
+    /// [`LeftOut::has_already`], looked up now.
+    async fn has_already(&self, left: &LeftOut, artist: &str, also: &[String], ids: &[String], titles: &[&str]) -> AppResult<bool> {
+        if left.kept.is_empty() {
+            return Ok(false);
+        }
+        let (left, artist, also, ids) = (left.clone(), artist.to_string(), also.to_vec(), ids.to_vec());
+        let titles: Vec<String> = titles.iter().map(|t| t.to_string()).collect();
+        self.db()
+            .read_async(move |c| left.has_already(c, &artist, &also, &ids, &titles.iter().map(String::as_str).collect::<Vec<_>>()))
+            .await
+    }
+
+    /// The other artists the albums waiting are credited to, by key. Only
+    /// looked up when someone's files are left alone.
+    async fn also_credited(&self, left: &LeftOut, waiting: &[ToPick]) -> AppResult<HashMap<String, Vec<String>>> {
+        if left.kept.is_empty() || waiting.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.db().read_async(|c| Ok(albums(c, &LeftOut::default())?.into_iter().filter(|a| !a.also.is_empty()).map(|a| (a.key, a.also)).collect())).await
+    }
+
+    /// Albums still on the queue that the library has something of by now,
+    /// by an artist whose own files are left alone: taken off it. One Lidarr
+    /// was asked for already isn't on the queue any more, so what arrives
+    /// from it doesn't count against it. Returns how many.
+    async fn guard_held(&self, left: &LeftOut) -> AppResult<usize> {
+        if left.kept.is_empty() {
+            return Ok(0);
+        }
+        let (l, waiting) = (left.clone(), self.inner.getter.waiting());
+        if waiting.is_empty() {
+            return Ok(0);
+        }
+        let held: Vec<(String, String)> = self
+            .db()
+            .read_async(move |c| {
+                let mut out = Vec::new();
+                for a in albums(c, &LeftOut::default())? {
+                    let Some(rg) = a.release_group_id.filter(|_| matches!(a.state, AlbumState::Asked | AlbumState::Here)) else { continue };
+                    let Some(q) = waiting.iter().find(|q| q.release_group_id.eq_ignore_ascii_case(&rg)) else { continue };
+                    if l.has_already(c, &a.artist, &a.also, &q.credits, &[&a.album, &q.title])? {
+                        out.push((a.key, rg));
+                    }
+                }
+                Ok(out)
+            })
+            .await?;
+        let mut n = 0;
+        for (key, rg) in held {
+            if self.inner.getter.unqueue(&rg)? {
+                self.db().write_async(move |c| leave_out(c, &key, Why::Have)).await?;
+                n += 1;
+            }
         }
         Ok(n)
     }
@@ -1971,6 +2152,7 @@ impl Bring {
             }
         };
         let hand = left.by_hand();
+        let also = self.also_credited(&left, &waiting).await?;
         let mut queued = 0;
         for ToPick { key, artist, album, by_hand } in waiting.into_iter().take(PICKS_PER_PASS) {
             let left = if by_hand { &hand } else { &left };
@@ -1978,7 +2160,18 @@ impl Bring {
                 self.db().write_async(move |c| leave_out(c, &key, why)).await?;
                 continue;
             }
+            let also = also.get(&key).cloned().unwrap_or_default();
+            if self.has_already(left, &artist, &also, &[], &[&album]).await? {
+                self.db().write_async(move |c| leave_out(c, &key, Why::Have)).await?;
+                continue;
+            }
             match self.inner.getter.pick(&artist, &album, left).await {
+                // MusicBrainz may know it by another title, or as someone's
+                // whose files are left alone.
+                Ok(Picked::Group(_, title, credits)) if self.has_already(left, &artist, &also, &credits, &[&title, &album]).await? => {
+                    tracing::info!(%album, "bring over: the library has some of it, so it's left alone");
+                    self.db().write_async(move |c| leave_out(c, &key, Why::Have)).await?;
+                }
                 Ok(Picked::Group(rg, title, credits)) => {
                     self.inner.getter.enqueue(vec![QueuedGet {
                         release_group_id: rg.clone(),
@@ -2177,6 +2370,10 @@ impl Getter for AppGetter {
 
     fn unqueue(&self, release_group_id: &str) -> AppResult<bool> {
         self.waves.take_back_get(release_group_id)
+    }
+
+    fn waiting(&self) -> Vec<QueuedGet> {
+        self.waves.state().queued
     }
 
     fn unqueue_left_out(&self, left: &LeftOut) -> AppResult<Vec<String>> {

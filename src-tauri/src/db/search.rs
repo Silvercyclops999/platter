@@ -734,6 +734,17 @@ fn search_artists(c: &Connection, q: &ParsedQuery, fts: &str, now: i64, n: usize
         let s = score(t, in_title, a.view_count, None, a.title.len(), now) + bonus + artist_bias(q, t, &a.title);
         v.push(Scored { item: a, score: s });
     }
+    // The name they go by now finds the one the library has them under.
+    let typed = crate::identity::fold::fold_artist_as_written(&q.norm);
+    if let Some((_, old)) = crate::identity::fold::RENAMED.iter().find(|(new, _)| *new == typed) {
+        let mut st = c.prepare_cached(&format!("SELECT {ARTIST_COLS} FROM artists ar WHERE ar.title = ?1 COLLATE NOCASE"))?;
+        for a in st.query_map([old], row_artist)? {
+            let a = a?;
+            let s = score(Tier::Exact, true, a.view_count, None, typed.len(), now) + artist_bias(q, Tier::Exact, &a.title);
+            v.retain(|x| x.item.id != a.id);
+            v.push(Scored { item: a, score: s });
+        }
+    }
     Ok(rank(v, n))
 }
 
@@ -886,6 +897,16 @@ const BY_THEM_UNHEARD: f64 = 20.0;
 /// first, and a couple of plays still beat it.
 const BEST_KNOWN: f64 = 8.0;
 
+/// Whether the query is in a title's own name, not only in a bracket or a
+/// guest credit after it.
+fn in_main_title(q: &ParsedQuery, title: &str) -> bool {
+    let (base, _) = searchtext::split_credit(title);
+    let main = base.find(['(', '[']).map_or(base.as_str(), |i| base[..i].trim());
+    let main = if main.is_empty() { base.as_str() } else { main };
+    let (t, in_title, _) = rate(q, main, &[]);
+    t >= Tier::Phrase || (t == Tier::WordPrefix && in_title)
+}
+
 /// The songs of an artist the query names: played most, then best known.
 /// The index finds an artist's songs in no useful order, and only the first
 /// few hundred of them, so a big discography is read by itself.
@@ -902,9 +923,12 @@ fn named_artist_songs(c: &Connection, q: &ParsedQuery, artist: &Artist, now: i64
         None => Default::default(),
     };
     let known_as = |title: &str| known.get(&popular::normalize_title(title)).copied().unwrap_or(0.0);
-    let mut st = c.prepare_cached("SELECT id, title, view_count, last_viewed_at FROM tracks WHERE artist_id = ?1")?;
+    let ids = serde_json::to_string(&super::merge::names_of(c, &artist.id)?).unwrap_or_else(|_| "[]".into());
+    let mut st = c.prepare_cached(
+        "SELECT id, title, view_count, last_viewed_at FROM tracks WHERE artist_id IN (SELECT value FROM json_each(?1))",
+    )?;
     let mut songs: Vec<(String, f64)> = st
-        .query_map([&artist.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, u32>(2)?, r.get::<_, Option<i64>>(3)?)))?
+        .query_map([&ids], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, u32>(2)?, r.get::<_, Option<i64>>(3)?)))?
         .map(|r| r.map(|(id, title, plays, last)| (id, score(Tier::WordPrefix, false, plays, last, title.len(), now) + known_as(&title))))
         .collect::<Result<_, _>>()?;
     songs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -915,7 +939,10 @@ fn named_artist_songs(c: &Connection, q: &ParsedQuery, artist: &Artist, now: i64
         .map(|tr| {
             let known = known_as(&tr.title);
             let theirs = if tr.view_count > 0 || known > 0.0 { BY_THEM } else { BY_THEM_UNHEARD };
-            Scored { score: track_score(q, &tr, now) + theirs + known, item: tr }
+            // A song named after them ("Northlight" by Northlight) is
+            // found by its name already; the boost would put it over them.
+            let lift = if matches!(rate(q, &tr.title, &[]).0, Tier::Exact) { 0.0 } else { theirs + known };
+            Scored { score: track_score(q, &tr, now) + lift, item: tr }
         })
         .collect();
     Ok(rank(v, n))
@@ -1004,6 +1031,16 @@ fn run(c: &Connection, q: &ParsedQuery, fts: &str, now: i64, l: Limits) -> AppRe
         f.songs = search_tracks(c, q, fts, now, l.songs, l.pool_div)?;
         if let Some(a) = named_in(c, q, fts, now, &f.artists, l.pool_div)? {
             let theirs = named_artist_songs(c, q, &a, now, l.songs)?;
+            // Someone else's song with their name only in brackets
+            // ("Skeletons (Mara Venn Reference)") counts like one that
+            // credits them: after their best known and played songs.
+            let names = super::merge::names_of(c, &a.id)?;
+            for s in f.songs.iter_mut().filter(|s| !names.contains(&s.item.artist_id) && !in_main_title(q, &s.item.title)) {
+                let tr = &s.item;
+                let (_, _, bonus) = rate(q, &tr.title, &[Some(&tr.artist_title), Some(&tr.album_title), tr.track_artist.as_deref()]);
+                let credited = score(Tier::WordPrefix, false, tr.view_count, tr.last_viewed_at, tr.title.len(), now) + bonus + rating_boost(tr.user_rating) + 1.0;
+                s.score = s.score.min(credited);
+            }
             merge(&mut f.songs, theirs, |t| t.id.as_str(), l.songs);
         }
     }
@@ -1192,12 +1229,17 @@ pub(crate) fn search_conn(
     if let Some(f) = found.playlists.first() {
         consider(f.score, SearchHit { playlist: Some(f.item.clone()), ..hit(SearchKind::Playlist) });
     }
-    out.artists = found.artists.into_iter().map(|s| s.item).collect();
+    out.artists = super::merge::show_joined(c, found.artists.into_iter().map(|s| s.item).collect())?;
     out.albums = found.albums.into_iter().map(|s| s.item).collect();
     out.songs = found.songs.into_iter().map(|s| s.item).collect();
     out.playlists = found.playlists.into_iter().map(|s| s.item).collect();
     if filter == SearchFilter::All {
         out.top = top.map(|(_, h)| h);
+        if let Some(a) = out.top.as_mut().and_then(|h| h.artist.as_mut())
+            && let Some(shown) = super::merge::show_joined(c, vec![a.clone()])?.pop()
+        {
+            *a = shown;
+        }
     }
     out.took_ms = start.elapsed().as_secs_f64() * 1000.0;
     Ok(out)

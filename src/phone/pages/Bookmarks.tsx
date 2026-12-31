@@ -3,7 +3,8 @@ import { X } from "lucide-react";
 import { Art } from "../../components/Art";
 import { formatDuration } from "../../lib/format";
 import type { Bookmark } from "../../lib/types";
-import { openBookmark, removeBookmark, useCurate } from "../../stores/curate";
+import { bookmarkRoute, openBookmark, removeBookmark, useCurate } from "../../stores/curate";
+import { holdForRoute } from "../holdMenus";
 import { Empty, PageFrame, Row } from "./kit";
 
 const PAGE_LABEL: Record<string, string> = {
@@ -27,6 +28,12 @@ export function bookmarkLine(b: Bookmark): string {
   return [PAGE_LABEL[b.page ?? ""] ?? "Page", b.subtitle, when(b.createdAt)].filter(Boolean).join(" · ");
 }
 
+/** A kept record, playlist or artist holds for its menu, as it does everywhere else. */
+function bookmarkHold(b: Bookmark): (() => void) | undefined {
+  const route = b.kind === "track" ? null : bookmarkRoute(b);
+  return route ? holdForRoute(route, { title: b.title, thumb: b.thumb ?? null }) : undefined;
+}
+
 export function PhoneBookmarks() {
   const all = useCurate((s) => s.bookmarks);
   return (
@@ -42,6 +49,7 @@ export function PhoneBookmarks() {
               title={b.title}
               sub={bookmarkLine(b)}
               onOpen={() => void openBookmark(b)}
+              onHold={bookmarkHold(b)}
               end={
                 <button type="button" className="ph-icon-btn" aria-label={`Remove ${b.title}`} onClick={() => void removeBookmark(b.id)}>
                   <X size={20} aria-hidden="true" />

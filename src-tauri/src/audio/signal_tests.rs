@@ -160,7 +160,8 @@ fn a_lossy_file_says_so_with_its_bitrate() {
 #[test]
 fn eq_and_leveling_applied_are_named_with_the_gain() {
     let t = flac(16, 44_100);
-    let s = SourceInfo { audio: Some(TrackAudio { gain_db: Some(-7.5), peak: Some(0.9), ..Default::default() }), ..source(44_100) };
+    let audio = TrackAudio { gain_db: Some(-7.5), peak: Some(0.3), target_lufs: Some(-14.0), ..Default::default() };
+    let s = SourceInfo { audio: Some(audio), ..source(44_100) };
     let o = out(Exclusive::Off);
     let mut i = inputs(&t, &s, &o, fmt(44_100));
     i.dsp = DspSettings { leveling: Leveling::Track, eq: Some([3.0; dsp::EQ_BANDS]), preamp_db: 0.0, ..Default::default() };
@@ -176,7 +177,9 @@ fn eq_and_leveling_applied_are_named_with_the_gain() {
     i.dsp.preamp_db = 2.0;
     let p = signal::build(&i);
     assert_eq!(p.verdict.text, "Lossless, volume, EQ and headphone correction applied");
-    assert_eq!(p.eq.correction_preamp_db, Some(-4.0));
+    // The song's gain makes the room the correction needs, so its own
+    // preamp isn't applied on top: the gain shown is what's heard.
+    assert_eq!(p.eq.correction_preamp_db, None);
     assert!((p.loudness.gain_db.unwrap() + 7.5).abs() < 0.01);
     // Nothing applied and the rate matches: still the system mixer.
     let p = signal::build(&inputs(&t, &s, &o, fmt(44_100)));

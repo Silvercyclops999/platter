@@ -147,6 +147,7 @@ impl TagScanner {
     pub fn restatus(&self) {
         let me = self.clone();
         std::thread::spawn(move || {
+            futures::executor::block_on(crate::platform::foreground::wait_opened());
             let r = me.0.db.write(|c| {
                 let mut changed = false;
                 crate::archive::in_tx(c, |c| {

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Button } from "../components/Button";
 import type { Track, TranscribeStatus } from "../lib/types";
-import { openLyricsEditor } from "../stores/lyricsEditor";
+import { FIND_WORDS, findWordsOnline, openLyricsEditor } from "../stores/lyricsEditor";
 import { checkFoundNothing, transcribe, useTranscribe } from "../stores/transcribe";
 import { useLyricsComing } from "./lyrics";
 
@@ -99,6 +99,9 @@ export function NoLyrics({ track }: { track: Track }) {
             {failed ? "Try again" : "Write down the words"}
           </Button>
         )}
+        <Button variant={on && !empty ? "secondary" : "primary"} onClick={() => void findWordsOnline(track)}>
+          {FIND_WORDS}
+        </Button>
         <button type="button" className="lyrics__source-edit" onClick={() => openLyricsEditor(track)}>
           Write your own
         </button>

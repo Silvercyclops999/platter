@@ -80,6 +80,21 @@ pub async fn lyrics_search_web(app: tauri::AppHandle, lyrics: State<'_, LyricsSe
     app.opener().open_url(url, None::<&str>).map_err(|e| crate::error::AppError::Internal(format!("open browser: {e}")))
 }
 
+/// The text on the clipboard, for the editor's Paste. Null when there's none
+/// (or the user said no when the phone asked), or it's longer than any lyrics.
+#[tauri::command]
+pub async fn lyrics_paste(app: tauri::AppHandle) -> AppResult<Option<String>> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    // Waits for the user's answer on a phone that asks.
+    let text = tauri::async_runtime::spawn_blocking(move || app.clipboard().read_text()).await;
+    Ok(text.ok().and_then(Result::ok).and_then(pasted))
+}
+
+/// Text worth pasting as lyrics.
+fn pasted(text: String) -> Option<String> {
+    (!text.trim().is_empty() && text.len() <= user::MAX_BYTES).then_some(text)
+}
+
 /// Pick a song's lyrics: a candidate key, "none", or null for automatic.
 #[tauri::command]
 pub async fn lyrics_choose(
@@ -211,4 +226,16 @@ pub async fn lyrics_pronounce(lines: Vec<String>) -> AppResult<Vec<Option<String
 pub async fn lyrics_translate(settings: State<'_, crate::settings::SettingsState>, lines: Vec<String>) -> AppResult<Vec<String>> {
     let s = settings.get().await?;
     super::translate::translate(&crate::audio::http::http_client(), &s.translation_service, &s.translate_to, &lines).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_text_that_could_be_lyrics_is_pasted() {
+        assert_eq!(pasted("One\nTwo".into()).as_deref(), Some("One\nTwo"));
+        assert_eq!(pasted(" \n ".into()), None);
+        assert_eq!(pasted("a".repeat(user::MAX_BYTES + 1)), None);
+    }
 }

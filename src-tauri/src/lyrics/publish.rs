@@ -209,7 +209,8 @@ pub fn lrc_for_lrclib(text: &str) -> (String, String) {
     let mut plain: Vec<String> = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
-        if line.is_empty() {
+        // Which lines were guesses is only for this app.
+        if line.is_empty() || line.starts_with("[guesses:") {
             continue;
         }
         // The line's own time tags stay; word tags go.

@@ -5,7 +5,7 @@
  * playlists made here, playlists shared with you and Blends open the same
  * way, each from its own page data.
  */
-import { MoreHorizontal, Pause, Play, Shuffle } from "lucide-react";
+import { CirclePlus, GripVertical, MoreHorizontal, Pause, Play, RotateCw, Shuffle } from "lucide-react";
 import { Art } from "../../components/Art";
 import { LikedCover } from "../../components/LikedCover";
 import { phone } from "../phoneUi";
@@ -13,7 +13,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PhoneDownload } from "../PhoneDownload";
 import { ListDownloadingFor } from "../DownloadMark";
 import { backend } from "../../lib/backend";
-import { formatLongDuration } from "../../lib/format";
+import { formatLongDuration, trackArtistLine } from "../../lib/format";
+import { usePlaylistFits } from "../../lib/usePlaylistFits";
 import type { DownloadKind, Playlist, Track } from "../../lib/types";
 import { useLoad } from "../../lib/useLoad";
 import { BlendCover } from "../../pages/BlendPage";
@@ -24,6 +25,9 @@ import { BackBar, PageFailed, PageLoading, SONG_ROW_PX, SONGS_WHOLE, SongRow, co
 import { VirtualRows } from "../../components/VirtualRows";
 import { tap } from "../bits";
 import { PhoneShuffleToggle } from "./kit";
+import { dragShift, evenTarget, useListDrag } from "../listDrag";
+import { failText } from "../../lib/errorText";
+import { toast } from "../../stores/toasts";
 
 /** Genre pills shown. */
 export const GENRE_PILLS = 6;
@@ -45,12 +49,34 @@ export function PhonePlaylist({ id }: { id: string }) {
   return <PhoneOwnPlaylist id={id} />;
 }
 
+/** The list with the row at `from` moved to `to` (counted in the list without it). */
+export function moved<T>(list: T[], from: number, to: number): T[] {
+  const next = list.slice();
+  const [it] = next.splice(from, 1);
+  next.splice(to, 0, it);
+  return next;
+}
+
 function PhoneOwnPlaylist({ id }: { id: string }) {
-  const { data, error, retry } = useLoad(() => backend.playlistPage(id), [id]);
+  const loaded = useLoad(() => backend.playlistPage(id), [id]);
+  const { error, retry } = loaded;
   const { isContext, playing } = useContextState("playlist", id);
-  if (error && !data) return <PageFailed what="this playlist" retry={retry} framed />;
-  if (!data) return <PageLoading />;
+  // A move shows at once; the page reloads with the server's order after.
+  const [optimistic, setOptimistic] = useState<{ tracks: Track[]; itemIds: string[] } | null>(null);
+  useEffect(() => setOptimistic(null), [loaded.data]);
+  if (error && !loaded.data) return <PageFailed what="this playlist" retry={retry} framed />;
+  if (!loaded.data) return <PageLoading />;
+  const data = optimistic ? { ...loaded.data, ...optimistic } : loaded.data;
   const order = data.itemIds;
+  const reorder = (from: number, to: number) => {
+    if (from === to) return;
+    const itemIds = moved(data.itemIds, from, to);
+    setOptimistic({ tracks: moved(data.tracks, from, to), itemIds });
+    backend.playlistMove(data.playlist.id, [data.itemIds[from]], to === 0 ? null : itemIds[to - 1]).catch((e: unknown) => {
+      setOptimistic(null);
+      toast.error(failText("Couldn't move the song", e));
+    });
+  };
   return (
     <SongList
       title={data.playlist.title}
@@ -65,6 +91,9 @@ function PhoneOwnPlaylist({ id }: { id: string }) {
       dl={{ kind: "playlist", id: data.playlist.id }}
       play={(start, shuffle, ids) => void player.playPlaylist(data.playlist.id, start, shuffle, ids)}
       inPlaylist={(i) => ({ playlist: data.playlist, itemId: data.itemIds[i], order })}
+      footer={data.playlist.smart ? undefined : <PhoneSongsThatFit playlist={data.playlist} songCount={data.tracks.length} />}
+      reorder={data.playlist.smart ? undefined : reorder}
+      addSongs={data.playlist.smart || /^smart:/.test(data.playlist.id) ? undefined : () => (tap("selection"), phone.push({ kind: "addSongs", playlist: data.playlist }))}
     />
   );
 }
@@ -247,7 +276,14 @@ function SongList({
   inPlaylist,
   note,
   empty,
+  footer,
+  reorder,
+  addSongs,
 }: {
+  /** The songs can be put in another order (a playlist of yours): its menu has Change the order. */
+  reorder?: (from: number, to: number) => void;
+  /** Opens the sheet that searches for songs to add (a playlist of yours). */
+  addSongs?: () => void;
   title: string;
   cover: ReactNode;
   /** What kind of list this is, ahead of the count ("Smart playlist"). */
@@ -268,14 +304,57 @@ function SongList({
   note?: string;
   /** Said in place of the songs when there are none. */
   empty?: string;
+  /** Under the songs (Songs that fit). */
+  footer?: ReactNode;
 }) {
   const [genre, setGenre] = useState<string | null>(null);
+  const [editOn, setEditing] = useState(false);
+  const canEdit = !!reorder && tracks.length > 1;
+  // Down to one song, there is nothing to move: changing the order ends by itself.
+  const editing = editOn && canEdit;
   const genres = useMemo(() => topGenres(tracks), [tracks]);
   const rows = useMemo(() => tracks.map((t, i) => ({ t, i })).filter(({ t }) => !genre || (t.genres ?? []).includes(genre)), [tracks, genre]);
   const total = tracks.reduce((n, t) => n + t.durationMs, 0);
   const ids = genre ? rows.map((r) => r.t.id) : undefined;
+  const page = useRef<HTMLDivElement>(null);
+  const done = useRef<HTMLButtonElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!canEdit) setEditing(false);
+  }, [canEdit]);
+  // Focus follows: to Done on the way in, back to the menu button on the way out.
+  const was = useRef(false);
+  useEffect(() => {
+    if (editing === was.current) return;
+    was.current = editing;
+    (editing ? done : more).current?.focus({ preventScroll: true });
+  }, [editing]);
+  const setOrdering = (on: boolean) => {
+    // The order is the whole list's: a genre filter steps aside while it changes.
+    setGenre(null);
+    setEditing(on);
+    // The header goes and comes back, so the list starts from the top either way.
+    page.current?.scrollTo?.({ top: 0 });
+  };
+  // Changing the order is a page of its own: the songs with their handles, and Done in the bar.
+  if (editing && reorder)
+    return (
+      <div ref={page} className="ph-page ph-playlist">
+        <BackBar
+          title={title}
+          after={-1}
+          right={
+            <button type="button" ref={done} className="ph-text-btn ph-playlist__done" onClick={() => (tap("selection"), setOrdering(false))}>
+              Done
+            </button>
+          }
+        />
+        <p className="ph-playlist__hint">Drag a song by its handle to move it.</p>
+        <EditRows tracks={tracks} reorder={reorder} />
+      </div>
+    );
   return (
-    <div className="ph-page ph-playlist">
+    <div ref={page} className="ph-page ph-playlist">
       <BackBar title={title} after={200} />
       <header className="ph-playlist__head">
         <div className="ph-playlist__cover">{cover}</div>
@@ -289,8 +368,13 @@ function SongList({
       <div className="ph-actions">
         <div className="ph-actions__left">
           {download}
+          {addSongs && (
+            <button type="button" className="ph-icon-btn" aria-label={`Add songs to ${title}`} onClick={addSongs}>
+              <CirclePlus size={24} aria-hidden="true" />
+            </button>
+          )}
           {sheet && (
-            <button type="button" className="ph-icon-btn" aria-label={`More for ${title}`} onClick={() => phone.push({ kind: "playlist", playlist: sheet })}>
+            <button type="button" ref={more} className="ph-icon-btn" aria-label={`More for ${title}`} onClick={() => phone.push({ kind: "playlist", playlist: sheet, onReorder: canEdit ? () => setOrdering(true) : undefined })}>
               <MoreHorizontal size={24} aria-hidden="true" />
             </button>
           )}
@@ -317,7 +401,15 @@ function SongList({
           ))}
         </div>
       )}
-      {!tracks.length && empty ? (
+      {!tracks.length && addSongs ? (
+        <div className="ph-empty" role="status">
+          <p className="ph-empty__title">Nothing here yet</p>
+          <button type="button" className="ph-chip" onClick={addSongs}>
+            <CirclePlus size={16} aria-hidden="true" />
+            Find songs for this playlist
+          </button>
+        </div>
+      ) : !tracks.length && empty ? (
         <div className="ph-empty" role="status">
           <p className="ph-empty__title">{empty}</p>
         </div>
@@ -338,6 +430,118 @@ function SongList({
           </ul>
         </ListDownloadingFor>
       )}
+      {footer}
     </div>
+  );
+}
+
+/** "Songs that fit" under your own playlist: tap one to play from there, + to add it. */
+function PhoneSongsThatFit({ playlist, songCount }: { playlist: Playlist; songCount: number }) {
+  const fits = usePlaylistFits(playlist, songCount);
+  if (!fits || !fits.songs || (fits.songs.length === 0 && !fits.offered)) return null;
+  const ids = fits.songs.map((t) => t.id);
+  return (
+    <section className="ph-fits" aria-labelledby="ph-fits-title" aria-busy={fits.refreshing}>
+      <h2 id="ph-fits-title" className="ph-shelf__title ph-fits__title">
+        Songs that fit
+      </h2>
+      <p className="ph-fits__sub">{fits.songs.length ? "From your library, in the style of this playlist" : "That's all for now. Refresh for others."}</p>
+      <ul className="ph-songs" aria-label="Songs that fit">
+        {fits.songs.map((t) => (
+          <SongRow
+            key={t.id}
+            track={t}
+            onPlay={() => void player.playTracks(ids, t.id)}
+            action={
+              <button
+                type="button"
+                className="ph-icon-btn"
+                aria-label={`Add ${t.title} to ${playlist.title}`}
+                onClick={() => {
+                  tap("success");
+                  void fits.add(t);
+                }}
+              >
+                <CirclePlus size={24} aria-hidden="true" />
+              </button>
+            }
+          />
+        ))}
+      </ul>
+      <button type="button" className="ph-chip ph-fits__refresh" disabled={fits.refreshing} onClick={() => (tap("selection"), fits.refresh())}>
+        <RotateCw size={14} aria-hidden="true" />
+        Refresh
+      </button>
+    </section>
+  );
+}
+
+/**
+ * A playlist's songs while their order changes: each with its handle, dragged up or down to
+ * a new place (the list scrolls by itself near the top and bottom). Taps
+ * and swipes rest meanwhile; the whole list is drawn, so a row dragged a
+ * long way never leaves the screen's list.
+ */
+function EditRows({ tracks, reorder }: { tracks: Track[]; reorder: (from: number, to: number) => void }) {
+  const list = useRef<HTMLUListElement>(null);
+  // A row keeps its key when it moves (a song in twice is told apart by which copy it is), so focus stays on it.
+  const seen = new Map<string, number>();
+  const keys = tracks.map((t) => {
+    const n = seen.get(t.id) ?? 0;
+    seen.set(t.id, n + 1);
+    return `${t.id}:${n}`;
+  });
+  const { drag, handle } = useListDrag({
+    keys: () => keys,
+    scroller: () => list.current?.closest<HTMLElement>(".ph-page") ?? null,
+    target: (from, _mid, movedPx) => evenTarget(from, movedPx, tracks.length, SONG_ROW_PX),
+    // Between the bar at the top and the player and tabs at the bottom.
+    edges: () => {
+      const page = list.current?.closest<HTMLElement>(".ph-page");
+      const r = page?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+      const bar = page?.querySelector(".ph-backbar")?.getBoundingClientRect();
+      const dock = document.querySelector(".ph-dock")?.getBoundingClientRect();
+      return { top: Math.max(r.top, bar?.bottom ?? r.top), bottom: Math.min(r.bottom, dock?.top ?? r.bottom) };
+    },
+    drop: (from, to) => {
+      if (to !== from) tap("selection");
+      reorder(from, to);
+    },
+  });
+  return (
+    <ul ref={list} className="ph-songs ph-songs--edit" aria-label="Songs, to put in order">
+      {tracks.map((t, i) => {
+        const shift = dragShift(i, drag, SONG_ROW_PX);
+        const dragging = drag?.from === i;
+        return (
+          <li
+            key={keys[i]}
+            className={`ph-song ph-song--edit ${dragging ? "is-dragging" : ""} ${drag && !dragging ? "is-making-room" : ""}`}
+            style={shift ? { transform: `translateY(${shift}px)` } : undefined}
+          >
+            <span className="ph-song__main">
+              <Art path={t.thumb} size={48} sleeve={{ title: t.albumTitle, artist: t.artistTitle }} />
+              <span className="ph-row__text">
+                <span className="ph-row__title">{t.title}</span>
+                <span className="ph-row__sub">{trackArtistLine(t)}</span>
+              </span>
+            </span>
+            <span
+              className="ph-handle"
+              role="button"
+              tabIndex={0}
+              aria-label={`Move ${t.title}`}
+              {...handle(i)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowUp" && i > 0) reorder(i, i - 1);
+                if (e.key === "ArrowDown" && i < tracks.length - 1) reorder(i, i + 1);
+              }}
+            >
+              <GripVertical size={20} aria-hidden="true" />
+            </span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

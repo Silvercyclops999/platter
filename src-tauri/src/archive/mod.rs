@@ -42,12 +42,37 @@ pub struct CustomSection {
     pub artist_id: String,
 }
 
+/// The rule the stored statuses were worked out with (`kv`).
+const KV_RULE: &str = "archive.rule";
+
+/// Everything besides the library that decides a status: the settings that
+/// feed the rule, and the app version, since the rule itself can change
+/// with it.
+fn rule_now() -> String {
+    use crate::db::release;
+    serde_json::json!([
+        env!("CARGO_PKG_VERSION"),
+        release::count_unmatched(),
+        release::use_musicbrainz(),
+        release::folder_keywords(),
+    ])
+    .to_string()
+}
+
+/// Whether the stored statuses were worked out with other settings than
+/// the ones set now (or never were).
+pub fn stale(c: &Connection) -> AppResult<bool> {
+    Ok(crate::db::store::kv_get(c, KV_RULE)?.as_deref() != Some(rule_now().as_str()))
+}
+
 /// Rebuild every album's status, then every song's versions and status.
 /// After a library sync and when a setting that feeds the rule changes.
 pub fn refresh_all(c: &Connection) -> AppResult<()> {
+    // Read first: a setting changed while this runs leaves it stale.
+    let rule = rule_now();
     status::refresh(c, None)?;
     versions::rebuild(c)?;
-    Ok(())
+    crate::db::store::kv_set(c, KV_RULE, &rule)
 }
 
 /// The same for these album artists only (file tags read, a mark set).
@@ -66,9 +91,11 @@ pub fn refresh_for_tracks(c: &Connection, track_ids: &[String]) -> AppResult<()>
     refresh_artists(c, &ids)
 }
 
-/// [`refresh_artists`] for the artists of these albums.
+/// [`refresh_artists`] for the artists of these albums, and their rows in the
+/// song index, which keeps which songs count as unreleased.
 pub fn refresh_for_albums(c: &Connection, album_ids: &[String]) -> AppResult<()> {
     let ids = artists_of(c, "SELECT DISTINCT artist_id FROM albums WHERE id IN (SELECT value FROM json_each(?1))", album_ids)?;
+    crate::identity::index::refresh_artists(c, &ids)?;
     refresh_artists(c, &ids)
 }
 
@@ -79,12 +106,30 @@ fn artists_of(c: &Connection, sql: &str, ids: &[String]) -> AppResult<Vec<String
     Ok(out)
 }
 
-/// Rebuild everything in the background, on the writer (a setting that
-/// feeds the rule changed).
+/// Rebuild the statuses, and the song index that keeps which songs count as
+/// unreleased, if they came from other settings than the ones set now.
+/// Returns whether they did.
+pub fn refresh_if_stale(c: &Connection) -> AppResult<bool> {
+    if !stale(c)? {
+        return Ok(false);
+    }
+    crate::identity::index::rebuild(c)?;
+    refresh_all(c)?;
+    Ok(true)
+}
+
+/// Rebuild everything in the background, on the writer, when the settings
+/// that feed the rule aren't the ones the stored statuses came from. Starting
+/// the app with the same settings as last time does nothing.
 pub fn refresh_soon(db: &crate::db::DbHandle) {
+    if matches!(db.read(stale), Ok(false)) {
+        return;
+    }
     let db = db.clone();
     std::thread::spawn(move || {
-        if let Err(e) = db.write(|c| in_tx(c, refresh_all)) {
+        futures::executor::block_on(crate::platform::foreground::wait_opened());
+        // Something else may have rebuilt them by now.
+        if let Err(e) = db.write(|c| in_tx(c, |c| refresh_if_stale(c).map(|_| ()))) {
             tracing::warn!("archive refresh failed: {e}");
         }
     });

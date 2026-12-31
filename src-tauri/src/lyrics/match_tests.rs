@@ -143,21 +143,21 @@ fn other_versions_are_kept_only_when_nothing_has_the_songs_own_title() {
 fn a_rough_transcription_vouches_for_the_words_sung() {
     let heard = lyrics(&heard_text());
     let right = song().join("\n");
-    let m = check::judge_song(&heard, &lyrics(&right)).expect("the words sung");
+    let m = check::judge_song(&heard, &lyrics(&right), false).expect("the words sung");
     assert!(m.score > 0.6 && m.timing_fits, "{m:?}");
     // Another version: the chorus is there, the verses aren't.
     let other = [CHORUS, OTHER_VERSE, CHORUS].concat().join("\n");
-    assert_eq!(check::judge_song(&heard, &lyrics(&other)), None);
+    assert_eq!(check::judge_song(&heard, &lyrics(&other), false), None);
     // Only a snippet of the song written down.
-    assert_eq!(check::judge_song(&heard, &lyrics(&CHORUS.join("\n"))), None);
+    assert_eq!(check::judge_song(&heard, &lyrics(&CHORUS.join("\n")), false), None);
     // Too little heard to say.
-    assert_eq!(check::judge_song(&lyrics(&lrc(&VERSE[..2], true, |t| t)), &lyrics(&right)), None);
+    assert_eq!(check::judge_song(&lyrics(&lrc(&VERSE[..2], true, |t| t)), &lyrics(&right), false), None);
 }
 
 #[test]
 fn timing_is_moved_stretched_or_given_up() {
     let heard = lyrics(&heard_text());
-    let points = |at: &dyn Fn(u32) -> u32| check::judge_song(&heard, &lyrics(&lrc(&song(), false, at))).expect("the words match");
+    let points = |at: &dyn Fn(u32) -> u32| check::judge_song(&heard, &lyrics(&lrc(&song(), false, at)), false).expect("the words match");
     let m = points(&|t| t);
     assert_eq!((m.timing_fits, m.points), (true, vec![]));
     let m = points(&|t| t + 1500);
@@ -291,15 +291,17 @@ async fn a_miss_asks_a_few_times_and_is_remembered() {
     f.http.route("api/search", 200, "[]");
     assert_eq!(f.svc.shown("901").await.unwrap(), None);
     let asked = f.http.urls();
-    // As credited, under the lead artist, then the title alone under each name.
-    assert_eq!(asked.len(), 6, "{asked:#?}");
-    assert!(asked[4].ends_with("artist_name=Bo+Blake&track_name=Paper+Crown"), "{asked:#?}");
-    assert!(asked[5].ends_with("artist_name=Ana+West&track_name=Paper+Crown"), "{asked:#?}");
+    // As credited, under the lead artist and the album's, then the title
+    // alone under each name.
+    assert_eq!(asked.len(), 7, "{asked:#?}");
+    assert!(asked[4].ends_with("artist_name=Ana+West&track_name=Paper+Crown+%5BV2%5D"), "{asked:#?}");
+    assert!(asked[5].ends_with("artist_name=Bo+Blake&track_name=Paper+Crown"), "{asked:#?}");
+    assert!(asked[6].ends_with("artist_name=Ana+West&track_name=Paper+Crown"), "{asked:#?}");
     f.svc.shown("901").await.unwrap();
-    assert_eq!(f.http.urls().len(), 6, "remembered");
+    assert_eq!(f.http.urls().len(), 7, "remembered");
     f.svc.look_again("901").await.unwrap();
     f.svc.shown("901").await.unwrap();
-    assert_eq!(f.http.urls().len(), 12, "Look again asks everything again");
+    assert_eq!(f.http.urls().len(), 14, "Look again asks everything again");
 }
 
 #[tokio::test]
@@ -479,4 +481,386 @@ async fn the_web_search_asks_for_the_song_without_its_version() {
     let f = phone();
     assert_eq!(f.svc.web_search("901").await.unwrap(), "https://www.google.com/search?q=Paper+Crown+Bo+Blake+%26+Ana+West+lyrics");
     assert!(f.svc.web_search("nope").await.is_err());
+}
+
+/// Another version of the song: its own verse, then the chorus and the first
+/// verse everybody knows.
+fn my_version() -> Vec<&'static str> {
+    [OTHER_VERSE, CHORUS, VERSE].concat()
+}
+
+fn heard_mine(f: &Fx) {
+    let text = lrc(&my_version(), true, |t| t);
+    // The headlight line is one the model wasn't sure of.
+    let text = format!("[guesses:00:15.00]\n{}", text.replace("marquis", "market"));
+    f.db.write(|c| user::put_auto(c, "901", &text, "small", crate::db::queries::now_s())).unwrap();
+}
+
+#[tokio::test]
+async fn another_versions_words_show_only_where_theyre_sung() {
+    let f = phone();
+    f.listed(&lrc(&song(), false, |t| t));
+    heard_mine(&f);
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    assert!(s.pieced && s.lyrics.synced && s.notice.is_none(), "{s:?}");
+    assert_eq!(s.lyrics.source, LyricsSource::Lrclib);
+    let line = |has: &str| s.lyrics.timed.iter().find(|l| l.text.contains(has)).unwrap_or_else(|| panic!("no {has}: {s:?}"));
+    // The verse nobody has written down is what was heard, with the line that
+    // was hard to hear marked.
+    assert!(line("headlight").guess && !line("Midnight").guess);
+    // The one somebody has is theirs, not the misheard one.
+    assert!(!line("marquis").guess);
+    assert!(!s.lyrics.timed.iter().any(|l| l.text.contains("market")));
+    assert!(s.lyrics.timed.is_sorted_by_key(|l| l.start_ms));
+}
+
+#[tokio::test]
+async fn the_same_version_shows_the_published_words_whole() {
+    let f = phone();
+    f.listed(&lrc(&song(), false, |t| t));
+    f.written_down();
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    assert!(!s.pieced && s.lyrics.timed.iter().all(|l| !l.guess), "{s:?}");
+}
+
+#[tokio::test]
+async fn a_pick_or_the_setting_off_leaves_the_words_whole() {
+    let f = phone();
+    f.listed(&lrc(&song(), false, |t| t));
+    heard_mine(&f);
+    let pick = f.svc.shown("901").await.unwrap().unwrap().pick.unwrap();
+    f.svc.choose("901", Some(pick)).await.unwrap();
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    assert!(!s.pieced && s.chosen, "the user's pick is shown as it is");
+    f.svc.choose("901", None).await.unwrap();
+    assert!(f.svc.shown("901").await.unwrap().unwrap().pieced);
+    f.svc.inner.sw.show_auto.store(false, Ordering::Relaxed);
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    assert!(!s.pieced && s.lyrics.timed.iter().all(|l| !l.guess), "{s:?}");
+}
+
+#[tokio::test]
+async fn a_nudge_moves_words_put_together_too() {
+    let f = phone();
+    f.listed(&lrc(&song(), false, |t| t));
+    heard_mine(&f);
+    let before = f.svc.shown("901").await.unwrap().unwrap().lyrics.timed[0].start_ms;
+    f.svc.set_offset("901", 500).await.unwrap();
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    assert!(s.pieced);
+    assert_eq!((s.offset_ms, s.lyrics.timed[0].start_ms), (500, before + 500));
+}
+
+#[tokio::test]
+async fn an_unreleased_song_is_written_down_even_when_words_were_found() {
+    let f = phone();
+    f.listed(&lrc(&song(), false, |t| t));
+    f.svc.shown("901").await.unwrap();
+    assert!(!f.svc.has_other("901").await);
+    f.svc.inner.sw.released_ok.store(true, Ordering::Relaxed);
+    assert!(!f.svc.has_other("901").await, "shown, but another version's");
+    // Nothing to write it down for when that isn't shown, or a set was picked.
+    f.svc.inner.sw.show_auto.store(false, Ordering::Relaxed);
+    assert!(f.svc.has_other("901").await);
+    f.svc.inner.sw.show_auto.store(true, Ordering::Relaxed);
+    let pick = f.svc.shown("901").await.unwrap().unwrap().pick;
+    f.svc.choose("901", pick).await.unwrap();
+    assert!(f.svc.has_other("901").await);
+    f.svc.choose("901", None).await.unwrap();
+    f.svc.inner.sw.released_ok.store(false, Ordering::Relaxed);
+    // An ordinary song with timed words has nothing to gain.
+    f.called("Paper Crown", "Ana West", "Ana West");
+    f.svc.look_again("901").await.unwrap();
+    f.svc.shown("901").await.unwrap();
+    assert!(f.svc.has_other("901").await);
+}
+
+#[test]
+fn only_the_guests_are_left_out_of_a_search() {
+    use candidates::without_guests;
+    for (title, asked) in [
+        ("Paper Crown (Remix) (feat. Cy Young, Bo & Dee)", "Paper Crown (Remix)"),
+        ("Paper Crown (feat. Cy Young) [Remix]", "Paper Crown [Remix]"),
+        ("Paper Crown ft. Cy", "Paper Crown"),
+        ("Paper Crown (Live) - Remastered 2011", "Paper Crown (Live) - Remastered 2011"),
+    ] {
+        assert_eq!(without_guests(title), asked, "{title}");
+    }
+    let of = candidates::guests;
+    assert_eq!(of("Paper Crown (Remix) (feat. Cy Young, Bo & Dee)"), ["cy young", "bo", "dee"]);
+    assert_eq!(of("Paper Crown ft. Cy (Demo)"), ["cy"]);
+    assert!(of("Paper Crown (Remix)").is_empty());
+}
+
+#[tokio::test]
+async fn a_remix_with_guests_in_its_title_is_found_as_the_remix() {
+    let f = phone();
+    f.called("PAPER CROWN (Remix) (feat. Cy Young, Bo Blake & Dee)", "Ana West", "Ana West");
+    // Only a search with the remix note and without the guests finds it.
+    let own = serde_json::json!([{ "trackName": "Paper Crown (remix)", "artistName": "Ana West, Bo Blake & Dee", "duration": 65.0, "syncedLyrics": lrc(&my_version(), false, |t| t) }]);
+    f.http.route("api/search?artist_name=Ana+West&track_name=PAPER+CROWN+%28Remix%29", 200, &own.to_string());
+    f.nothing_else();
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    assert!(s.notice.is_none() && s.lyrics.synced && s.lyrics.source == LyricsSource::Lrclib, "{s:?} {:#?}", f.http.urls());
+}
+
+#[tokio::test]
+async fn a_transcription_that_stopped_partway_still_backs_the_real_words() {
+    let f = phone();
+    f.listed(&lrc(&my_version(), false, |t| t));
+    // Heard up to the end of the first verse and no further.
+    let part = misheard(&my_version()[..6]);
+    let text = lrc(&part.iter().map(String::as_str).collect::<Vec<_>>(), true, |t| t);
+    f.db.write(|c| user::put_auto(c, "901", &text, "small", crate::db::queries::now_s())).unwrap();
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    assert_eq!((s.lyrics.source, s.check, s.pieced), (LyricsSource::Lrclib, Some(Note::Checked), false), "{s:?}");
+    assert!(s.lyrics.timed.iter().any(|l| l.text.contains("marquis")), "the part never heard shows too");
+}
+
+#[tokio::test]
+async fn a_song_listed_under_the_guest_its_title_names_is_found_when_its_just_as_long() {
+    let f = phone();
+    f.called("PAPER CROWN (Remix) (feat. Cy Young & Dee)", "Ana West", "Ana West");
+    f.db.write(|c| Ok(c.execute("UPDATE albums SET subformats = '[\"demo\"]' WHERE id = '90'", [])?)).unwrap();
+    f.found("cy young", "PAPER CROWN %28Remix%29", "Paper Crown Remix", "Cy Young", &lrc(&my_version(), false, |t| t));
+    f.nothing_else();
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    assert!(s.notice.is_none() && s.lyrics.synced, "{s:?} {:#?}", f.http.urls());
+    // A few seconds off, and it may be their own song.
+    f.db.write(|c| Ok(c.execute("UPDATE tracks SET duration_ms = 71000 WHERE id = '901'", [])?)).unwrap();
+    assert!(f.svc.shown("901").await.unwrap().is_none_or(|s| !s.has_words()));
+}
+
+#[tokio::test]
+async fn another_cut_listed_under_the_same_album_waits_until_its_heard() {
+    let f = phone();
+    let theirs = serde_json::json!([{ "trackName": "Paper Crown", "artistName": "Ana West", "albumName": "Vault", "duration": 40.0, "syncedLyrics": lrc(&song(), false, |t| t) }]);
+    f.http.route("api/search?artist_name=Ana+West&track_name=Paper+Crown", 200, &theirs.to_string());
+    f.nothing_else();
+    assert_eq!(f.svc.shown("901").await.unwrap().unwrap().notice, Some(Notice::VersionHeld));
+}
+
+/// Real songs published in several versions, to measure on: a folder per
+/// song with a synced `.lrc` per version, in `PLATTER_TEST_VERSIONS`. Each
+/// version in turn is the one played: it's heard about as badly as the small
+/// speech model hears, and only the other versions' words can be found.
+#[tokio::test]
+#[ignore = "needs a folder of lyrics"]
+async fn real_versions_accuracy() {
+    use crate::lyrics::transcribe::score::score;
+    let root = std::path::PathBuf::from(std::env::var("PLATTER_TEST_VERSIONS").expect("PLATTER_TEST_VERSIONS"));
+    let mut songs: Vec<_> = std::fs::read_dir(root).unwrap().map(|e| e.unwrap().path()).collect();
+    songs.sort();
+    let (mut sums, mut n) = ([0.0f32; 4], 0);
+    for song in songs {
+        let texts: Vec<String> = (0..).map_while(|i| std::fs::read_to_string(song.join(format!("{i}.lrc"))).ok()).collect();
+        for (i, truth) in texts.iter().enumerate() {
+            let real = lyrics(truth);
+            let f = phone();
+            let hits: Vec<_> = texts
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| *k != i)
+                .map(|(k, t)| serde_json::json!({ "trackName": "Paper Crown", "artistName": "Ana West", "albumName": format!("Other {k}"), "duration": 300.0, "syncedLyrics": t }))
+                .collect();
+            f.http.route("api/search?artist_name=Ana+West&track_name=Paper+Crown", 200, &serde_json::Value::from(hits).to_string());
+            f.nothing_else();
+            let text = badly_heard(&real);
+            f.db.write(|c| user::put_auto(c, "901", &text, "small", crate::db::queries::now_s())).unwrap();
+            let s = f.svc.shown("901").await.unwrap().unwrap();
+            let words = |l: &Lyrics| l.timed.iter().map(|t| t.text.clone()).collect::<Vec<_>>().join("\n");
+            let (before, after) = (score(&words(&real), &words(&lyrics(&text))), score(&words(&real), &words(&s.lyrics)));
+            if let Ok(out) = std::env::var("PLATTER_TEST_OUT") {
+                let name = song.file_name().unwrap().to_string_lossy().into_owned();
+                let tagged: String = s.lyrics.timed.iter().map(|t| format!("{}\t{}\n", if t.words.is_empty() { "L" } else { "W" }, t.text)).collect();
+                std::fs::write(format!("{out}/{name}.{i}.shown"), tagged).unwrap();
+                std::fs::write(format!("{out}/{name}.{i}.heard"), words(&lyrics(&text))).unwrap();
+            }
+            println!(
+                "{:<40} {i}  heard {:.0}% (error {:.0}%)  shown {:.0}% (error {:.0}%) {}",
+                song.file_name().unwrap().to_string_lossy(),
+                before.found * 100.0,
+                before.wer * 100.0,
+                after.found * 100.0,
+                after.wer * 100.0,
+                if s.pieced { "fitted" } else if s.lyrics.source == LyricsSource::Auto { "heard" } else { "whole" },
+            );
+            for (sum, x) in sums.iter_mut().zip([before.found, before.wer, after.found, after.wer]) {
+                *sum += x;
+            }
+            n += 1;
+        }
+    }
+    println!("{n} versions: {:?}", sums.map(|s| s * 100.0 / n as f32));
+}
+
+/// Lyrics as a small speech model writes them down: 13% of the words wrong,
+/// 8% missing in stretches of a dozen, a few made up.
+fn badly_heard(l: &Lyrics) -> String {
+    let all: Vec<&str> = l.timed.iter().flat_map(|t| t.text.split_whitespace()).collect();
+    let mut seed = 7u32;
+    let mut roll = |n: usize| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) as usize % n
+    };
+    let stamp = |t: u32| format!("{:02}:{:02}.{:02}", t / 60_000, (t / 1000) % 60, (t % 1000) / 10);
+    let (mut out, mut skip) = (Vec::new(), 0);
+    for (i, line) in l.timed.iter().enumerate() {
+        let ws: Vec<&str> = line.text.split_whitespace().collect();
+        let room = l.timed.get(i + 1).map_or(3_000, |n| n.start_ms.saturating_sub(line.start_ms)).min(ws.len() as u32 * 450);
+        let mut row = Vec::new();
+        for (k, w) in ws.iter().enumerate() {
+            if skip == 0 && roll(1000) < 7 {
+                skip = 12;
+            }
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            let at = line.start_ms + room * k as u32 / ws.len() as u32;
+            let r = roll(100);
+            row.push(format!("<{}>{}", stamp(at), if r < 13 { all[roll(all.len())] } else { w }));
+            if r >= 97 {
+                row.push(format!("<{}>{}", stamp(at + 100), all[roll(all.len())]));
+            }
+        }
+        if !row.is_empty() {
+            out.push(format!("{}{}", row[0].split('>').next().unwrap().replace('<', "[") + "]", row.join(" ")));
+        }
+    }
+    out.join("\n")
+}
+
+#[tokio::test]
+async fn a_hearing_that_stopped_early_never_cuts_the_lyrics_short() {
+    let f = phone();
+    f.called("Paper Crown (Live)", "Ana West", "Ana West");
+    f.db.write(|c| Ok(c.execute("UPDATE tracks SET duration_ms = 190000 WHERE id = '901'", [])?)).unwrap();
+    f.svc.inner.sw.released_ok.store(true, Ordering::Relaxed);
+    f.listed(&lrc(&my_version(), false, |t| t));
+    let heard = lrc(&my_version()[..6], true, |t| t);
+    f.db.write(|c| user::put_auto(c, "901", &heard, "small", crate::db::queries::now_s())).unwrap();
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    let words = [s.lyrics.lines.join("\n"), s.lyrics.timed.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n")].concat();
+    assert!(!s.pieced && words.contains("marquis"), "{s:?}");
+}
+
+#[tokio::test]
+async fn another_artists_song_of_that_name_is_never_fitted_in() {
+    let f = phone();
+    f.called("Paper Crown [V2]", "Cy Young", "Host Dee");
+    // The mixtape host's own song has the same hook and first verse.
+    f.found("Host Dee", "Paper Crown", "Paper Crown", "Host Dee", &lrc(&[CHORUS, &VERSE[..1], OTHER_VERSE].concat(), false, |t| t));
+    f.nothing_else();
+    let text = lrc(&[VERSE, CHORUS].concat(), true, |t| t);
+    f.db.write(|c| user::put_auto(c, "901", &text, "small", crate::db::queries::now_s())).unwrap();
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    assert_eq!((s.lyrics.source, s.pieced), (LyricsSource::Auto, false), "{s:?}");
+}
+
+#[tokio::test]
+async fn lyrics_put_together_change_when_the_song_is_heard_again() {
+    let f = phone();
+    f.called("Paper Crown (Live)", "Ana West", "Ana West");
+    f.svc.inner.sw.released_ok.store(true, Ordering::Relaxed);
+    f.listed(&lrc(&[CHORUS, VERSE].concat(), false, |t| t));
+    let texts = |s: &Shown| s.lyrics.timed.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    let mut seen = Vec::new();
+    for heard in [[CHORUS, OTHER_VERSE].concat(), [CHORUS, OTHER_VERSE, OTHER_VERSE].concat()] {
+        let heard = lrc(&heard, true, |t| t);
+        f.db.write(|c| user::put_auto(c, "901", &heard, "small", crate::db::queries::now_s())).unwrap();
+        let s = f.svc.shown("901").await.unwrap().unwrap();
+        assert!(s.pieced, "{s:?}");
+        assert_eq!(f.svc.shown("901").await.unwrap().unwrap(), s, "asked again");
+        seen.push(texts(&s));
+    }
+    assert_ne!(seen[0], seen[1]);
+}
+
+/// A live version with the released chorus and its own verse, and what the
+/// check said about lyrics "901" has.
+async fn put_together(check: impl Fn(&Candidate) -> Option<candidates::Stored>) -> Shown {
+    let f = phone();
+    f.called("Paper Crown (Live)", "Ana West", "Ana West");
+    f.listed(&lrc(&[CHORUS, VERSE].concat(), false, |t| t));
+    let heard = lrc(&[CHORUS, &VERSE[..4], OTHER_VERSE].concat(), true, |t| t);
+    f.db.write(|c| user::put_auto(c, "901", &heard, "small", crate::db::queries::now_s())).unwrap();
+    for c in f.svc.resolve("901", true).await.unwrap().cands {
+        if let Some(v) = check(&c) {
+            f.db.write(|db| checker::save(db, "901", &c.key, &c.hash, &v, 1, None)).unwrap();
+        }
+    }
+    f.svc.shown("901").await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn lyrics_put_together_move_with_the_transcriptions_measured_timing() {
+    let first = |s: &Shown| s.lyrics.timed.iter().find(|t| !t.text.is_empty()).unwrap().start_ms;
+    let plain = put_together(|_| None).await;
+    let moved = put_together(|c| {
+        let points = vec![Point { at_ms: 0, offset_ms: 700 }];
+        (c.origin == Origin::Auto).then_some(candidates::Stored { verdict: Verdict::MatchOffset, score: 0.9, points })
+    })
+    .await;
+    assert!(plain.pieced && moved.pieced, "{plain:?} {moved:?}");
+    assert_eq!((first(&moved) - first(&plain), moved.auto_offset_ms), (700, 700));
+}
+
+/// The check listens to a few parts of a song, and those can all be the new
+/// verses. The transcription heard the rest too.
+#[tokio::test]
+async fn lines_that_were_heard_show_whatever_a_few_parts_said() {
+    let s = put_together(|c| (c.origin != Origin::Auto).then_some(candidates::Stored { verdict: Verdict::NoMatch, score: 0.0, points: vec![] })).await;
+    assert!(s.pieced, "{s:?}");
+}
+
+/// A computer that can listen to the song, before it has.
+struct NotYet;
+impl AudioCheck for NotYet {
+    fn available(&self) -> bool {
+        true
+    }
+    fn request(&self, _: CheckJob) {}
+}
+
+/// Every device shows the same words from the same finds and transcription,
+/// though only a computer checks them against the audio too. (Before another
+/// version was heard, a computer shows what was found while it checks, and a
+/// phone asks first.)
+#[tokio::test]
+async fn a_phone_and_a_computer_show_the_same_words() {
+    let own = [CHORUS, &VERSE[..4], OTHER_VERSE].concat();
+    let same: Vec<&str> = my_version();
+    let others = ["Nobody knows the harbour like the gulls do", "Rope and rust and diesel in the rain", "Tell the captain we are never leaving", "Every tide will bring us back again"].to_vec();
+    // Title, what's listed, what was heard.
+    let songs = [
+        ("Paper Crown", same.clone(), None),
+        ("Paper Crown", same.clone(), Some(same.clone())),
+        ("Paper Crown", others.clone(), Some(same.clone())),
+        ("Paper Crown (Live)", [CHORUS, VERSE].concat(), Some(own.clone())),
+        ("Paper Crown (Live)", others.clone(), Some(own.clone())),
+        ("Paper Crown [V2]", vec![], Some(own.clone())),
+    ];
+    for (title, listed, heard) in songs {
+        let mut seen = Vec::new();
+        for computer in [false, true] {
+            let f = phone();
+            f.called(title, "Ana West", "Ana West");
+            if computer {
+                f.svc.set_checker(Arc::new(NotYet));
+            }
+            if listed.is_empty() {
+                f.nothing_else();
+            } else {
+                f.listed(&lrc(&listed, false, |t| t));
+            }
+            if let Some(h) = &heard {
+                let text = lrc(h, true, |t| t);
+                f.db.write(|c| user::put_auto(c, "901", &text, "small", crate::db::queries::now_s())).unwrap();
+            }
+            let s = f.svc.shown("901").await.unwrap();
+            seen.push(s.map(|s| (user::sung(&s.lyrics).lines, s.lyrics.timed.iter().map(|t| (t.text.clone(), t.guess)).collect::<Vec<_>>(), s.pieced, s.lyrics.source)));
+        }
+        assert_eq!(seen[0], seen[1], "{title}, heard: {heard:?}");
+    }
 }

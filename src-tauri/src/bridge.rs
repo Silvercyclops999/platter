@@ -221,6 +221,10 @@ impl LibrarySource for PlexLibrary {
         self.client().await?.count(section_id, meta_type(kind)).await
     }
 
+    fn exact_counts(&self) -> bool {
+        true
+    }
+
     async fn artists(&self, section_id: &str, start: u64, size: u64) -> AppResult<Vec<Artist>> {
         Ok(self.client().await?.artists(section_id, start, size).await?.items)
     }
@@ -407,6 +411,10 @@ pub struct StreamPrefs {
     weak_until: Mutex<Option<std::time::Instant>>,
     /// The setting that turns that off.
     keep_quality: AtomicBool,
+    /// On a phone, away from home is mostly mobile data: its own choice
+    /// (Automatic keeps lossless files under 1.5 Mbps) instead of the
+    /// computer's away setting.
+    phone_away: Mutex<Option<crate::settings::MobileQuality>>,
 }
 
 /// The most a stream away from home gets while the signal is weak.
@@ -432,6 +440,29 @@ impl StreamPrefs {
 
     pub fn away(&self) -> Option<u32> {
         let set = Some(self.away_kbps.load(Ordering::Relaxed)).filter(|k| *k > 0);
+        self.eased(set)
+    }
+
+    /// The cap away from home for one song: the phone's choice when one is
+    /// set (it depends on whether the file is lossless and how big it is),
+    /// else the away setting.
+    pub fn away_for(&self, codec: Option<&str>, file_kbps: Option<u32>) -> Option<u32> {
+        let phone = *self.phone_away.lock();
+        match phone {
+            Some(q) => {
+                let lossless = crate::smart::eval::lossless_codec(codec);
+                self.eased(q.cap_kbps(lossless, file_kbps.unwrap_or(u32::MAX)))
+            }
+            None => self.away(),
+        }
+    }
+
+    /// Sets the phone's away-from-home choice (None on a computer).
+    pub fn set_phone_away(&self, q: Option<crate::settings::MobileQuality>) {
+        *self.phone_away.lock() = q;
+    }
+
+    fn eased(&self, set: Option<u32>) -> Option<u32> {
         if self.is_weak() { Some(set.map_or(WEAK_KBPS, |k| k.min(WEAK_KBPS))) } else { set }
     }
 
@@ -593,7 +624,7 @@ impl TrackResolver for PlexStreams {
             }
         };
         let prefs = &self.1;
-        if let Some(kbps) = stream_cap_kbps(client.connection(), track.bitrate, prefs.home(), prefs.away()) {
+        if let Some(kbps) = stream_cap_kbps(client.connection(), track.bitrate, prefs.home(), prefs.away_for(track.codec.as_deref(), track.bitrate)) {
             let session = transcode_session(&client, &track.id, false).await;
             let req = client.transcode_request(&track.id, kbps, &session)?;
             return Ok(StreamSource { reduced: Some(kbps), ..source_of(req, Some("mp3".into())) });
@@ -615,13 +646,13 @@ impl TrackResolver for PlexStreams {
             Ok(c) => c,
             Err(e) => return Some(Err(e)),
         };
-        stream_cap_kbps(client.connection(), track.bitrate, self.1.home(), self.1.away())?;
+        stream_cap_kbps(client.connection(), track.bitrate, self.1.home(), self.1.away_for(track.codec.as_deref(), track.bitrate))?;
         Some(client.stream_request(&track.part_key).map(|req| source_of(req, track.codec.clone())))
     }
 
     async fn reduced_now(&self, track: &Track) -> Option<Option<u32>> {
         let client = self.0.client_for(&track.id).await.ok()?;
-        Some(stream_cap_kbps(client.connection(), track.bitrate, self.1.home(), self.1.away()))
+        Some(stream_cap_kbps(client.connection(), track.bitrate, self.1.home(), self.1.away_for(track.codec.as_deref(), track.bitrate)))
     }
 
     /// The same path at the address the server answers at now.
@@ -1159,6 +1190,30 @@ mod tests {
         p.weak_signal();
         *p.weak_until.lock() = Some(std::time::Instant::now());
         assert_eq!(p.away(), Some(320));
+    }
+
+    #[test]
+    fn a_phone_away_from_home_follows_its_own_choice() {
+        use crate::settings::MobileQuality;
+        let p = StreamPrefs::new(None, Some(320));
+        // A computer: the away setting.
+        assert_eq!(p.away_for(Some("flac"), Some(900)), Some(320));
+        // A phone on Automatic: a CD-quality lossless file plays as it is,
+        // a big hi-res one comes at 320, and so does a lossy one over 320.
+        p.set_phone_away(Some(MobileQuality::Auto));
+        assert_eq!(p.away_for(Some("flac"), Some(900)), None);
+        assert_eq!(p.away_for(Some("flac"), Some(4_600)), Some(320));
+        assert_eq!(stream_cap_kbps(Some(ConnectionKind::Remote), Some(900), None, p.away_for(Some("flac"), Some(900))), None);
+        // The relay still never carries more than it can.
+        let relay = stream_cap_kbps(Some(ConnectionKind::Relay), Some(900), None, p.away_for(Some("flac"), Some(900)));
+        assert_eq!(relay, Some(RELAY_MAX_KBPS));
+        // A lower pick, and a weak signal, still win.
+        p.set_phone_away(Some(MobileQuality::Kbps192));
+        assert_eq!(p.away_for(Some("flac"), Some(900)), Some(192));
+        p.set_phone_away(Some(MobileQuality::Auto));
+        p.set_eases(true);
+        p.weak_signal();
+        assert_eq!(p.away_for(Some("flac"), Some(900)), Some(WEAK_KBPS));
     }
 
     #[test]

@@ -20,6 +20,8 @@ import {
   TAB_FADE_MS,
   UNDER_SHIFT,
   EDGE_PX,
+  MID_BACK_SLANT,
+  midBackAllowed,
   edgeClaims,
   edgeRelease,
   reduced,
@@ -29,6 +31,8 @@ import {
   whenIdle,
 } from "./motion";
 import { usePhoneUi } from "./phoneUi";
+import { HOLD_PX } from "./rowSwipe";
+import { HELD_EVENT } from "./gestures";
 
 export type MoveKind = "push" | "back" | "tab";
 
@@ -332,11 +336,15 @@ interface Swipe {
   lastT: number;
   width: number;
   keys: { top: number; under: number } | null;
+  /** Started away from the left edge: it has to be clearly sideways. */
+  mid: boolean;
 }
 
 /**
- * The drag from the left edge. A press within EDGE_PX of the edge is
- * watched; once it heads right more than up or down it is claimed (and the
+ * The drag back to the page before. A press within EDGE_PX of the left
+ * edge is watched, and so is one anywhere else on the page that isn't on
+ * something with its own sideways drag (a swiping row, a slider, a
+ * scrolled sideways list); once it heads right more than up or down it is claimed (and the
  * page stops scrolling), and the page follows the finger. Up or down first,
  * or leftwards (a shelf), it lets go and the page scrolls as usual.
  */
@@ -367,18 +375,23 @@ function useEdgeSwipe(
       if (dim.current) dim.current.style.opacity = String(1 - p);
     };
     const down = (e: PointerEvent) => {
-      if (settling || g) return;
+      if (settling) return;
+      // A press whose end never came (what it landed on went away mid-press)
+      // gives way to the next first finger; a live swipe keeps its own.
+      if (g && (g.claimed || !e.isPrimary || e.pointerId === g.id)) return;
+      g = null;
       if (e.pointerType === "mouse" && e.button !== 0) return;
       const left = el.getBoundingClientRect().left;
-      if (e.clientX - left > EDGE_PX || !apiRef.current.canStart()) return;
-      g = { id: e.pointerId, x0: e.clientX, y0: e.clientY, claimed: null, dx: 0, vx: 0, lastX: e.clientX, lastT: now(), width: el.clientWidth || 1, keys: null };
+      const mid = e.clientX - left > EDGE_PX;
+      if ((mid && !midBackAllowed(e.target, el)) || !apiRef.current.canStart()) return;
+      g = { id: e.pointerId, x0: e.clientX, y0: e.clientY, claimed: null, dx: 0, vx: 0, lastX: e.clientX, lastT: now(), width: el.clientWidth || 1, keys: null, mid };
     };
     const move = (e: PointerEvent) => {
       if (!g || e.pointerId !== g.id) return;
       const dx = e.clientX - g.x0;
       const dy = e.clientY - g.y0;
       if (g.claimed === null) {
-        const c = edgeClaims(dx, dy);
+        const c = edgeClaims(dx, dy, g.mid ? MID_BACK_SLANT : undefined);
         if (c === null) return;
         if (!c) {
           g = null;
@@ -438,7 +451,15 @@ function useEdgeSwipe(
       if (!t) return;
       const dx = t.clientX - g.x0;
       const dy = t.clientY - g.y0;
-      if (g.claimed || (dx > 0 && dx >= Math.abs(dy))) e.preventDefault();
+      // Not on the very first pixel: a scroll that starts a hair to the right still scrolls.
+      if (g.claimed || (dx >= (g.mid ? HOLD_PX : 1) && dx >= Math.abs(dy) * (g.mid ? MID_BACK_SLANT : 1))) e.preventDefault();
+    };
+    // A long press opened a menu: the finger still down doesn't go on to swipe the page.
+    const held = () => {
+      const s = g;
+      if (!s) return;
+      g = null;
+      if (s.claimed) settle(s, false);
     };
     const up = (e: PointerEvent) => end(e, false);
     const cancel = (e: PointerEvent) => end(e, true);
@@ -447,7 +468,9 @@ function useEdgeSwipe(
     el.addEventListener("pointerup", up, true);
     el.addEventListener("pointercancel", cancel, true);
     el.addEventListener("touchmove", touchMove, { passive: false, capture: true });
+    document.addEventListener(HELD_EVENT, held);
     return () => {
+      document.removeEventListener(HELD_EVENT, held);
       el.removeEventListener("pointerdown", down, true);
       el.removeEventListener("pointermove", move, true);
       el.removeEventListener("pointerup", up, true);

@@ -19,8 +19,9 @@
 //! when one of the tags is the one it computes itself.
 //!
 //! Joining uses SPAKE2 over the invite's secret ([`pake_guest_start`],
-//! [`pake_host`]): the first person to answer the invite and the host end up
-//! with a key nobody else who saw (or later gets) the invite can work out.
+//! [`pake_host`]), or X25519 from the join web page ([`web_host`]): each
+//! person who answers the invite and the host end up with a key of their
+//! own that nobody else who saw the exchange can work out.
 
 use std::collections::HashMap;
 
@@ -313,6 +314,52 @@ pub fn pake_host(invite_secret: &[u8], msg_a: &[u8]) -> AppResult<(Vec<u8>, [u8;
     let (s, msg_b) = Spake2::<Ed25519Group>::start_b(&Password::new(invite_secret), &a, &b);
     let k = s.finish(msg_a).map_err(|_| AppError::Invalid("bad join message".into()))?;
     Ok((msg_b, derive(&k, "join")))
+}
+
+// ---- joining from a web page ----------------------------------------------------
+
+/// A web page has no SPAKE2, so a guest joining from one agrees a key over
+/// X25519 instead: it sends its public key on the invite's channel (sealed
+/// with the invite secret, so only people with the link see it), the host
+/// answers with its own, and the key both take is bound to the invite secret.
+/// Someone else with the link who only reads the relay can't work it out.
+pub struct WebGuest(x25519_dalek::StaticSecret);
+
+fn web_key(invite_secret: &[u8], shared: &[u8; 32]) -> [u8; 32] {
+    derive(&[invite_secret, shared.as_slice()].concat(), "web join")
+}
+
+/// The guest's half (tests stand in for the web page with it).
+pub fn web_guest_start() -> (WebGuest, [u8; 32]) {
+    let s = x25519_dalek::StaticSecret::from(random32());
+    let p = x25519_dalek::PublicKey::from(&s);
+    (WebGuest(s), p.to_bytes())
+}
+
+pub fn web_guest_finish(state: WebGuest, invite_secret: &[u8], host_pub: &[u8]) -> AppResult<[u8; 32]> {
+    let host: [u8; 32] = host_pub.try_into().map_err(|_| AppError::Invalid("bad host key".into()))?;
+    let shared = state.0.diffie_hellman(&x25519_dalek::PublicKey::from(host));
+    if !shared.was_contributory() {
+        return Err(AppError::Invalid("bad host key".into()));
+    }
+    Ok(web_key(invite_secret, shared.as_bytes()))
+}
+
+/// The host's answer to a web guest's key, and the key both now share.
+pub fn web_host(invite_secret: &[u8], guest_pub: &[u8]) -> AppResult<([u8; 32], [u8; 32])> {
+    web_host_with(invite_secret, guest_pub, random32())
+}
+
+/// [`web_host`] with the host's secret key given (the cross-language test).
+pub(crate) fn web_host_with(invite_secret: &[u8], guest_pub: &[u8], host_secret: [u8; 32]) -> AppResult<([u8; 32], [u8; 32])> {
+    let guest: [u8; 32] = guest_pub.try_into().map_err(|_| AppError::Invalid("bad join message".into()))?;
+    let s = x25519_dalek::StaticSecret::from(host_secret);
+    let mine = x25519_dalek::PublicKey::from(&s).to_bytes();
+    let shared = s.diffie_hellman(&x25519_dalek::PublicKey::from(guest));
+    if !shared.was_contributory() {
+        return Err(AppError::Invalid("bad join message".into()));
+    }
+    Ok((mine, web_key(invite_secret, shared.as_bytes())))
 }
 
 /// What a session's server is called inside messages: a hash of the Plex

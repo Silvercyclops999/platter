@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 
 use super::soap::{CallError, Soap};
-use super::{DlnaDevice, text};
+use super::{DlnaDevice, Service, text};
 use crate::audio::queue::Repeat;
 use crate::error::{AppError, AppResult};
 use crate::remote::companion::Timeline;
@@ -109,12 +109,20 @@ impl DlnaLink {
         }
         let link = Self { dev, soap, st: Mutex::new(St { items, repeat, ..St::default() }) };
         link.load(start, offset_ms).await?;
-        if let Some(rc) = &link.dev.rendering
-            && let Ok(r) = link.soap.call(rc, "GetVolume", &[("InstanceID", "0".into()), ("Channel", "Master".into())]).await
-        {
+        let got = match (link.group_volume(), &link.dev.rendering) {
+            (Some(g), _) => link.soap.call(g, "GetGroupVolume", &[("InstanceID", "0".into())]).await.ok(),
+            (None, Some(rc)) => link.soap.call(rc, "GetVolume", &[("InstanceID", "0".into()), ("Channel", "Master".into())]).await.ok(),
+            (None, None) => None,
+        };
+        if let Some(r) = got {
             link.st.lock().volume = text(&r, "CurrentVolume").and_then(|v| v.parse().ok());
         }
         Ok(link)
+    }
+
+    /// Sonos rooms grouped together: their volume moves as one.
+    fn group_volume(&self) -> Option<&Service> {
+        self.dev.group_rendering.as_ref().filter(|_| self.dev.set.as_ref().is_some_and(|s| s.rooms > 1))
     }
 
     async fn av(&self, action: &str, args: &[(&str, String)]) -> Result<String, CallError> {
@@ -281,12 +289,16 @@ impl LanLink for DlnaLink {
                 r
             }
             RemoteCommand::Volume { volume } => {
-                let rc = self.dev.rendering.as_ref().ok_or_else(|| AppError::Invalid(format!("{} doesn't let Platter set its volume.", self.dev.name)))?;
                 let v = if volume.is_finite() { (volume.clamp(0.0, 1.0) * 100.0).round() as i64 } else { 0 };
-                let r = self
-                    .soap
-                    .call(rc, "SetVolume", &[("InstanceID", "0".into()), ("Channel", "Master".into()), ("DesiredVolume", v.to_string())])
-                    .await;
+                let r = match (self.group_volume(), &self.dev.rendering) {
+                    (Some(g), _) => self.soap.call(g, "SetGroupVolume", &[("InstanceID", "0".into()), ("DesiredVolume", v.to_string())]).await,
+                    (None, Some(rc)) => {
+                        self.soap
+                            .call(rc, "SetVolume", &[("InstanceID", "0".into()), ("Channel", "Master".into()), ("DesiredVolume", v.to_string())])
+                            .await
+                    }
+                    (None, None) => return Err(AppError::Invalid(format!("{} doesn't let Platter set its volume.", self.dev.name))),
+                };
                 let r = simple(r);
                 if r.is_ok() {
                     self.st.lock().volume = Some(v);

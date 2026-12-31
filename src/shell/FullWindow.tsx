@@ -11,7 +11,6 @@ import { player, usePlayer } from "../stores/player";
 import { nav } from "../stores/router";
 import { useSettings } from "../stores/settings";
 import { useUi } from "../stores/ui";
-import { actionableNotice, useLyrics } from "./lyrics";
 import { LyricsPane, useLyricsBackground } from "./LyricsView";
 import { contextRoute, useNowPlayingDetails } from "./nowPlaying";
 import { SEEK_KEY_STEP } from "./PlayerBar";
@@ -174,7 +173,6 @@ function useRootClasses(idle: boolean) {
 
 function FullWindowView() {
   const track = usePlayer((s) => s.state?.track);
-  const { lyrics, loading: lyricsLoading, info: lyricsInfo } = useLyrics(track?.id);
   const { details } = useNowPlayingDetails(track?.id);
   const mode = useFullWindow((s) => s.mode);
   const turntable = useSettings((s) => (s.settings?.recordMotion ?? "off") !== "off");
@@ -207,8 +205,6 @@ function FullWindowView() {
     };
   }, []);
 
-  const hasLyrics = !!lyrics || actionableNotice(lyricsInfo);
-  const noLyrics = !!track && !lyricsLoading && !hasLyrics;
   // The signal path opens from the player bar's badge, and from here.
   const signalOn = useSettings((s) => s.settings?.signalPathBadge !== false);
   const remote = usePlayer((s) => !!s.remote);
@@ -352,7 +348,7 @@ function FullWindowView() {
           <div className="fw__modes" role="group" aria-label="Show">
             <ModeToggle mode="artwork" current={mode} label="Artwork" icon={<Disc3 size={18} />} />
             <ModeToggle mode="artist" current={mode} label="Artist image" off={!artistPhoto} offTip="No artist image" icon={<UserRound size={18} />} />
-            <ModeToggle mode="lyrics" current={mode} label="Lyrics" off={noLyrics || !track} offTip="No lyrics for this song" icon={<MicVocal size={18} />} />
+            <ModeToggle mode="lyrics" current={mode} label="Lyrics" off={!track} icon={<MicVocal size={18} />} />
             <ModeToggle mode="visualizer" current={shown} label="Visualizer" icon={<AudioLines size={18} />} />
           </div>
           <span className="fw__divider" aria-hidden="true" />

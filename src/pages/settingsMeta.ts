@@ -113,6 +113,7 @@ export const COMMON: ReadonlySet<string> = new Set([
   "qualityAway",
   "outputDevice",
   "leveling",
+  "loudnessLevel",
   "eqEnabled",
   // Library: syncing, search beyond the library, mixes and Stats.
   "librarySafe",
@@ -226,6 +227,7 @@ export const ADVANCED: ReadonlySet<string> = new Set([
   "linkFeatured",
   "libraryChipsRemember",
   "playlistAskDuplicates",
+  "playlistFits",
   "playlistNewName",
   "likedMeans",
   "bookmarksInLibrary",
@@ -247,6 +249,7 @@ export const ADVANCED: ReadonlySet<string> = new Set([
   "dragAndDrop",
   "searchSuggestions",
   "searchTypos",
+  "musicLinks",
   "searchRecents",
   "catalogueSource",
   "askBeforeGet",
@@ -333,7 +336,8 @@ export const ADVANCED: ReadonlySet<string> = new Set([
   "upgradeOfficialPrefix",
   "betterCopiesAim",
   "upgradesAsk",
-  "followGetSingles",
+  "followSingles",
+  "followRecent",
   "autoRequestCap",
   "discordClearOnPause",
   "discordStatusLine",
@@ -450,6 +454,7 @@ const BY_KEY: Record<string, HelpRef> = {
   tautulliUrl: ["stats-and-wrapped", "plays-from-before-platter"],
   crossfade: ["playing-and-queue", "crossfade"],
   leveling: ["playing-and-queue", "loudness-leveling"],
+  loudnessLevel: ["playing-and-queue", "loudness-leveling"],
   eqEnabled: ["playing-and-queue", "equalizer"],
   tuneHeadphones: ["playing-and-queue", "equalizer"],
   smartShuffle: ["playing-and-queue", "shuffle"],
@@ -602,8 +607,8 @@ export function onPhone(row: { key: string; page?: PageId }): boolean {
   return !DESKTOP_ONLY.has(row.key) && !PHONE_REPLACED.has(row.key) && !(row.page && DESKTOP_ONLY_PAGES.has(row.page));
 }
 
-/** Rows the phone shows its own way: Theme and Follow system become one Look row. */
-export const PHONE_REPLACED: ReadonlySet<string> = new Set(["theme", "followSystem"]);
+/** Rows the phone shows its own way: Theme and Follow system become one Look row, and the phone has its own away-from-home quality. */
+export const PHONE_REPLACED: ReadonlySet<string> = new Set(["theme", "followSystem", "qualityAway"]);
 
 /** A row's words said for a phone: "this computer" becomes "this phone". */
 export function phoneText(text: string): string {

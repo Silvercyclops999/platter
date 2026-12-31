@@ -9,6 +9,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { backend } from "../lib/backend";
 import type { AppError, PinInfo, ServerInfo } from "../lib/types";
 import { AddServerFlow, type AddressKind } from "../pages/AddServer";
+import { serverOrder, signInStartError } from "../lib/serverList";
+import { setupProblemWords, useSetupProblem } from "../lib/setupProblem";
 import { useApp } from "../stores/app";
 import { Wordmark } from "../shell/Logo";
 import { useUi } from "../stores/ui";
@@ -65,7 +67,7 @@ export function PhoneSignIn({ onBack }: { onBack?: () => void } = {}) {
     try {
       setPin(await backend.authStart());
     } catch (e) {
-      setError((e as AppError).message ?? "Couldn't reach plex.tv");
+      setError(signInStartError(e));
     } finally {
       setBusy(false);
     }
@@ -159,7 +161,11 @@ export function PhoneSignIn({ onBack }: { onBack?: () => void } = {}) {
         <>
           <div className="ph-signin__words">
             <h1 className="ph-title ph-signin__title">Approve Platter on plex.tv</h1>
-            <p className="ph-signin__lead">Platter opened plex.tv in your browser. Sign in there, approve Platter, then come back here.</p>
+            <p className="ph-signin__lead">
+              {pin?.opened === false
+                ? "Platter couldn't open your browser. Copy the sign-in link, open it in Safari, approve Platter, then come back here."
+                : "Platter opened plex.tv in your browser. Sign in there, approve Platter, then come back here."}
+            </p>
             <p className="ph-signin__waiting" role="status">
               <span className="ph-signin__pulse" aria-hidden="true" />
               Waiting for you to approve
@@ -187,13 +193,21 @@ export function PhoneSignIn({ onBack }: { onBack?: () => void } = {}) {
           </div>
         </>
       )}
-      {error && (
+      {(error ?? (!pending ? auth?.signInError : null)) && (
         <p className="ph-signin__error" role="alert">
-          {error}
+          {error ?? auth?.signInError}
         </p>
       )}
     </Frame>
   );
+}
+
+/** A server's second line on the phone (the lamp says online or not). */
+function phoneServerNote(s: ServerInfo): string {
+  const whose = s.owned ? "Your server" : "Shared with you";
+  if (s.hasMusic === true) return `${whose}, has music`;
+  if (s.hasMusic === false) return `${whose}, no music library`;
+  return whose;
 }
 
 /** Signed in, with several servers to choose from. */
@@ -203,8 +217,20 @@ export function PhoneServerPick() {
   const [err, setErr] = useState<string | null>(null);
   const [picking, setPicking] = useState<string | null>(null);
   useEffect(() => {
-    backend.serversList().then(setServers, (e: AppError) => setErr(e.message));
+    backend.serversList().then((l) => setServers(serverOrder(l)), (e: AppError) => setErr(e.message));
   }, []);
+  const noneOnline = !!servers && servers.length > 0 && !servers.some((s) => s.online);
+  const [looking, setLooking] = useState(false);
+  const lookAgain = () => {
+    tap();
+    setLooking(true);
+    setErr(null);
+    backend
+      .serverCheckNow()
+      .then(() => backend.serversList())
+      .then((l) => setServers(serverOrder(l)), (e: AppError) => setErr(e.message))
+      .finally(() => setLooking(false));
+  };
   const pick = (s: ServerInfo) => {
     tap();
     setErr(null);
@@ -223,7 +249,13 @@ export function PhoneServerPick() {
       <div className="ph-signin__words">
         <p className="ph-eyebrow">Signed in</p>
         <h1 className="ph-title ph-signin__title">Choose your server</h1>
-        <p className="ph-signin__lead">{accessRemoved ? "You no longer have access to that server. Pick another one." : "Pick the Plex server that has your music."}</p>
+        <p className="ph-signin__lead">
+          {accessRemoved
+            ? "You no longer have access to that server. Pick another one."
+            : noneOnline
+              ? "None of your Plex servers can be reached right now. Turn on the computer that runs Plex, and it shows up here."
+              : "Pick the Plex server that has your music. You can change it later in Settings."}
+        </p>
       </div>
       <ul className="ph-servers" aria-label="Servers" aria-busy={!servers || undefined}>
         {servers
@@ -235,7 +267,7 @@ export function PhoneServerPick() {
                   </span>
                   <span className="ph-row__text">
                     <span className="ph-row__title">{s.name}</span>
-                    <span className="ph-row__sub">{picking === s.machineId ? "Connecting" : s.owned ? "Your server" : "Shared with you"}</span>
+                    <span className="ph-row__sub">{picking === s.machineId ? "Connecting" : phoneServerNote(s)}</span>
                   </span>
                   <span className={`ph-server__state ${s.online ? "is-on" : ""}`}>
                     <span className="ph-server__lamp" aria-hidden="true" />
@@ -247,11 +279,64 @@ export function PhoneServerPick() {
           : [0, 1].map((i) => <li key={i} className="ph-server ph-server--ghost" />)}
       </ul>
       {servers && servers.length === 0 && <p className="ph-signin__lead">No servers on this Plex account yet.</p>}
+      {noneOnline && (
+        <div className="ph-signin__actions">
+          <button type="button" className="ph-big-btn" onClick={lookAgain} disabled={looking}>
+            {looking ? "Looking" : "Look again"}
+          </button>
+        </div>
+      )}
       {err && (
         <p className="ph-signin__error" role="alert">
           {err}
         </p>
       )}
+    </Frame>
+  );
+}
+
+/** Signed in to Plex with nothing to connect to: no server on the account, or plex.tv didn't answer. */
+export function PhoneSetupProblem() {
+  const auth = useApp((s) => s.auth);
+  const { looking, lookAgain } = useSetupProblem();
+  const [leaving, setLeaving] = useState(false);
+  if (!auth?.problem) return null;
+  const w = setupProblemWords(auth.problem, auth.username ?? null, "phone");
+  return (
+    <Frame step="problem">
+      <Brand />
+      <div className="ph-signin__words" data-testid="setup-problem" data-problem={auth.problem}>
+        <p className="ph-eyebrow">Signed in</p>
+        <h1 className="ph-title ph-signin__title">{w.title}</h1>
+        <p className="ph-signin__lead">{w.lead}</p>
+        {w.steps.length > 0 && (
+          <ol className="ph-signin__steps">
+            {w.steps.map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ol>
+        )}
+        <p className="ph-signin__waiting" role="status">
+          <span className="ph-signin__pulse" aria-hidden="true" />
+          {looking ? "Looking now" : w.waiting}
+        </p>
+      </div>
+      <div className="ph-signin__actions">
+        <button type="button" className="ph-big-btn is-primary" onClick={() => (tap(), lookAgain())} disabled={looking}>
+          {w.retry}
+        </button>
+        <button
+          type="button"
+          className="ph-big-btn is-quiet"
+          disabled={leaving}
+          onClick={() => {
+            setLeaving(true);
+            void backend.authSignOut().finally(() => setLeaving(false));
+          }}
+        >
+          Use another Plex account
+        </button>
+      </div>
     </Frame>
   );
 }

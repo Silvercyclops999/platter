@@ -495,6 +495,13 @@ pub fn known_in(c: &Connection, line: &str) -> AppResult<Vec<String>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Every name [`known_in`] looks through, lower case, for splitting many
+/// lines in one go.
+pub fn known_names(c: &Connection) -> AppResult<std::collections::HashSet<String>> {
+    let mut st = c.prepare_cached("SELECT lower(title) FROM artists UNION SELECT key FROM credit_names")?;
+    Ok(st.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?)
+}
+
 /// The credited names of a track's artist line, split with the known names.
 pub fn line_credits(c: &Connection, line: &str) -> AppResult<Vec<String>> {
     line_credits_keeping(c, line, None)

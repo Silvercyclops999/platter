@@ -110,7 +110,12 @@ struct Away {
 /// The rig's device away from home with no address of its own, and a Bridge
 /// at home that knows who is protected when `modes`.
 async fn away(asks: bool, modes: bool) -> Away {
+    away_with(asks, modes, |_| {}).await
+}
+
+async fn away_with(asks: bool, modes: bool, setup: impl Fn(&Rig)) -> Away {
     let r = rig();
+    setup(&r);
     for_real(&r);
     let (dir, db, bridge) = r.bridge();
     let mut s = crate::settings::load(&db);
@@ -204,6 +209,69 @@ async fn an_artist_protected_on_the_device_is_protected_at_home_too() {
     let out = a.tap().await;
     assert!(out.is_err(), "{out:?}");
     assert!(a.r.web.writes().is_empty(), "nothing was sent to Lidarr");
+}
+
+/// A curated artist's new release, asked for away from home: the Bridge
+/// knows Lidarr's folder for them is apart from their files.
+#[tokio::test]
+async fn a_curated_artists_new_release_goes_beside_their_files_from_away_too() {
+    use super::beside_tests::{OWN, curate, writes};
+    let a = away_with(true, true, |r| curate(r, OWN)).await;
+    let rec = a.tap().await.unwrap();
+    assert!(matches!(rec.state, RequestState::Searching | RequestState::Downloading), "{:?} {:?}", rec.state, rec.message);
+    assert_eq!(rec.destination.as_deref(), Some(OWN));
+    assert_eq!(a.sent(), ["ask"]);
+    assert!(!writes(&a.r).is_empty());
+}
+
+/// The Bridge has no library; the desktop shared which songs are held.
+#[tokio::test]
+async fn a_curated_artists_held_song_is_never_asked_for_from_away() {
+    use super::beside_tests::{OWN, add_track, curate, writes};
+    let a = away_with(true, true, |r| {
+        curate(r, OWN);
+        add_track(r, "t8", "Second Wind", "a1", None);
+    })
+    .await;
+    let e = a.r.lidarr.request_with(input(super::mbpick::tests::RG_SINGLE, "Second Wind", None), Speed::Quick).await.unwrap_err().to_string();
+    assert!(e.contains("You have Second Wind already"), "{e}");
+    assert!(writes(&a.r).is_empty());
+}
+
+/// The Bridge's own daily look asks for new singles with nobody around: the
+/// same songs are left alone, and a new one goes into Lidarr's own folder.
+#[tokio::test]
+async fn the_bridges_own_look_leaves_held_songs_alone_too() {
+    use super::beside_tests::{OWN, add_track, curate, writes};
+    for held in [true, false] {
+        let a = away_with(true, true, |r| {
+            curate(r, OWN);
+            if held {
+                add_track(r, "t8", "Second Wind", "a1", None);
+            }
+        })
+        .await;
+        let rec = a.far.bridge.request_auto(input(super::mbpick::tests::RG_SINGLE, "Second Wind", None)).await.unwrap();
+        if held {
+            assert_eq!(rec.state, RequestState::Failed);
+            assert!(rec.message.as_deref().unwrap().contains("You have Second Wind already"), "{:?}", rec.message);
+            assert!(writes(&a.r).is_empty());
+        } else {
+            assert_eq!(rec.state, RequestState::Searching, "{:?}", rec.message);
+            assert_eq!(rec.destination.as_deref(), Some(OWN));
+        }
+    }
+}
+
+/// Their folder moves into the curated one after the modes were shared.
+#[tokio::test]
+async fn a_folder_that_moved_since_the_last_look_gets_nothing_from_away() {
+    use super::beside_tests::{CURATED, OWN, curate, writes};
+    let a = away_with(true, true, |r| curate(r, OWN)).await;
+    a.r.web.st.lock().artists[0]["path"] = json!(CURATED);
+    let out = a.tap().await;
+    assert!(out.is_err(), "{out:?}");
+    assert!(writes(&a.r).is_empty());
 }
 
 #[tokio::test]

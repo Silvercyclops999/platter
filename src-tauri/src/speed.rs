@@ -231,9 +231,11 @@ pub fn speed_mark(kind: SpeedKind, ms: u32) -> AppResult<()> {
             Ok(())
         }
         SpeedKind::AppOpen => {
+            crate::platform::foreground::opened();
             static DONE: AtomicBool = AtomicBool::new(false);
             if !DONE.swap(true, Ordering::AcqRel) && !UNSEEN.load(Ordering::Acquire) {
                 record(kind, u32::try_from(started().elapsed().as_millis()).unwrap_or(u32::MAX));
+                tracing::info!("speed: the page itself took {ms} ms of that");
             }
             Ok(())
         }

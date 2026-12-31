@@ -1,6 +1,7 @@
 //! The release radar with MusicBrainz, Lidarr and notifications faked.
 //! Nothing here reaches a real MusicBrainz or Lidarr.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -47,6 +48,15 @@ fn answer(extra: Vec<Value>) -> Value {
             &days_ago(10),
             &["Official"],
             json!([{"name": "Northlight", "joinphrase": " & ", "artist": {"id": ARTIST, "name": "Northlight"}}, {"name": "Guest", "artist": {"id": OTHER, "name": "Guest"}}]),
+        ),
+        rg(
+            &id(12),
+            "Their Record",
+            "Album",
+            &[],
+            &days_ago(10),
+            &["Official"],
+            json!([{"name": "Guest", "joinphrase": " & ", "artist": {"id": OTHER, "name": "Guest"}}, {"name": "Northlight", "artist": {"id": ARTIST, "name": "Northlight"}}]),
         ),
         rg(&id(8), "Old News", "Album", &[], &days_ago(400), &["Official"], n()),
         rg(&id(9), "Harbor Lights", "EP", &[], &days_ago(5), &["Official"], ac(HARBOR, "Harbor Sound")),
@@ -105,6 +115,8 @@ struct FakeLidarr {
     claims: Mutex<HashMap<String, ClaimState>>,
     /// The shared day counts, by device ("me" is this one).
     days: Mutex<HashMap<String, (i64, usize)>>,
+    /// Every claim made.
+    claimed: Mutex<HashSet<String>>,
 }
 
 #[async_trait]
@@ -159,7 +171,11 @@ impl RadarLidarr for FakeLidarr {
         Ok(r)
     }
     fn claim(&self, event: &str) -> AppResult<ClaimState> {
+        self.claimed.lock().insert(event.to_string());
         Ok(self.claims.lock().get(event).cloned().unwrap_or(ClaimState::Ours))
+    }
+    fn claimed(&self, event: &str) -> bool {
+        self.claimed.lock().contains(event) || self.claims.lock().contains_key(event)
     }
     fn asked_on(&self, day: i64) -> usize {
         self.days.lock().values().filter(|d| d.0 == day).map(|d| d.1).sum()
@@ -276,12 +292,13 @@ fn one_search_asks_for_several_artists_since_the_window_opened() {
 }
 
 #[tokio::test]
-async fn only_official_albums_eps_and_singles_by_the_artist_alone_in_the_window() {
+async fn only_official_albums_eps_and_singles_the_artist_leads_in_the_window() {
     let r = rig();
     r.radar.check().await.unwrap();
     let mut t = r.titles();
     t.sort();
-    assert_eq!(t, vec!["First Light", "Harbor Lights", "Lanterns", "Low Water", "Quiet Sketches"]);
+    // "Northlight & Guest" is theirs; "Guest & Northlight" is Guest's.
+    assert_eq!(t, vec!["First Light", "Harbor Lights", "Lanterns", "Low Water", "Quiet Sketches", "Together Again"]);
     // Newest first.
     assert_eq!(r.titles()[0], "Harbor Lights");
     let page = r.radar.page().unwrap();
@@ -394,7 +411,7 @@ async fn musicbrainz_down_or_offline_keeps_what_was_found() {
     r.later(CHECK_EVERY);
     *r.mb.down.lock() = true;
     assert!(r.radar.check().await.is_err());
-    assert_eq!(r.titles().len(), 5, "the last answers stay");
+    assert_eq!(r.titles().len(), 6, "the last answers stay");
     assert!(!r.radar.due(), "a failed look waits an hour before the next try");
     r.later(RETRY_AFTER);
     assert!(r.radar.due());
@@ -423,6 +440,8 @@ async fn many_artists_go_a_few_to_a_search_and_unfollowed_ones_drop_off() {
 fn auto_rig() -> Rig {
     let r = rig();
     r.lidarr.ready.store(true, Ordering::Relaxed);
+    // What came out just before a follow has tests of its own.
+    r.settings(|s| s.follow_recent = false);
     r
 }
 
@@ -500,9 +519,9 @@ async fn following_gets_new_albums_and_eps_found_after_the_follow() {
     );
     let o = r.radar.check().await.unwrap();
     let asked: Vec<String> = o.auto.iter().map(|x| x.title.clone()).collect();
-    assert_eq!(asked, vec!["Moon EP", "Paper Moon"], "albums and EPs, not singles, and only for followed artists");
+    assert_eq!(asked, vec!["Moon EP", "Moon Single", "Paper Moon"], "albums, EPs and singles, and only for followed artists");
     let summary = r.notes.0.lock().iter().find(|(t, _)| t == "New from artists you follow").cloned().unwrap();
-    assert_eq!(summary.1, "Getting 2 new albums: Moon EP, Paper Moon.");
+    assert_eq!(summary.1, "Getting 3 new releases: Moon EP, Moon Single, Paper Moon.");
     let item = r.radar.page().unwrap().items.into_iter().find(|i| i.title == "Paper Moon").unwrap();
     assert_eq!(item.request, Some(RequestState::Searching));
     assert!(item.auto);
@@ -510,7 +529,7 @@ async fn following_gets_new_albums_and_eps_found_after_the_follow() {
     r.later(CHECK_EVERY);
     let o = r.radar.check().await.unwrap();
     assert!(o.auto.is_empty());
-    assert_eq!(r.lidarr.list.lock().len(), 2);
+    assert_eq!(r.lidarr.list.lock().len(), 3);
 }
 
 #[tokio::test]
@@ -573,7 +592,7 @@ async fn singles_too_just_show_and_releases_found_before_the_follow() {
     r.later(CHECK_EVERY);
     assert!(r.radar.check().await.unwrap().auto.is_empty(), "found before the follow");
     // Singles once Singles too is on; nothing for an artist set to just show.
-    r.settings(|s| s.follow_get_singles = true);
+    r.settings(|s| s.follow_singles = true);
     crate::social::follows::set_just_show(r.follows.as_ref(), "ar1", true).unwrap();
     r.later(CHECK_EVERY);
     r.mb.route(
@@ -607,7 +626,7 @@ async fn the_daily_cap_holds_refusals_dont_count_and_the_rest_wait_for_tomorrow(
     let summary = r.notes.0.lock().iter().find(|(t, _)| t == "New from artists you follow").cloned().unwrap().1;
     assert_eq!(
         summary,
-        "Getting 2 new albums: A Side, B Side. 1 couldn't be asked for. Requests in Settings say why. 1 more waits for tomorrow (up to 2 a day)."
+        "Getting 2 new releases: A Side, B Side. 1 couldn't be asked for. Requests in Settings say why. 1 more waits for tomorrow (up to 2 a day)."
     );
     // Later the same day: the cap is used up.
     let day = (*r.now.lock()).div_euclid(DAY);
@@ -767,7 +786,7 @@ async fn the_bridge_plan_has_the_follows_that_get_new_albums_with_their_ids() {
         ])
         .unwrap();
     r.settings(|s| {
-        s.follow_get_singles = true;
+        s.follow_singles = true;
         s.auto_request_cap = 5;
     });
     // An artist followed since the last look has their id looked up for it.
@@ -793,10 +812,16 @@ async fn the_bridge_plan_has_the_follows_that_get_new_albums_with_their_ids() {
     let p = r.radar.bridge_plan().await;
     assert!(!p.on);
     assert!(p.follows.is_empty());
+    // The Release radar shelf off: following still gets new music.
     r.settings(|s| {
         s.follow_get = true;
         s.release_radar = false;
     });
+    assert!(r.radar.bridge_plan().await.on);
+    // Nobody followed to get it: nothing to hand over.
+    let mut all = r.follows.list().unwrap();
+    all.iter_mut().for_each(|f| f.just_show = true);
+    r.follows.save(&all).unwrap();
     assert!(!r.radar.bridge_plan().await.on);
 }
 
@@ -828,6 +853,7 @@ fn plan_for_northlight() -> bridge::RadarPlan {
     bridge::RadarPlan {
         on: true,
         singles: false,
+        recent: false,
         cap: 2,
         follows: vec![bridge::PlanFollow { id: "ar1".into(), title: "Northlight".into(), mbid: Some(ARTIST.into()), followed_at: 1 }],
     }
@@ -840,7 +866,7 @@ fn the_bridge_takes_a_plan_into_its_settings() {
     assert!(bridge::take_plan(&db, "desk", Some(&plan_for_northlight())).unwrap());
     assert!(!bridge::take_plan(&db, "desk", Some(&plan_for_northlight())).unwrap(), "the same plan again changes nothing");
     let s = crate::settings::load(&db);
-    assert!(s.release_radar && s.follow_get && !s.follow_get_singles && !s.radar_notify);
+    assert!(s.release_radar && s.follow_get && !s.follow_singles && !s.radar_notify && !s.follow_recent);
     assert_eq!(s.auto_request_cap, 2);
     assert!(radar.due());
     assert_eq!(radar.artists(), vec![RadarArtist { id: Some("ar1".into()), name: "Northlight".into() }], "followed artists only, no listening of its own");
@@ -921,7 +947,7 @@ fn the_newest_plan_wins_and_an_unpaired_device_is_forgotten() {
     // Northlight was unfollowed on the phone: the computer's older list doesn't keep it.
     assert_eq!(bridge::plan(&db), phone);
     let s = crate::settings::load(&db);
-    assert!(s.follow_get_singles);
+    assert!(s.follow_singles);
     assert_eq!(s.auto_request_cap, 5);
     assert_eq!(bridge::plan_links(&db), vec!["desk".to_string(), "phone".to_string()]);
     // Turned off on the phone: off.
@@ -955,4 +981,236 @@ async fn a_release_already_on_the_requests_list_isnt_asked_for_or_claimed() {
     r.later(1800);
     assert!(r.radar.get_waiting().await.unwrap().is_empty(), "passed over for good");
     assert_eq!(r.lidarr.asked_on((*r.now.lock()).div_euclid(DAY)), 0);
+}
+
+#[tokio::test]
+async fn following_gets_new_music_with_the_release_radar_shelf_off() {
+    let r = auto_rig();
+    r.settings(|s| s.release_radar = false);
+    assert!(r.radar.due(), "a follow is enough for the daily look");
+    r.radar.check().await.unwrap();
+    assert!(r.radar.page().unwrap().items.is_empty(), "the shelf stays hidden");
+    assert_eq!(r.mb.count(HARBOR), 0, "only followed artists are looked at, not those played most");
+    r.later(CHECK_EVERY);
+    r.mb.route("/release-group?query=", Some(answer(vec![album(20, "Paper Moon", 1)])));
+    let o = r.radar.check().await.unwrap();
+    assert_eq!(o.auto.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), vec!["Paper Moon"]);
+    let notes = r.notes.0.lock().clone();
+    assert!(notes.iter().any(|(t, _)| t == "New from artists you follow"), "what's got is said");
+    assert!(!notes.iter().any(|(t, _)| t.starts_with("New album") || t == "Release radar"), "the shelf's own notices stay off");
+    // No Lidarr, or nobody to get for: no looks at all.
+    r.lidarr.ready.store(false, Ordering::Relaxed);
+    r.later(CHECK_EVERY);
+    assert!(!r.radar.due());
+    r.lidarr.ready.store(true, Ordering::Relaxed);
+    r.settings(|s| s.follow_get = false);
+    assert!(!r.radar.due());
+}
+
+#[tokio::test]
+async fn a_followed_artist_found_under_another_name_is_still_got_for() {
+    // Played most as one name ("Kanye West"), followed later as another
+    // ("Ye"): the same artist on MusicBrainz.
+    let r = auto_rig();
+    r.follows.save(&[]).unwrap();
+    r.top.0.lock().insert(0, RadarArtist { id: Some("ar1".into()), name: "Northlight".into() });
+    r.mb.route("/release-group?query=", Some(answer(vec![album(20, "Paper Moon", -10)])));
+    r.radar.check().await.unwrap();
+    assert!(r.lidarr.list.lock().is_empty());
+    *r.now.lock() += 3600;
+    r.follows
+        .save(&[FollowedArtist { id: "ar8".into(), title: "Nordlicht".into(), thumb: None, followed_at: *r.now.lock(), just_show: false, mbid: Some(ARTIST.into()) }])
+        .unwrap();
+    // Out after the follow: got, though the radar first found it under the other name.
+    r.later(CHECK_EVERY);
+    let o = r.radar.check().await.unwrap();
+    assert_eq!(o.auto.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), vec!["Paper Moon"]);
+    assert_eq!(o.auto[0].artist_mbid.as_deref(), Some(ARTIST), "the request checks the credit by id");
+}
+
+#[tokio::test]
+async fn a_follow_says_plainly_whether_new_music_comes_in_and_why_not() {
+    let r = auto_rig();
+    let line = |id: &str| r.radar.follow_status(id).line;
+    assert!(!r.radar.follow_status("ar2").followed, "not followed: nothing to say");
+    // Not looked at yet: it says when it starts.
+    let mut all = r.follows.list().unwrap();
+    all.push(FollowedArtist { id: "ar9".into(), title: "Nobody Known".into(), thumb: None, followed_at: 1, just_show: false, mbid: None });
+    r.follows.save(&all).unwrap();
+    assert_eq!(line("ar9"), "Platter starts watching for Nobody Known's new releases within a day.");
+    r.radar.check().await.unwrap();
+    let st = r.radar.follow_status("ar1");
+    assert!(st.getting);
+    assert_eq!(st.line, "New albums and singles come in by themselves. Newest: Together Again, January 5, 2027.");
+    let st = r.radar.follow_status("ar9");
+    assert!(!st.getting);
+    assert_eq!(st.line, "Platter couldn't tell which artist Nobody Known is on MusicBrainz, so it can't watch for their new releases.");
+    // A new release that was refused says so, with why.
+    r.later(CHECK_EVERY);
+    r.mb.route("/release-group?query=", Some(answer(vec![album(20, "Refused Moon", 1)])));
+    r.radar.check().await.unwrap();
+    assert_eq!(
+        line("ar1"),
+        "New albums and singles come in by themselves. The last one, Refused Moon, couldn't be got. MusicBrainz lists this only as a bootleg or promo."
+    );
+    // Why not, in order.
+    r.lidarr.ready.store(false, Ordering::Relaxed);
+    assert_eq!(line("ar1"), "Lidarr isn't ready yet, so nothing new comes in.");
+    r.settings(|s| s.follow_get = false);
+    assert_eq!(line("ar1"), "Getting new music for artists you follow is off in Settings.");
+    let mut all = r.follows.list().unwrap();
+    all[0].just_show = true;
+    r.follows.save(&all).unwrap();
+    let st = r.radar.follow_status("ar1");
+    assert!(!st.getting && st.followed);
+    assert_eq!(st.line, "Set to just show new releases, so nothing comes in by itself.");
+}
+
+#[test]
+fn dates_read_plainly() {
+    assert_eq!(super::plain_date("2026-03-28"), "March 28, 2026");
+    assert_eq!(super::plain_date("2026-03"), "March 2026");
+    assert_eq!(super::plain_date("2026"), "2026");
+}
+
+#[tokio::test]
+async fn releases_an_artist_leads_kept_for_the_first_time_are_not_taken_as_new() {
+    let r = auto_rig();
+    r.radar.check().await.unwrap();
+    // As an older build left it: those weren't kept then.
+    let raw = r.db.read(|c| kv_get(c, super::STORE_KEY)).unwrap().unwrap();
+    let mut v: Value = serde_json::from_str(&raw).unwrap();
+    v["leads"] = json!(false);
+    v["items"] = json!(v["items"].as_array().unwrap().iter().filter(|i| i["title"] != "Together Again").cloned().collect::<Vec<_>>());
+    r.db.write(|c| kv_set(c, super::STORE_KEY, &v.to_string())).unwrap();
+    r.later(CHECK_EVERY);
+    let o = r.radar.check().await.unwrap();
+    assert!(o.new.is_empty() && o.auto.is_empty(), "{:?}", o.new);
+    assert!(r.titles().contains(&"Together Again".to_string()), "shown, as already there");
+    // One that turns up after that is new.
+    r.later(CHECK_EVERY);
+    let duet = rg(
+        &id(30),
+        "Duet Days",
+        "Single",
+        &[],
+        &days_ago(1),
+        &["Official"],
+        json!([{"name": "Northlight", "joinphrase": " & ", "artist": {"id": ARTIST, "name": "Northlight"}}, {"name": "Guest", "artist": {"id": OTHER, "name": "Guest"}}]),
+    );
+    r.mb.route("/release-group?query=", Some(answer(vec![duet])));
+    let o = r.radar.check().await.unwrap();
+    assert_eq!(o.auto.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), vec!["Duet Days"]);
+}
+
+#[tokio::test]
+async fn what_came_out_just_before_a_follow_comes_in_but_no_back_catalog() {
+    let r = rig();
+    r.lidarr.ready.store(true, Ordering::Relaxed);
+    r.settings(|s| s.auto_request_cap = 10);
+    // Followed today: the last two months count, older ones don't.
+    r.follows.save(&[FollowedArtist { id: "ar1".into(), title: "Northlight".into(), thumb: None, followed_at: NOW, just_show: false, mbid: None }]).unwrap();
+    r.mb.route("/release-group?query=", Some(answer(vec![album(25, "Long Ago", 75)])));
+    let o = r.radar.check().await.unwrap();
+    let asked: Vec<String> = o.auto.iter().map(|x| x.title.clone()).collect();
+    // Newest first. First Light is in the library, Quiet Sketches shares a
+    // title with one there, Harbor Sound is only played a lot.
+    assert_eq!(asked, vec!["Together Again", "Lanterns", "Low Water"]);
+    // Never asked twice.
+    r.later(CHECK_EVERY);
+    assert!(r.radar.check().await.unwrap().auto.is_empty());
+    assert_eq!(r.lidarr.list.lock().len(), 3);
+}
+
+#[tokio::test]
+async fn new_releases_go_before_recent_ones_under_the_daily_cap() {
+    let r = rig();
+    r.lidarr.ready.store(true, Ordering::Relaxed);
+    r.settings(|s| s.auto_request_cap = 1);
+    r.radar.check().await.unwrap();
+    r.later(CHECK_EVERY);
+    r.mb.route("/release-group?query=", Some(answer(vec![album(20, "Paper Moon", 1)])));
+    let o = r.radar.check().await.unwrap();
+    assert_eq!(o.auto.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), vec!["Paper Moon"]);
+    // The first look got Together Again; Lanterns and Low Water wait their turn.
+    assert_eq!(o.waiting, 2);
+}
+
+#[tokio::test]
+async fn recent_releases_an_older_build_passed_over_come_in_once() {
+    // An older build: nothing from before, and singles passed over when
+    // they were turned on.
+    let r = auto_rig();
+    r.settings(|s| s.follow_singles = false);
+    r.radar.check().await.unwrap();
+    r.later(CHECK_EVERY);
+    r.settings(|s| s.follow_singles = true);
+    assert!(r.radar.check().await.unwrap().auto.is_empty());
+    // Lanterns was asked for by hand.
+    let hand = RequestInput { release_group_id: id(1), title: "Lanterns".into(), artist: "Northlight".into(), artist_id: None, artist_mbid: None, typed: None };
+    r.lidarr.request_auto(hand).await.unwrap();
+    // Now with this build.
+    r.settings(|s| s.follow_recent = true);
+    r.later(CHECK_EVERY);
+    let o = r.radar.check().await.unwrap();
+    assert_eq!(o.auto.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), vec!["Together Again", "Low Water"]);
+    r.later(CHECK_EVERY);
+    assert!(r.radar.check().await.unwrap().auto.is_empty(), "once");
+    assert_eq!(r.lidarr.list.lock().len(), 3);
+}
+
+#[test]
+fn a_plan_from_an_older_device_still_gets_recent_releases() {
+    let p: bridge::RadarPlan = serde_json::from_str(r#"{"on":true,"singles":true,"cap":3,"follows":[]}"#).unwrap();
+    assert!(p.recent);
+}
+
+#[tokio::test]
+async fn a_request_cancelled_since_isnt_asked_for_again() {
+    let r = auto_rig();
+    r.radar.check().await.unwrap();
+    r.later(CHECK_EVERY);
+    r.mb.route("/release-group?query=", Some(answer(vec![album(20, "Paper Moon", 1)])));
+    assert_eq!(r.radar.check().await.unwrap().auto.len(), 1);
+    // Cancelled: it leaves the list, its claim stays.
+    r.lidarr.list.lock().clear();
+    r.settings(|s| s.follow_recent = true);
+    r.later(CHECK_EVERY);
+    let o = r.radar.check().await.unwrap();
+    assert!(!o.auto.iter().any(|x| x.title == "Paper Moon"));
+}
+
+#[tokio::test]
+async fn albums_the_library_has_dont_count_as_waiting() {
+    let r = rig();
+    r.lidarr.ready.store(true, Ordering::Relaxed);
+    r.settings(|s| s.auto_request_cap = 3);
+    let o = r.radar.check().await.unwrap();
+    // Together Again, Lanterns, Low Water; First Light and Quiet Sketches are in the library.
+    assert_eq!(o.auto.len(), 3);
+    assert_eq!(o.waiting, 0);
+}
+
+#[test]
+fn only_full_dates_out_by_today_and_inside_the_window_reach_back() {
+    let a = FollowedArtist { id: "ar1".into(), title: "Northlight".into(), thumb: None, followed_at: NOW - 200 * DAY, just_show: false, mbid: None };
+    let f = |date: String| Found {
+        release_group_id: id(1),
+        title: "T".into(),
+        artist: "Northlight".into(),
+        artist_id: None,
+        artist_mbid: ARTIST.into(),
+        kind: "album".into(),
+        date,
+        found_at: NOW,
+        baseline: true,
+    };
+    assert!(reaches_back(&f(days_ago(80)), &a, NOW), "since the follow, inside the window");
+    assert!(!reaches_back(&f(days_ago(100)), &a, NOW), "never past the window");
+    assert!(!reaches_back(&f(ymd(NOW + DAY)), &a, NOW), "not out yet");
+    assert!(!reaches_back(&f(days_ago(10)[..7].to_string()), &a, NOW), "a month only");
+    assert!(!reaches_back(&f(days_ago(10)[..4].to_string()), &a, NOW), "a year only");
+    let today = FollowedArtist { followed_at: NOW, ..a };
+    assert!(reaches_back(&f(days_ago(59)), &today, NOW));
+    assert!(!reaches_back(&f(days_ago(61)), &today, NOW), "two months before the follow at most");
 }

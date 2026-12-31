@@ -424,7 +424,7 @@ export function onSeek(f: () => void): () => void {
 const isPlaying = (s: string | undefined) => s === "playing" || s === "loading" || s === "buffering";
 
 /**
- * "Lyrics: Auto-show when available": a new song with synced lyrics that
+ * "Lyrics: When available": a new song with synced lyrics that
  * starts while the now-playing panel is open opens the expanded view in
  * lyrics mode. An expanded view that's already open keeps the mode the user
  * picked. The session restored at launch doesn't count, and Off never opens it.

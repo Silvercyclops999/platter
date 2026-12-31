@@ -3,6 +3,7 @@
  * eras and genres. They live in Library under the Crates pill; a crate opens
  * its own page of records.
  */
+import { openAlbumSheet } from "../holdMenus";
 import { Play, Shuffle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Art } from "../../components/Art";
@@ -156,7 +157,7 @@ export function PhoneCrate({ kind, crateKey }: { kind: CrateKind; crateKey: stri
       <ul className="ph-lib-grid">
         {data.albums.map(({ album }) => (
           <li key={album.id}>
-            <ShelfCard title={album.title} sub={album.year ? `${album.artistTitle}, ${album.year}` : album.artistTitle} artist={album.artistTitle} thumb={album.thumb} kind="album" onOpen={() => nav.go({ name: "album", id: album.id })} />
+            <ShelfCard title={album.title} sub={album.year ? `${album.artistTitle}, ${album.year}` : album.artistTitle} artist={album.artistTitle} thumb={album.thumb} kind="album" onOpen={() => nav.go({ name: "album", id: album.id })} onHold={() => openAlbumSheet(album.id)} />
           </li>
         ))}
       </ul>
