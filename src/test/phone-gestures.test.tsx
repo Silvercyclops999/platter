@@ -9,7 +9,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backend } from "../lib/backend";
 import { usePhoneForm } from "../phone/form";
-import { HOLD_MS, holdAction, holdRef, installLongPress } from "../phone/gestures";
+import { HELD_EVENT, HOLD_MS, holdAction, holdRef, installLongPress } from "../phone/gestures";
 import { autoScrollStep, AUTO_SCROLL_MAX_PX, dragShift, evenTarget, midsTarget } from "../phone/listDrag";
 import { MINI_OPEN_PX, miniRelease } from "../phone/miniSwipe";
 import { edgeClaims, MID_BACK_SLANT, midBackAllowed } from "../phone/motion";
@@ -97,6 +97,30 @@ describe("long press", () => {
     stop();
   });
 
+  it("a press on something that went away mid-press (a cover that loaded) opens no menu", () => {
+    vi.useFakeTimers();
+    const { root, menu, stop } = setup();
+    const stand = document.createElement("span");
+    root.querySelector(".main")!.appendChild(stand);
+    down(stand);
+    stand.remove();
+    act(() => void vi.advanceTimersByTime(HOLD_MS + 10));
+    expect(menu).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("a menu that opens tells the swipes under the finger to let go", () => {
+    vi.useFakeTimers();
+    const { main, stop } = setup();
+    const heard = vi.fn();
+    document.addEventListener(HELD_EVENT, heard);
+    down(main);
+    act(() => void vi.advanceTimersByTime(HOLD_MS + 10));
+    expect(heard).toHaveBeenCalledTimes(1);
+    document.removeEventListener(HELD_EVENT, heard);
+    stop();
+  });
+
   it("only rows and tiles with a menu answer; handles and plain buttons don't", () => {
     const { root, stop } = setup();
     expect(holdAction(root.querySelector(".main"), root)).toBeTypeOf("function");
@@ -159,7 +183,16 @@ describe("the back swipe from mid-page", () => {
     document.body.appendChild(host);
     expect(midBackAllowed(host.querySelector("h1"), host)).toBe(true);
     expect(midBackAllowed(host.querySelector(".ph-swipe button"), host)).toBe(false);
+    // A row with nothing to do on a right swipe leaves it to the page.
+    host.querySelector(".ph-swipe")!.classList.add("ph-swipe--no-right");
+    expect(midBackAllowed(host.querySelector(".ph-swipe button"), host)).toBe(true);
+    host.querySelector(".ph-swipe")!.classList.remove("ph-swipe--no-right");
     expect(midBackAllowed(host.querySelector(".ph-seek span"), host)).toBe(false);
+    // A map or anything else drawn to be dragged keeps its own drags.
+    const stage = document.createElement("div");
+    stage.innerHTML = `<canvas role="application"></canvas>`;
+    host.querySelector(".ph-page")!.appendChild(stage);
+    expect(midBackAllowed(stage.querySelector("canvas"), host)).toBe(false);
     // A sideways shelf scrolled along scrolls back first; one at its start lets the swipe through.
     const shelf = host.querySelector<HTMLElement>(".shelf")!;
     Object.defineProperty(shelf, "scrollWidth", { value: 900 });
@@ -292,6 +325,33 @@ describe("pull to refresh", () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
+  it("the system taking the touch mid-pull refreshes nothing, and the page goes back", () => {
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    render(<Page refresh={refresh} />);
+    const el = screen.getByTestId("page");
+    touch(el, "touchStart", 100);
+    touch(el, "touchMove", 120);
+    touch(el, "touchMove", 400);
+    fireEvent.touchCancel(el, { touches: [], changedTouches: [{ clientX: 100, clientY: 400 }] });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(el.className).not.toContain("is-following");
+  });
+
+  it("a second finger during a pull doesn't leave the page stuck down", () => {
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    render(<Page refresh={refresh} />);
+    const el = screen.getByTestId("page");
+    touch(el, "touchStart", 100);
+    touch(el, "touchMove", 120);
+    touch(el, "touchMove", 180);
+    fireEvent.touchStart(el, { touches: [{ clientX: 100, clientY: 180 }, { clientX: 200, clientY: 300 }], changedTouches: [{ clientX: 200, clientY: 300 }] });
+    fireEvent.touchEnd(el, { touches: [{ clientX: 100, clientY: 180 }], changedTouches: [{ clientX: 200, clientY: 300 }] });
+    expect(el.className).toContain("is-following");
+    touch(el, "touchEnd", 180);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(el.className).not.toContain("is-following");
+  });
+
   it("a refresh that fails still ends (the page stays as it was)", async () => {
     const refresh = vi.fn().mockRejectedValue(new Error("offline"));
     render(<Page refresh={refresh} />);
@@ -351,5 +411,30 @@ describe("the queue's handles", () => {
     await new Promise((r) => requestAnimationFrame(() => r(null)));
     up(next, 300, 230, 5);
     expect(move).toHaveBeenCalledTimes(1);
+  });
+
+  it("Arrow Up on the first song from the album moves it into the added songs", async () => {
+    const { usePlayer, player } = await import("../stores/player");
+    const t = (await backend.playlistPage("500")).tracks;
+    const item = (track: (typeof t)[number], i: number, source: "context" | "user" = "context") => ({ itemId: `q${i}`, track, source });
+    const s = {
+      status: "paused" as const,
+      track: t[0],
+      positionMs: 0,
+      durationMs: t[0].durationMs,
+      volume: 0.5,
+      muted: false,
+      shuffle: false,
+      shuffledContexts: [],
+      repeat: "off" as const,
+      queue: { current: item(t[0], 0), userQueue: [item(t[5], 5, "user")], nextUp: [item(t[1], 1), item(t[2], 2)], history: [], context: { kind: "playlist" as const, id: "500", title: "List" } },
+    };
+    act(() => usePlayer.setState({ state: s as never, local: s as never, positionMs: 0, durationMs: s.durationMs, remote: null }));
+    const move = vi.spyOn(player, "queueMove").mockResolvedValue(undefined);
+    const { PhoneShell } = await import("../phone/PhoneShell");
+    render(<PhoneShell />);
+    act(() => phone.push({ kind: "queue" }));
+    fireEvent.keyDown(await screen.findByTestId("handle-q1"), { key: "ArrowUp" });
+    expect(move).toHaveBeenCalledWith("q1", 0);
   });
 });

@@ -31,6 +31,8 @@ import {
   whenIdle,
 } from "./motion";
 import { usePhoneUi } from "./phoneUi";
+import { HOLD_PX } from "./rowSwipe";
+import { HELD_EVENT } from "./gestures";
 
 export type MoveKind = "push" | "back" | "tab";
 
@@ -373,7 +375,11 @@ function useEdgeSwipe(
       if (dim.current) dim.current.style.opacity = String(1 - p);
     };
     const down = (e: PointerEvent) => {
-      if (settling || g) return;
+      if (settling) return;
+      // A press whose end never came (what it landed on went away mid-press)
+      // gives way to the next first finger; a live swipe keeps its own.
+      if (g && (g.claimed || !e.isPrimary || e.pointerId === g.id)) return;
+      g = null;
       if (e.pointerType === "mouse" && e.button !== 0) return;
       const left = el.getBoundingClientRect().left;
       const mid = e.clientX - left > EDGE_PX;
@@ -445,7 +451,15 @@ function useEdgeSwipe(
       if (!t) return;
       const dx = t.clientX - g.x0;
       const dy = t.clientY - g.y0;
-      if (g.claimed || (dx > 0 && dx >= Math.abs(dy) * (g.mid ? MID_BACK_SLANT : 1))) e.preventDefault();
+      // Not on the very first pixel: a scroll that starts a hair to the right still scrolls.
+      if (g.claimed || (dx >= (g.mid ? HOLD_PX : 1) && dx >= Math.abs(dy) * (g.mid ? MID_BACK_SLANT : 1))) e.preventDefault();
+    };
+    // A long press opened a menu: the finger still down doesn't go on to swipe the page.
+    const held = () => {
+      const s = g;
+      if (!s) return;
+      g = null;
+      if (s.claimed) settle(s, false);
     };
     const up = (e: PointerEvent) => end(e, false);
     const cancel = (e: PointerEvent) => end(e, true);
@@ -454,7 +468,9 @@ function useEdgeSwipe(
     el.addEventListener("pointerup", up, true);
     el.addEventListener("pointercancel", cancel, true);
     el.addEventListener("touchmove", touchMove, { passive: false, capture: true });
+    document.addEventListener(HELD_EVENT, held);
     return () => {
+      document.removeEventListener(HELD_EVENT, held);
       el.removeEventListener("pointerdown", down, true);
       el.removeEventListener("pointermove", move, true);
       el.removeEventListener("pointerup", up, true);
