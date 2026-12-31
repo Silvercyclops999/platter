@@ -76,6 +76,8 @@ jobs:
           # Lyrics for every song: its line, and the speech helper starts and ends cleanly.
           docker exec bridge platter-bridge status | grep -q "Lyrics"
           docker exec bridge sh -c 'platter-bridge --speech-worker </dev/null >/dev/null'
+          # The second listener starts, and says so when its model isn't there.
+          docker exec bridge sh -c '(echo "{\"model\":\"none.gguf\",\"threads\":1,\"gpu\":false,\"pieces\":[],\"samples\":0}"; sleep 5) | platter-hear' | grep -q '^{"failed":'
           docker exec bridge platter-bridge health
           test "$(docker exec bridge id -u)" != "0"
           test -z "$(docker port bridge)"

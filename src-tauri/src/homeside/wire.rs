@@ -75,6 +75,9 @@ pub struct BridgeConfig {
     /// The night hours that work runs in.
     #[serde(default)]
     pub lyrics_hours: NightHours,
+    /// "Listen twice" on the computer. None from builds before it (on).
+    #[serde(default)]
+    pub lyrics_twice: Option<bool>,
     /// The computer's offset from UTC (seconds east), so night is the
     /// user's night whatever time zone the container is in.
     #[serde(default)]

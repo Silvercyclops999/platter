@@ -407,6 +407,8 @@ export const NOTICES: { name: string; licence: string }[] = [
   { name: "whisper-rs", licence: "Unlicense" },
   { name: "Vulkan headers and Vulkan-Hpp (transcription on the graphics card)", licence: "Apache-2.0 or MIT" },
   { name: "Whisper speech models (downloaded when asked)", licence: "MIT" },
+  { name: "transcribe.cpp and its Rust binding (transcription)", licence: "MIT" },
+  { name: "Qwen3-ASR speech model (downloaded when needed)", licence: "Apache-2.0" },
   { name: "rusty-chromaprint (audio fingerprints, a port of Chromaprint)", licence: "MIT" },
 ];
 
@@ -4161,6 +4163,15 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       description: "Uses a little more of the processor while you're away. This device only.",
       more: "After 5 minutes without the keyboard or mouse, and while plugged in, background work uses a little more of the processor. It goes back as soon as you're back. This device only.",
       control: (ids) => toggle(s, "transcribeFasterAway", ids),
+    },
+    {
+      key: "transcribeTwice",
+      section: "Library and lyrics",
+      page: "transcription",
+      title: "Listen twice for better words",
+      description: "A bigger speech model checks the words. This device only.",
+      more: "A bigger speech model listens to each song after the first one and gets more of the words right. It downloads once, about 2 GB, and a song takes longer. It needs a graphics card, so a computer without one skips it. A Platter Bridge paired with this computer does the same, on its processor. This device only.",
+      control: (ids) => toggle(s, "transcribeTwice", ids),
     },
     {
       key: "transcribeUnreleased",

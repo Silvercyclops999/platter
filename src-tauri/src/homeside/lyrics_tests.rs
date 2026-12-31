@@ -175,6 +175,7 @@ fn build_with_root(dir: &Path, db: DbHandle, store: SyncStore, music: bool, cloc
             fetch: fetch.clone(),
             recognizer: rec.clone(),
             voice: None,
+            second: None,
             songs: Arc::new(MountSongs { db: db.clone(), plex_root: root.clone(), mount: mount.clone() }),
             other: other.clone(),
             // A small server: 2 threads in the background, 4 for a song someone plays.
@@ -207,7 +208,7 @@ fn fx() -> (Fx, tempfile::TempDir) {
 }
 
 async fn on(f: &Fx) {
-    f.l.set_opts(Opts { on: true, hours: NightHours::Night, utc_offset_s: 0, lrclib: false }).await;
+    f.l.set_opts(Opts { on: true, hours: NightHours::Night, utc_offset_s: 0, lrclib: false, once: false }).await;
 }
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -384,7 +385,7 @@ async fn by_day_nothing_starts_and_songs_in_the_queue_wait_for_the_night() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(f.rec.runs.load(Ordering::SeqCst), 0);
     // Night again (in the computer's time zone, six hours behind UTC).
-    f.l.set_opts(Opts { on: true, hours: NightHours::Night, utc_offset_s: -6 * 3600, lrclib: false }).await;
+    f.l.set_opts(Opts { on: true, hours: NightHours::Night, utc_offset_s: -6 * 3600, lrclib: false, once: false }).await;
     f.clock.store(NOON - 4 * 3600, Ordering::SeqCst);
     until("t1 done", || has_lyrics(&f.db, "t1")).await;
 }

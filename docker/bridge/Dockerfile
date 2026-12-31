@@ -25,8 +25,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,id=cargo-registry-${TARG
     cd src-tauri \
  && cargo build --locked --profile bridge --bin platter-bridge --features bridge,transcribe \
  && cp target/bridge/platter-bridge /platter-bridge
+# The second listener, a small program of its own next to the Bridge's.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,id=cargo-registry-${TARGETPLATFORM} \
+    --mount=type=cache,target=/src/hear/target,id=hear-target-${TARGETPLATFORM} \
+    cd hear \
+ && cargo build --locked --release \
+ && cp target/release/platter-hear /platter-hear
 # Nothing of the desktop (webview, audio) may be linked in, nor the Vulkan loader.
-RUN ldd /platter-bridge && ! ldd /platter-bridge | grep -Eiq 'webkit|gtk|asound|appindicator|vulkan'
+RUN ldd /platter-bridge /platter-hear && ! ldd /platter-bridge /platter-hear | grep -Eiq 'webkit|gtk|asound|appindicator|vulkan'
 
 FROM debian:trixie-slim
 # libgomp1: the speech model's threads (whisper.cpp uses OpenMP).
@@ -36,7 +42,7 @@ RUN apt-get update \
  && useradd --system --uid 1000 --user-group --home-dir /data --shell /usr/sbin/nologin platter \
  && mkdir -p /data \
  && chown platter:platter /data
-COPY --from=build /platter-bridge /usr/local/bin/platter-bridge
+COPY --from=build /platter-bridge /platter-hear /usr/local/bin/
 LABEL org.opencontainers.image.title="Platter Bridge" \
       org.opencontainers.image.description="Optional home side for Platter: lyrics for every song at night, and Lidarr while no computer has Platter open." \
       org.opencontainers.image.source="https://github.com/Silvercyclops999/platter" \

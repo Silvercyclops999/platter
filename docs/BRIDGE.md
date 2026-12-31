@@ -53,6 +53,12 @@ batch. A song you play that the Bridge hasn't reached yet is still
 transcribed on the spot when transcription is on there. If the Bridge stops
 answering, or can't do the work, your computers carry on as before.
 
+A bigger speech model then listens to the song once more and says what the
+words are; the first one says when they're sung. Together they get more
+words right than either alone. This is "Listen twice for better words" in
+Platter's settings, on unless you turn it off. The model is about 1.3 GB,
+and it's skipped while the server is short of memory.
+
 The speech model (Small, about 190 MB) and the one that takes the singing
 apart (about 84 MB) download into the appdata folder the first time, from
 the same places and with the same checksum check as on a computer. If the
@@ -60,10 +66,11 @@ second one can't be downloaded or used, songs are heard as they are. A file that
 and tried again a week later. The Bridge never writes to the music folder
 for this.
 
-A song is read whole and decoded by the Bridge itself; only the two models
-run, in a separate helper process. The Bridge can use around 1.5 GB of memory
+A song is read whole and decoded by the Bridge itself; only the models
+run, in separate helper processes. The Bridge can use around 3 GB of memory
 while it works, so if you like to cap containers,
-add `--memory 2g` (or the same under Unraid's Extra Parameters).
+add `--memory 4g` (or the same under Unraid's Extra Parameters). With less
+the bigger model sits out and 2 GB is enough.
 
 The Bridge needs to know which of Plex's folders `/music` is. Once it has
 read your Plex library it works that out by itself; setting
@@ -263,7 +270,7 @@ updates, it gives that up once and asks for its own sign-in instead.
 - The Bridge only makes outgoing connections: to the relay, Lidarr, Plex,
   plex.tv, MusicBrainz (to check albums Bring in my listening asks for, and
   to look for new albums from artists you follow),
-  Hugging Face once for each of the two lyrics models, and LRCLIB only while Lyrics from
+  Hugging Face once for each of the three lyrics models, and LRCLIB only while Lyrics from
   LRCLIB is on in Platter. Your songs' audio never leaves the server.
   It opens no ports. Its health check and status page listen on 127.0.0.1
   inside the container, for Docker and `platter-bridge status` only.

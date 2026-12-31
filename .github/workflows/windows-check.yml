@@ -13,6 +13,8 @@ on:
       - "src-tauri/Cargo.lock"
       - "src-tauri/.cargo/**"
       - "src-tauri/src/lyrics/transcribe/**"
+      - "hear/**"
+      - "scripts/build-hear.mjs"
       - ".github/workflows/windows-check.yml"
   workflow_dispatch:
 
@@ -89,3 +91,59 @@ jobs:
           $out = (& target\debug\platter.exe --speech-probe | Out-String).Trim()
           "probe: $out"
           if ($LASTEXITCODE -ne 0) { throw "the probe failed" }
+
+  # The second listener, as the release bundles it: it starts, and says so
+  # when its model isn't there, also without a graphics driver.
+  hear:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: hear
+      - name: Short build path
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force hear\target | Out-Null
+          New-Item -ItemType Junction -Path C:\t -Target "$PWD\hear\target" | Out-Null
+          Add-Content $env:GITHUB_ENV "CARGO_TARGET_DIR=C:\t"
+      - id: vulkan-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\VulkanSDK
+          key: vulkan-sdk-${{ env.VULKAN_VERSION }}-windows
+      - if: steps.vulkan-cache.outputs.cache-hit != 'true'
+        name: Install the Vulkan SDK
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --root "C:\VulkanSDK\$env:VULKAN_VERSION" --accept-licenses --default-answer --confirm-command install
+      - shell: pwsh
+        run: |
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\Bin"
+      - name: Build it
+        run: node scripts/build-hear.mjs
+      # Its input stays open until it has answered, as Platter does it: it
+      # ends by itself once that closes.
+      - name: It starts and answers
+        shell: pwsh
+        run: |
+          $exe = "$PWD\src-tauri\binaries\platter-hear-x86_64-pc-windows-msvc.exe"
+          & "C:\Program Files\LLVM\bin\llvm-objdump.exe" -p $exe | Select-String "DLL Name"
+          $start = [System.Diagnostics.ProcessStartInfo]::new($exe)
+          $start.UseShellExecute = $false
+          $start.RedirectStandardInput = $true
+          $start.RedirectStandardOutput = $true
+          $p = [System.Diagnostics.Process]::Start($start)
+          $p.StandardInput.Write('{"model":"none.gguf","threads":1,"gpu":false,"pieces":[],"samples":0}' + "`n")
+          $p.StandardInput.Flush()
+          $said = $p.StandardOutput.ReadToEnd().Trim()
+          $p.WaitForExit()
+          "said: $said"
+          "exit code: 0x{0:X}" -f $p.ExitCode
+          if (-not $said.StartsWith('{"failed":')) { throw "the second listener didn't start" }

@@ -317,6 +317,7 @@ export const ADVANCED: ReadonlySet<string> = new Set([
   // Lyrics transcription: background work.
   "transcribePauseBusy",
   "transcribeFasterAway",
+  "transcribeTwice",
   "transcribeUnreleased",
   "syncTranscriptions",
   // Integrations: tokens, caches, ports and the finer Discord and Lidarr rules.

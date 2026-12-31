@@ -991,7 +991,7 @@ impl Bridge {
             self.p.db.write(|c| kv_set(c, LIDARR_ON_KEY, if lidarr_on { "1" } else { "0" }))?;
         }
         if let (Some(on), Some(l)) = (cfg.lyrics, self.lyrics()) {
-            l.set_opts(Opts { on, hours: cfg.lyrics_hours, utc_offset_s: cfg.utc_offset_s.clamp(-14 * 3600, 14 * 3600), lrclib: cfg.lrclib }).await;
+            l.set_opts(Opts { on, hours: cfg.lyrics_hours, utc_offset_s: cfg.utc_offset_s.clamp(-14 * 3600, 14 * 3600), lrclib: cfg.lrclib, once: cfg.lyrics_twice == Some(false) }).await;
         }
         let key = self.p.env.lidarr_key.clone().or_else(|| cfg.lidarr_key.clone().filter(|_| has_lidarr));
         if let Some(k) = key {

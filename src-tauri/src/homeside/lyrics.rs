@@ -37,8 +37,8 @@ use crate::lyrics::transcribe::audio::AudioError;
 use crate::lyrics::transcribe::engine::Recognizer;
 use crate::lyrics::transcribe::model::{ModelFetch, ModelKind, ModelStore};
 use crate::lyrics::transcribe::{
-    Conditions, Deps, FailureKind, Official, OtherLyrics, PauseReason, SongAudio, SongReader, TranscribeEvents, TranscribeStatus, Transcriber, VoiceDeps,
-    gpu, pace, speed, voice,
+    Conditions, Deps, FailureKind, Official, OtherLyrics, PauseReason, SecondDeps, SongAudio, SongReader, TranscribeEvents, TranscribeStatus, Transcriber,
+    VoiceDeps, gpu, pace, second, speed, voice,
 };
 use crate::sync::SyncStore;
 
@@ -74,6 +74,9 @@ pub struct Opts {
     pub utc_offset_s: i64,
     /// Ask LRCLIB too before transcribing.
     pub lrclib: bool,
+    /// Without the second listener.
+    #[serde(default)]
+    pub once: bool,
 }
 
 /// Two threads at night (four for a song someone plays) on a small server,
@@ -331,6 +334,8 @@ pub struct LyricsDeps {
     pub recognizer: Arc<dyn Recognizer>,
     /// The voice separated from the music (None: songs are heard as they are).
     pub voice: Option<VoiceDeps>,
+    /// The second listener.
+    pub second: Option<SecondDeps>,
     pub songs: Arc<dyn SongReader>,
     pub other: Arc<dyn OtherLyrics>,
     pub pacer: Arc<pace::Pacer>,
@@ -393,9 +398,11 @@ impl BridgeLyrics {
             gpu: gpu::Gpu::none(),
             speeds: Arc::new(speed::Speeds::load(None)),
             voice: d.voice,
+            second: d.second,
             setup: Some(crate::lyrics::transcribe::setup::BRIDGE),
         });
         t.set_shared(Arc::new(crate::sync::transcripts::AppShared { store: d.store, db: d.db.clone(), on: Arc::new(AtomicBool::new(true)) }));
+        t.set_second(!kept.once);
         t.set_options(kept.on, Some(MODEL));
         let mut have: HashMap<String, HashSet<String>> = HashMap::new();
         let rows: Vec<(String, String)> = d
@@ -456,6 +463,7 @@ impl BridgeLyrics {
         if before.on != o.on {
             tracing::info!("Lyrics for every song: {}.", if o.on { "on" } else { "off" });
         }
+        self.t.set_second(!o.once);
         self.t.set_options(o.on, Some(MODEL));
         self.t.poke();
     }
@@ -720,6 +728,10 @@ pub fn real(
         separator: speech.clone(),
         models: ModelStore::new(data.join("models"), voice::catalogue(), model::os_free_space()),
     });
+    let second = cfg!(feature = "transcribe").then(|| SecondDeps {
+        ear: Arc::new(second::Program::here(Arc::new(|| true))),
+        models: ModelStore::new(data.join("models"), second::catalogue(), model::os_free_space()),
+    });
     let mounted = music_dir.is_dir();
     let root: MusicRoot = Arc::new(RwLock::new(music_root.unwrap_or_default()));
     let songs: Arc<dyn SongReader> = Arc::new(MountSongs { db: db.clone(), plex_root: root.clone(), mount: music_dir });
@@ -740,6 +752,7 @@ pub fn real(
         fetch: Arc::new(model::HttpFetch::new()),
         recognizer: speech,
         voice,
+        second,
         songs,
         other,
         pacer,

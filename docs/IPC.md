@@ -1998,6 +1998,25 @@ queue goes on with a new one; after three crashes in a session albums, the
 batch and the lyrics check stop until Platter restarts (the error says so),
 and songs asked for still run.
 
+Where the voice is heard apart from the music (a graphics card, or a Bridge)
+a second listener follows, with `transcribeTwice` on: Qwen3-ASR 1.7B run by
+transcribe.cpp. It gets more of the words right but gives no times, so the
+first model's hearing is kept for those: each piece of the song gets the
+second one's words, lined up with what the first one heard there. A phrase
+where the two agree on fewer than half the words is shown as a guess, and a
+piece where the first one heard nobody sing stays empty. Its model comes from
+the handy-computer repository on Hugging Face, pinned to one commit and
+checked like the others: `Qwen3-ASR-1.7B-Q8_0.gguf` (2,185,030,624 bytes) for
+a graphics card, `Qwen3-ASR-1.7B-Q4_K_M.gguf` (1,319,830,496 bytes) for a
+Bridge's processor. It runs in a program of its own, `platter-hear` next to
+Platter's (the `hear` folder), because transcribe.cpp and whisper.cpp each
+bring a copy of ggml. One is started per song: it reads a line of JSON
+(model, threads, pieces) and the samples on stdin, answers with a line per
+piece on stdout, and ends when stdin closes. If it isn't there, its model
+isn't downloaded yet, or it fails, the first model's words are kept; after a
+failure it rests until Platter restarts, or for a day on a Bridge, and those
+songs are done again when it works.
+
 Threads follow `transcribeProcessor`: `light` gives albums and the batch two
 and the one song asked for four, and a background song that starts while a
 lyrics check runs gets one (a song already running keeps its count for the
@@ -4426,6 +4445,7 @@ The rest of the fields, with their defaults:
 | `transcribeModel` | `"small"`, `"medium"`, `"turbo"` or null, null | The speech model; null is Turbo while a graphics card is used and Small without. Medium is a little more accurate than Small, much slower, and works the processor much harder. Turbo is the most accurate and is made for the graphics card. This device only. |
 | `transcribeGpu` | `"auto"` or `"off"`, `"auto"` | Transcription and the lyrics check run on the graphics card when there's a usable one (see Lyrics transcription). This device only. |
 | `transcribeProcessor` | `"light"`, `"balanced"` or `"fast"`, `"light"` | Processor threads for transcription and the lyrics check (see Lyrics transcription). This device only. |
+| `transcribeTwice` | bool, true | The second listener says what the words are, where there is one (see Lyrics transcription). Sent to paired Bridges too, as `lyricsTwice` with their settings. This device only. |
 | `transcribePauseBusy` | bool, true | Albums, the batch and the lyrics check wait while the computer is busy (`paused: busy`). This device only. |
 | `transcribeFasterAway` | bool, true | Background speech work may use the `balanced` thread count while nobody is at the computer and it's plugged in. This device only. |
 | `showAutoLyrics` | bool, true | `lyrics_get` returns transcriptions the user hasn't edited. Off hides them; they stay saved. |

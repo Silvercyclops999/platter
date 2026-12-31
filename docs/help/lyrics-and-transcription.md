@@ -65,6 +65,14 @@ For translation, put the address of a LibreTranslate-compatible service in Trans
 
 Write down lyrics for songs without them is on for computers. Albums have Transcribe songs without lyrics in their menu too. The speech model uses the graphics card when there's one that helps, and the processor at low priority otherwise.
 
+### Listen twice for better words
+
+On a computer with a graphics card, and on a Platter Bridge, a bigger speech model listens to each song after the first one and gets more of the words right. It downloads once, about 2 GB (1.3 GB on the Bridge), and a song takes longer. Songs already written down get done again in the background.
+
+A line where the two models heard different things shows in italics, because it may be wrong.
+
+To go back to one, turn off Settings, Library and lyrics, Lyrics transcription, Listen twice for better words. The bigger model is deleted then.
+
 ### Sharing transcriptions
 
 Sync transcriptions to my devices sends them through your sync file, so each song is written down once. It needs Lyrics you wrote on under Sync.
