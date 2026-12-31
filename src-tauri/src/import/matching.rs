@@ -223,6 +223,27 @@ pub fn album_found(c: &Connection, artist: &str, also: &[String], album: &str) -
     Ok(false)
 }
 
+/// Whether the library has anything at all under this album title by one of
+/// these artists: a leak or an unfinished version counts too. For artists
+/// whose own files are left alone, where the released album coming in beside
+/// what's there is the user's call.
+pub fn library_has<'a>(c: &Connection, artists: impl IntoIterator<Item = &'a str>, album: &str) -> AppResult<bool> {
+    let t = fold::fold_album(album);
+    if t.is_empty() {
+        return Ok(false);
+    }
+    let mut st = c.prepare_cached("SELECT 1 FROM song_index WHERE artist_fold = ?1 AND album_fold = ?2 LIMIT 1")?;
+    for a in artists {
+        let a = fold::fold_artist(a);
+        for name in std::iter::once(a.as_str()).chain(fold::filed_under(&a)) {
+            if !name.is_empty() && st.exists(rusqlite::params![name, t])? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn album_by(c: &Connection, artist: &str, album: &str) -> AppResult<bool> {
     let a = fold::fold_artist(artist);
     let t = fold::fold_album(album);

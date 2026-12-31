@@ -204,7 +204,17 @@ fn sync_store(app: &AppHandle) -> Option<crate::sync::SyncStore> {
 /// The hidden rows of "Played a lot" (synced), by key.
 async fn hidden(app: &AppHandle) -> Vec<(String, played::HiddenRow)> {
     let Some(s) = sync_store(app) else { return Vec::new() };
-    s.run(|s| s.list(&crate::sync::store::PLAYED_HIDDEN)).await.unwrap_or_default()
+    let all = s.run(|s| s.list(&crate::sync::store::PLAYED_HIDDEN)).await.unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    all.into_iter().map(|(k, h)| (played::key_now(&k), h)).filter(|(k, _)| seen.insert(k.clone())).collect()
+}
+
+/// Takes a row off, under the key it had before too.
+fn unhide(s: &crate::sync::SyncStore, key: &str) -> AppResult<()> {
+    for k in std::iter::once(key.to_string()).chain(played::keys_before(key)) {
+        s.remove(&crate::sync::store::PLAYED_HIDDEN, &k)?;
+    }
+    Ok(())
 }
 
 /// A page of "Played a lot, not in your library": imported history plays
@@ -250,7 +260,7 @@ pub async fn import_played_keep(app: AppHandle, artist: String, keep: bool) -> A
         if keep {
             s.put(&crate::sync::store::PLAYED_HIDDEN, &key, &row)
         } else {
-            s.remove(&crate::sync::store::PLAYED_HIDDEN, &key).map(|_| ())
+            unhide(s, &key)
         }
     })
     .await
@@ -273,7 +283,7 @@ pub async fn import_played_hide(app: AppHandle, kind: String, artist: String, na
         if hide {
             s.put(&crate::sync::store::PLAYED_HIDDEN, &key, &row)
         } else {
-            s.remove(&crate::sync::store::PLAYED_HIDDEN, &key).map(|_| ())
+            unhide(s, &key)
         }
     })
     .await?;

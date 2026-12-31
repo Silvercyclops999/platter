@@ -373,3 +373,120 @@ fn the_library_keeps_artists_apart_when_told_to() {
     a.set("copper hollow", "Copper Hollow", "northwind", "Northwind", true).unwrap();
     assert_eq!(joined(), 2);
 }
+
+/// Two libraries, both with both names: each library's own view shows the
+/// artist once too, whichever library the merged view takes them from.
+#[test]
+fn each_library_shows_an_artist_with_two_names_once() {
+    use crate::db::merge::{self, ServerView, ViewFilter};
+    use crate::db::queries;
+    use crate::db::types::ArtistSort;
+    let mut c = db();
+    for (tag, src) in [("aaaaaaaa", ""), ("bbbbbbbb", "bbbbbbbb/1")] {
+        act(&c, &format!("{tag}:1"), "Kanye West", None);
+        act(&c, &format!("{tag}:2"), "Ye", None);
+        for t in ["artists", "albums", "tracks"] {
+            c.execute(&format!("UPDATE {t} SET src = ?1 WHERE id LIKE '%{tag}%'"), [src]).unwrap();
+        }
+    }
+    // The other library has more filed under the new name.
+    c.execute(
+        "INSERT INTO albums (id, title, sort_title, artist_id, artist_title, src) VALUES ('bbbbbbbb:x', 'More', 'More', 'bbbbbbbb:2', 'Ye', 'bbbbbbbb/1')",
+        [],
+    )
+    .unwrap();
+    merge::rejoin_artists(&mut c).unwrap();
+    assert_eq!(merge::shown_as(&c, "aaaaaaaa:2").unwrap(), "aaaaaaaa:1");
+    assert_eq!(merge::shown_as(&c, "bbbbbbbb:1").unwrap(), "bbbbbbbb:2");
+    assert_eq!(merge::names_of(&c, "bbbbbbbb:1").unwrap(), ["bbbbbbbb:1", "bbbbbbbb:2"]);
+    let listed = |view: &ServerView| -> Vec<String> {
+        queries::artists_on(&c, ArtistSort::default(), 0, 10, view).unwrap().items.into_iter().map(|a| a.id).collect()
+    };
+    let other = ServerView::Server("bbbbbbbb".into());
+    assert_eq!(listed(&ServerView::All), ["aaaaaaaa:1"]);
+    assert_eq!(listed(&other), ["bbbbbbbb:2"]);
+    let f = ViewFilter::load(&c, &other).unwrap();
+    assert!(f.shows("bbbbbbbb:2") && !f.shows("bbbbbbbb:1"));
+}
+
+#[test]
+fn a_name_kept_apart_from_one_of_three_joins_neither() {
+    use crate::db::merge;
+    let (_d, h, a) = renamed_handle();
+    h.write(|c| {
+        act(c, "0", "Northwind Trio", Some("aaaa0000-0000-4000-8000-000000000001"));
+        Ok(())
+    })
+    .unwrap();
+    // Two of the three are kept apart, so the third says nothing either way.
+    a.apart("northwind", "Northwind", "the northwinds", "The Northwinds", true).unwrap();
+    assert_eq!(h.write(merge::rejoin_artists).unwrap(), 0);
+    assert_eq!(h.read(|c| merge::names_of(c, "1")).unwrap(), ["1"]);
+}
+
+/// With no plays under one of the names, Settings still lists the pair, so
+/// it can be split.
+#[test]
+fn a_pair_joined_in_the_library_is_listed_before_its_first_play() {
+    use crate::db::merge;
+    let (_d, h, a) = renamed_handle();
+    h.write(|c| {
+        act(c, "7", "Kanye West", None);
+        act(c, "8", "Ye", None);
+        merge::rejoin_artists(c)
+    })
+    .unwrap();
+    let pairs = h.read(aliases::auto_pairs).unwrap();
+    assert_eq!(pairs.len(), 2, "the played pair once, and this one: {pairs:?}");
+    let p = pairs.iter().find(|p| p.key == "ye").unwrap();
+    assert_eq!((p.same_as.as_str(), p.same_as_name.as_str()), ("kanye west", "Kanye West"));
+    a.apart(&p.key, &p.name, &p.same_as, &p.same_as_name, true).unwrap();
+    h.write(merge::rejoin_artists).unwrap();
+    assert_eq!(h.read(|c| merge::shown_as(c, "8")).unwrap(), "8");
+    assert_eq!(h.read(aliases::auto_pairs).unwrap().len(), 1);
+}
+
+/// Hidden, followed or played under the other name: it's the same artist.
+#[test]
+fn hiding_and_following_know_both_names() {
+    use crate::db::merge;
+    use crate::hidden::{Hidden, HiddenIds, HiddenKind, HideRequest, SyncHidden};
+    use crate::social::follows::{self, FollowedArtist};
+    struct Quiet;
+    impl crate::plex::state::EventSink for Quiet {
+        fn emit(&self, _: &str, _: serde_json::Value) {}
+    }
+    let (_d, h, _a) = renamed_handle();
+    let store = SyncStore::new(h.clone(), "dev1");
+    let hidden = Hidden::new(Arc::new(SyncHidden(store)), HiddenIds::default(), Arc::new(Quiet), Arc::new(|| 1));
+    let req = |id: &str| HideRequest { kind: HiddenKind::Artist, id: id.into(), title: "N".into(), subtitle: None, thumb: None };
+    hidden.set(req("2"), true).unwrap();
+    assert!(!hidden.ids().get().hides("t", "1"), "two artists so far");
+    h.write(merge::rejoin_artists).unwrap();
+    let shown = h.read(|c| merge::shown_as(c, "2")).unwrap();
+    assert_eq!(shown, "1");
+    hidden.library_changed();
+    assert!(hidden.ids().get().hides("t", "1") && hidden.ids().get().hides("t", "2"));
+    assert_eq!(hidden.list().unwrap()[0].id, "1", "the page that shows them says hidden");
+    assert!(hidden.set(req("1"), false).unwrap().is_empty());
+    assert!(!hidden.ids().get().hides("t", "2"));
+
+    let f = |id: &str| FollowedArtist { id: id.into(), title: "N".into(), thumb: None, followed_at: 1, just_show: false, mbid: None };
+    let list = vec![f("2"), f("3")];
+    let ids: Vec<String> = follows::as_shown(&h, list.clone()).into_iter().map(|f| f.id).collect();
+    assert_eq!(ids, ["1", "3"]);
+    assert_eq!(follows::followed_as(&h, &list, "1"), "2");
+    assert_eq!(follows::followed_as(&h, &list, "9"), "9");
+    h.write(|c| Ok(c.execute("UPDATE albums SET added_at = 100", [])?)).unwrap();
+    let new = h.read(|c| follows::releases(c, &[f("2")], 50, 10)).unwrap();
+    assert_eq!(new.len(), 2, "albums under either name");
+
+    // Home: played from the page of the name that isn't shown.
+    h.write(|c| {
+        c.execute("INSERT INTO listen_log (rating_key, started_at, duration_ms, context_kind, context_id) VALUES ('t2', 5000, 1000, 'artist', '2')", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let recent = h.read(|c| crate::db::queries::recently_played(c, 5)).unwrap();
+    assert_eq!(recent.iter().map(|i| i.key()).filter(|k| k.0 == "artist").collect::<Vec<_>>(), [("artist", "1")]);
+}

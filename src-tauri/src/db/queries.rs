@@ -132,7 +132,7 @@ fn items_by_keys(c: &Connection, keys: &[(String, String)]) -> AppResult<Vec<Hom
         };
         out.extend(item);
     }
-    Ok(out)
+    super::merge::show_joined_items(c, out)
 }
 
 /// Recently played albums, artists and playlists.
@@ -151,7 +151,7 @@ pub fn top_artists(c: &Connection, limit: usize) -> AppResult<Vec<Artist>> {
              FROM artists ar WHERE ar.view_count > 0
              ORDER BY plays DESC, ar.sort_title COLLATE NOCASE LIMIT ?1",
         )?;
-        return Ok(st.query_map([limit as i64], row_artist)?.collect::<Result<Vec<_>, _>>()?);
+        return super::merge::show_joined(c, st.query_map([limit as i64], row_artist)?.collect::<Result<Vec<_>, _>>()?);
     }
     let mut st = c.prepare_cached(
         "SELECT ar.id, ar.title, ar.sort_title, ar.thumb, ar.art,

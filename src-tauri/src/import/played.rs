@@ -127,6 +127,26 @@ pub fn hide_key(kind: &str, artist_fold: &str, name_fold: &str) -> String {
     k.chars().take(KEY_CHARS).collect()
 }
 
+/// A key kept before an artist's changed name was known, as it's written
+/// now: "artist:ye" is "artist:kanye west". Any other key stays as it is.
+pub fn key_now(key: &str) -> String {
+    swap_name(key, |a| fold::RENAMED.iter().find(|(from, _)| *from == a).map(|(_, to)| *to)).unwrap_or_else(|| key.to_string())
+}
+
+/// The keys this one may have been kept under before, for taking it off.
+pub fn keys_before(key: &str) -> Vec<String> {
+    fold::RENAMED.iter().filter_map(|(from, to)| swap_name(key, |a| (a == *to).then_some(*from))).collect()
+}
+
+fn swap_name<'a>(key: &str, to: impl Fn(&str) -> Option<&'a str>) -> Option<String> {
+    let (kind, rest) = key.split_once(':')?;
+    let (artist, name) = match rest.find('\u{1f}') {
+        Some(i) => rest.split_at(i),
+        None => (rest, ""),
+    };
+    Some(format!("{kind}:{}{name}", to(artist)?).chars().take(KEY_CHARS).collect())
+}
+
 /// [`hide_key`] from names as shown.
 pub fn hide_key_for(kind: &str, artist: &str, name: &str) -> AppResult<String> {
     let a = fold::fold_artist(artist);

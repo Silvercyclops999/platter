@@ -368,10 +368,11 @@ fn follow_archive(app: tauri::AppHandle, store: &sync::SyncStore, db: DbHandle) 
     });
 }
 
-/// Hidden items, bookmarks and Platter smart playlists another device
+/// Artists joined, hidden items, bookmarks and Platter smart playlists another device
 /// changed (through the sync file): read them again and tell the UI.
 fn follow_sync_store(store: &sync::SyncStore, hidden: hidden::Hidden, bookmarks: bookmarks::Bookmarks, smart: smart::Smart) {
     let mut rx = store.subscribe();
+    let db = store.db().clone();
     tauri::async_runtime::spawn(async move {
         loop {
             let c = match rx.recv().await {
@@ -384,6 +385,9 @@ fn follow_sync_store(store: &sync::SyncStore, hidden: hidden::Hidden, bookmarks:
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             };
             let has = |ns: &str| c.namespaces.iter().any(|n| n == ns);
+            if has(sync::store::ARTIST_ALIASES.name()) {
+                stats::aliases::rejoin(&db).await;
+            }
             let (h, b, s) = (hidden.clone(), bookmarks.clone(), smart.clone());
             let (hh, hb, hs) = (has(sync::store::HIDDEN.name()), has(sync::store::BOOKMARKS.name()), has(sync::store::SMART.name()));
             let _ = tokio::task::spawn_blocking(move || {
@@ -962,7 +966,7 @@ pub fn run() {
                     day_of: Arc::new(move |at| lidarr::waves::local_day(&day_db, at)),
                     utc_offset: Some(Arc::new(move |at| lidarr::waves::local_offset(&offset_db, at))),
                     hidden: Arc::new(move || {
-                        let keys: Vec<String> = hidden_store.list(&sync::store::PLAYED_HIDDEN).map(|v| v.into_iter().map(|(k, _)| k).collect()).unwrap_or_default();
+                        let keys: Vec<String> = hidden_store.list(&sync::store::PLAYED_HIDDEN).map(|v| v.into_iter().map(|(k, _)| import::played::key_now(&k)).collect()).unwrap_or_default();
                         let skip_sleep = settings::load(&sleep_db).played_skip_sleep;
                         let all = keys.clone();
                         sleep_db.read(move |c| Ok(import::played::with_sleep(c, all, skip_sleep))).unwrap_or(keys)
@@ -1051,6 +1055,13 @@ pub fn run() {
                 Arc::new(plex::state::TauriSink(app.handle().clone())),
                 Arc::new(db::queries::now_s),
             );
+            {
+                let h = hidden.clone();
+                app.listen_any("library://changed", move |_| {
+                    let h = h.clone();
+                    tauri::async_runtime::spawn_blocking(move || h.library_changed());
+                });
+            }
             follow_sync_store(&sync_store, hidden.clone(), bookmarks_service.clone(), smart_service.clone());
             app.manage(hidden);
             app.manage(smart_service);

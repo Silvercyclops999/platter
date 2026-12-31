@@ -212,6 +212,9 @@ pub struct Names {
     by_hand: HashMap<String, String>,
 }
 
+/// What a key two artists share by hand starts with ([`Names::keys`]).
+pub const BY_HAND: &str = "hand:";
+
 impl Names {
     pub fn load(c: &Connection) -> AppResult<Self> {
         let m = manual(c)?;
@@ -235,7 +238,7 @@ impl Names {
     pub fn keys(&self, name: &str, mbid: Option<&str>) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(g) = self.by_hand.get(name) {
-            out.push(format!("hand:{g}"));
+            out.push(format!("{BY_HAND}{g}"));
         }
         if self.auto {
             out.extend(mbid.map(|m| format!("mbid:{}", m.to_ascii_lowercase())));
@@ -273,6 +276,17 @@ pub fn auto_pairs(c: &Connection) -> AppResult<Vec<AutoPair>> {
         let top = &g[0];
         for k in &g[1..] {
             out.push(AutoPair { key: k.clone(), name: name(k), same_as: top.clone(), same_as_name: name(top) });
+        }
+    }
+    // Joined in the library, with no plays under one of the names yet.
+    let counted = groups(c)?;
+    let mut st = c.prepare_cached("SELECT a.title, b.title FROM artist_shown s JOIN artists a ON a.id = s.id JOIN artists b ON b.id = s.shown ORDER BY a.title")?;
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (a, b) = row?;
+        let (k, top) = (a.to_lowercase(), b.to_lowercase());
+        let listed = counted.get(&k).is_some_and(|g| counted.get(&top) == Some(g)) || out.iter().any(|p| p.key == k);
+        if k != top && !listed {
+            out.push(AutoPair { key: k, name: a, same_as: top, same_as_name: b });
         }
     }
     Ok(out)

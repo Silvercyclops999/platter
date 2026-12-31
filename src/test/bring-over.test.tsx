@@ -391,7 +391,7 @@ describe("what the button gets", () => {
   });
 
   it("says a protected artist's album is here already, and has no Get for it", async () => {
-    const reason = "You have this album already, so it isn't downloaded again.";
+    const reason = "Your library has music from this album already, so it's left alone.";
     const st = MockBring.empty();
     const row = (album: string, why: string | null): BringAlbum => ({
       key: album, artist: "Mira Vale", album, songs: 1, liked: 1, saved: false, group: "protected", state: "missing", reason: why, releaseGroupId: null, thumb: null,

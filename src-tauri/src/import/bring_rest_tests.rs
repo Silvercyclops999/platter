@@ -105,8 +105,8 @@ async fn protected_and_blocked_artists_are_left_out() {
 /// comes in and what it has is left alone.
 fn beside(name: &str, mbid: &str, groups: &[&str]) -> LeftOut {
     LeftOut {
-        beside: [crate::identity::fold::fold_artist(name), mbid.to_string()].into(),
-        groups: groups.iter().map(|g| g.to_string()).collect(),
+        beside: [crate::identity::fold::fold_artist(name), mbid.to_string()].map(|k| (k, crate::identity::fold::fold_artist(name))).into(),
+        beside_groups: groups.iter().map(|g| g.to_string()).collect(),
         ..Default::default()
     }
 }
@@ -152,12 +152,132 @@ async fn an_album_the_library_has_some_of_is_never_got_again_beside_it() {
     assert_eq!(queued(&w), ["Static"], "not even by name");
 }
 
+/// The library has a song of `title` by `artist`, unreleased as Plex and the
+/// files say it.
+fn unreleased_build(w: &World, artist: &str, title: &str) {
+    w.db.write(|c| {
+        super::bring_tests::album(c, "al9", artist, title);
+        super::bring_tests::song(c, "9", "al9", title, artist, "Early Take");
+        crate::identity::index::rebuild(c)?;
+        c.execute("UPDATE song_index SET unreleased = 1 WHERE track_id LIKE '%9'", [])?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_unfinished_version_in_the_library_counts_as_having_the_album() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
+    let w = brought_without(beside("Low Tide", MBID, &[])).await;
+    unreleased_build(&w, "Low Tide", "Shoreline");
+    let a = album(&w, "Shoreline").await;
+    assert_eq!(a.reason.as_deref(), Some(bring::HAVE));
+    w.bring.get_everything().await.unwrap();
+    w.bring.get(Ask::These(vec![a.key])).await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"]);
+}
+
+#[tokio::test]
+async fn an_album_by_two_artists_is_theirs_too() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
+    // The other app credits them second.
+    let w = brought_without(beside("The Other One", MBID, &[])).await;
+    w.db.write(|c| {
+        c.execute("UPDATE import_songs SET also = '[\"The Other One\"]' WHERE album = 'Shoreline'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    unreleased_build(&w, "The Other One", "Shoreline");
+    assert_eq!(album(&w, "Shoreline").await.reason.as_deref(), Some(bring::HAVE));
+
+    // The other app doesn't say, but MusicBrainz does.
+    let w = brought_without(beside("The Other One", MBID, &[])).await;
+    w.getter.credits.lock().insert("Shoreline".into(), MBID.into());
+    unreleased_build(&w, "The Other One", "Shoreline");
+    assert_eq!(album(&w, "Shoreline").await.group, Group::Main);
+    w.bring.get_everything().await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"]);
+    assert_eq!(album(&w, "Shoreline").await.reason.as_deref(), Some(bring::HAVE));
+}
+
+#[tokio::test]
+async fn an_album_known_by_another_title_is_looked_for_by_that_too() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
+    let w = brought_without(beside("Low Tide", MBID, &[])).await;
+    w.getter.picks.lock().insert("Shoreline".into(), Picked::Group(RG[0].into(), "The Shore Line".into(), Vec::new()));
+    unreleased_build(&w, "Low Tide", "The Shore Line");
+    w.bring.get_everything().await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"]);
+}
+
+#[tokio::test]
+async fn an_album_that_turns_up_while_it_waits_leaves_the_queue() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
+    let w = brought_without(beside("Low Tide", MBID, &[])).await;
+    w.bring.get_everything().await.unwrap();
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Shoreline", "Static"]);
+    unreleased_build(&w, "Low Tide", "Shoreline");
+    w.bring.pass().await;
+    assert_eq!(queued(&w), ["Static"]);
+    assert_eq!(album(&w, "Shoreline").await.reason.as_deref(), Some(bring::HAVE));
+}
+
+#[tokio::test]
+async fn an_album_lidarr_was_asked_for_stays_asked_when_it_arrives() {
+    const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
+    let w = brought_without(beside("Low Tide", MBID, &[])).await;
+    w.bring.get_everything().await.unwrap();
+    w.bring.pass().await;
+    // Lidarr has it now, so it's off the queue.
+    w.getter.queued.lock().retain(|q| q.title != "Shoreline");
+    shoreline_arrives(&w.db);
+    w.bring.pass().await;
+    let a = album(&w, "Shoreline").await;
+    assert_eq!((a.state, a.reason.as_deref()), (AlbumState::Here, None));
+}
+
+#[test]
+fn only_artists_with_a_folder_apart_are_beside() {
+    use crate::lidarr::modes::{ArtistMode, Mode};
+    let mode = |name: &str, beside: bool| ArtistMode {
+        key: name.into(),
+        name: name.into(),
+        artist_id: None,
+        mbid: Some(format!("ID-{name}")),
+        lidarr_id: None,
+        lidarr_path: None,
+        folder: None,
+        mode: Mode::Protected,
+        setting: Default::default(),
+        auto: Mode::Protected,
+        line: String::new(),
+        reasons: Vec::new(),
+        files: 1,
+        curated_files: 1,
+        excluded: true,
+        beside,
+        release_groups: vec![format!("RG-{name}")],
+    };
+    let mut l = LeftOut::default();
+    l.add_beside(&[mode("Low Tide", true), mode("Nova", false)]);
+    assert!(l.beside.contains_key("low tide") && l.beside.contains_key("id-low tide"));
+    assert_eq!((l.beside.len(), l.beside_groups.len()), (2, 1));
+    for x in [l.clone(), l.by_hand()] {
+        assert_eq!(x.by_id("rg-low tide", ["id-low tide"]), Some(Why::Have), "by hand either");
+        assert_eq!(x.by_id("rg-nova", []), None);
+    }
+}
+
 #[tokio::test]
 async fn an_album_the_library_has_under_another_title_is_caught_by_its_release_group() {
     const MBID: &str = "a0000000-0000-0000-0000-00000000000a";
     let left = beside("Low Tide", MBID, &["rg-shore"]);
     assert_eq!(left.by_id("RG-Shore", [MBID]), Some(Why::Have));
-    assert_eq!(left.by_id("rg-shore", ["someone"]), Some(Why::Protected));
+    assert_eq!(left.by_id("rg-shore", ["someone"]), Some(Why::Have));
     assert_eq!(left.by_id("rg-new", [MBID]), None);
     let mut l = left.clone();
     l.add("", Some("rg-new"), Why::Blocked);

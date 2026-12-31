@@ -184,10 +184,10 @@ fn an_unreleased_build_never_stands_in_for_the_album() {
 
 #[test]
 fn notes_that_say_a_file_leaked() {
-    for n in ["V61 OG master", "V67\u{2013}V68 leaked Logic export", "Posted by the artist, tracker copy", "OG file", "Demo", "v3"] {
+    for n in ["V61 OG master", "V67\u{2013}V68 leaked Logic export", "Twitter post", "tracker copy", "OG file", "Snippet"] {
         assert!(says_leak(n), "{n}");
     }
-    for n in ["", "Single", "2019 TV release", "Official release", "Official release (leaked early)", "Remastered 2011", "Album Version", "Live", "Vinyl"] {
+    for n in ["", "Single", "2019 TV release", "Official release", "Official release (leaked early)", "Remastered 2011", "Album Version", "Live", "Vinyl", "Demo", "Reference mix", "V2", "Post Malone remix"] {
         assert!(!says_leak(n), "{n}");
     }
 }

@@ -2408,7 +2408,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       key: "artistAliases",
       section: "Library and lyrics",
       title: "Same artist under two names",
-      description: "Shows an artist who changed their name once, in your library and Stats. Join others here.",
+      description: "An artist who changed their name shows as one, in your library and Stats. Join others here.",
       more: "An artist who changed their name can show up twice. With this on, names your server matched to the same MusicBrainz artist, and a few well known name changes, are one artist on their own, and Not the same artist keeps a pair apart. Join any others by hand below. They share one page with the albums of both, and their plays add up under the name you played most. Your files and server keep the names they have. The switch syncs with your look and settings; the names you join or keep apart are kept in the sync file when Followed artists and hidden items is synced.",
       control: (ids) => toggle(s, "artistAliasesAuto", ids),
       block: (ids) => <ArtistAliases ids={ids} />,

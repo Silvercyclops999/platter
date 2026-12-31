@@ -409,7 +409,12 @@ impl Waves {
     }
 
     pub fn state(&self) -> WaveState {
-        self.l().inner.db.read(|c| kv_get(c, STATE_KEY)).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let mut st: WaveState =
+            self.l().inner.db.read(|c| kv_get(c, STATE_KEY)).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        for k in &mut st.done {
+            *k = played::key_now(k);
+        }
+        st
     }
 
     pub(super) fn save(&self, st: &WaveState) -> AppResult<()> {

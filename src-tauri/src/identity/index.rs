@@ -50,6 +50,7 @@ fn insert(c: &Connection, filter: &str, args: &[&dyn ToSql]) -> AppResult<usize>
     let mut albums: HashMap<String, AlbumInfo> = HashMap::new();
     let mut folded_albums: HashMap<String, String> = HashMap::new();
     let mut lines: HashMap<String, Vec<String>> = HashMap::new();
+    let mut known: Option<std::collections::HashSet<String>> = None;
     let mut rows = st.query(params_from_iter(args.iter()))?;
     let mut n = 0;
     while let Some(r) = rows.next()? {
@@ -103,8 +104,11 @@ fn insert(c: &Connection, filter: &str, args: &[&dyn ToSql]) -> AppResult<usize>
             // the album is filed under.
             if crate::db::credits::has_separator(line) {
                 if !lines.contains_key(line) {
-                    let names = crate::db::popular::line_credits(c, line)?;
-                    lines.insert(line.clone(), names.iter().map(|n| fold::fold_artist(n)).collect());
+                    if known.is_none() {
+                        known = Some(crate::db::popular::known_names(c)?);
+                    }
+                    let names = crate::db::credits::split_credits(line, |n| known.as_ref().is_some_and(|k| k.contains(n)));
+                    lines.insert(line.clone(), names.into_iter().map(fold::fold_artist).collect());
                 }
                 also.extend(lines[line].iter().cloned());
             }
@@ -198,19 +202,17 @@ struct Tie {
     title_len: usize,
 }
 
-/// Whether a VERSION note is about a file that got out some other way than
-/// the release: "OG file", "leaked export", "V19 mix". One that starts
-/// "Official" never is.
+/// Whether a VERSION note says outright that the file got out some other way
+/// than the release: "OG file", "leaked export", "tracker copy". Words a
+/// released version can carry too ("Demo", "Reference mix", "V2") don't say.
+/// One that starts "Official" never is.
 pub fn says_leak(note: &str) -> bool {
     let f = fold::fold_text(note);
     let mut words = f.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).peekable();
     if words.peek().is_some_and(|w| w.starts_with("official")) {
         return false;
     }
-    words.any(|w| {
-        matches!(w, "og" | "leak" | "leaks" | "leaked" | "tracker" | "export" | "demo" | "snippet" | "post" | "rough" | "reference" | "unmastered")
-            || (w.len() >= 2 && w.starts_with('v') && w[1..].chars().all(|c| c.is_ascii_digit()))
-    })
+    words.any(|w| matches!(w, "og" | "leak" | "leaks" | "leaked" | "tracker" | "snippet" | "twitter" | "instagram"))
 }
 
 struct Row {

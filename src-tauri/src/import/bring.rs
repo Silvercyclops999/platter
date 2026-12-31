@@ -39,7 +39,7 @@ use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::matching::{Matcher, Status, album_found, tier_name};
+use super::matching::{Matcher, Status, album_found, library_has, tier_name};
 use super::store::also_of;
 use super::{SongIn, files, leaving, played, sources, store};
 use crate::db::DbHandle;
@@ -55,7 +55,7 @@ pub const REQUEST_PAGES: [&str; 3] = ["https://www.spotify.com/account/privacy/"
 
 /// What the page says for an album by an artist whose files are left alone
 /// when the library has some of it.
-pub const HAVE: &str = "You have this album already, so it isn't downloaded again.";
+pub const HAVE: &str = "Your library has music from this album already, so it's left alone.";
 /// What the page says for an album nothing could be found for.
 pub const NOT_FOUND: &str = "Lidarr couldn't find it";
 /// How often the watcher looks for arrivals and albums to pick while Platter is open.
@@ -990,10 +990,12 @@ pub struct LeftOut {
     /// Release groups of the Protected artists.
     pub groups: BTreeSet<String>,
     /// The Protected artists Lidarr keeps in a folder of their own, apart
-    /// from the files the library has (`ArtistMode::beside`), by folded name
-    /// and by id. What the library has nothing of may come in there; an
-    /// album it has any of never does.
-    pub beside: BTreeSet<String>,
+    /// from the files the library has (`ArtistMode::beside`): their folded
+    /// name, by folded name and by id. What the library has nothing of may
+    /// come in there; an album it has any of never does, by hand either.
+    pub beside: BTreeMap<String, String>,
+    /// Release groups the library has by the artists `beside`.
+    pub beside_groups: BTreeSet<String>,
 }
 
 /// The artists on Lidarr's import list exclusions, without those `beside`:
@@ -1002,8 +1004,13 @@ pub async fn blocked(lidarr: &crate::lidarr::Lidarr) -> AppResult<Vec<crate::lid
     let mut all = lidarr.excluded().await?;
     if !all.is_empty() {
         let mut left = LeftOut::default();
-        left.add_beside(&lidarr.modes_now().await?);
-        all.retain(|e| !left.beside.contains(&e.foreign_id.trim().to_ascii_lowercase()));
+        match lidarr.modes_now().await {
+            Ok(m) => left.add_beside(&m),
+            // Not known who has a folder of their own: everyone on the list
+            // stays left out.
+            Err(e) => tracing::info!("artist folders not read: {}", e.message()),
+        }
+        all.retain(|e| !left.beside.contains_key(&e.foreign_id.trim().to_ascii_lowercase()));
     }
     Ok(all)
 }
@@ -1020,20 +1027,46 @@ impl LeftOut {
         put(&mut self.mbids, mbid.unwrap_or_default().trim().to_ascii_lowercase());
     }
 
-    fn add_beside(&mut self, modes: &[crate::lidarr::modes::ArtistMode]) {
+    pub(super) fn add_beside(&mut self, modes: &[crate::lidarr::modes::ArtistMode]) {
         for m in modes.iter().filter(|m| m.beside) {
-            self.beside.insert(fold_artist(&m.name));
-            self.beside.extend(m.mbid.as_deref().map(|x| x.trim().to_ascii_lowercase()));
-            self.groups.extend(m.release_groups.iter().map(|g| g.trim().to_ascii_lowercase()));
+            let name = fold_artist(&m.name);
+            self.beside.insert(name.clone(), name.clone());
+            self.beside.extend(m.mbid.as_deref().map(|x| (x.trim().to_ascii_lowercase(), name)));
+            self.beside_groups.extend(m.release_groups.iter().map(|g| g.trim().to_ascii_lowercase()));
         }
         self.beside.remove("");
     }
 
-    /// Whether what the library lacks by this artist may come in
-    /// ([`LeftOut::beside`]).
-    pub fn is_beside(&self, artist: &str) -> bool {
-        let a = fold_artist(artist);
-        self.beside.contains(&a) || filed_under(&a).is_some_and(|m| self.beside.contains(m))
+    /// Those of these artists (names, and MusicBrainz ids) Lidarr keeps in a
+    /// folder of their own ([`LeftOut::beside`]), by folded name.
+    fn beside_among<'a>(&self, names: impl IntoIterator<Item = &'a str>, ids: &[String]) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        if self.beside.is_empty() {
+            return out;
+        }
+        for n in names {
+            let a = fold_artist(n);
+            out.extend(self.beside.get(&a).or_else(|| self.beside.get(filed_under(&a)?)).map(String::as_str));
+        }
+        out.extend(ids.iter().filter_map(|i| self.beside.get(&i.trim().to_ascii_lowercase())).map(String::as_str));
+        out
+    }
+
+    /// Whether an album is by an artist whose own files are left alone, alone
+    /// or with others, and the library has something of it under any of
+    /// `titles`: then it's never asked for.
+    fn has_already(&self, c: &Connection, artist: &str, also: &[String], ids: &[String], titles: &[&str]) -> AppResult<bool> {
+        let names = || std::iter::once(artist).chain(also.iter().map(String::as_str));
+        let beside = self.beside_among(names(), ids);
+        if beside.is_empty() {
+            return Ok(false);
+        }
+        for t in titles {
+            if library_has(c, names().chain(beside.iter().copied()), t)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Read from Lidarr now.
@@ -1064,7 +1097,7 @@ impl LeftOut {
     /// protected artist's is theirs to ask for, a blocked one's never.
     pub fn by_hand(&self) -> LeftOut {
         let blocked = |m: &BTreeMap<String, Why>| m.iter().filter(|(_, w)| **w == Why::Blocked).map(|(k, w)| (k.clone(), *w)).collect();
-        LeftOut { names: blocked(&self.names), mbids: blocked(&self.mbids), groups: BTreeSet::new(), beside: self.beside.clone() }
+        LeftOut { names: blocked(&self.names), mbids: blocked(&self.mbids), groups: BTreeSet::new(), beside: self.beside.clone(), beside_groups: self.beside_groups.clone() }
     }
 
     /// Whether an album waiting on the queue is to be left out. One queued
@@ -1089,8 +1122,10 @@ impl LeftOut {
         if let Some(why) = ids.iter().chain([&rg]).find_map(|m| self.mbids.get(m).copied()) {
             return Some(why);
         }
-        let have = ids.iter().any(|m| self.beside.contains(m));
-        self.groups.contains(&rg).then_some(if have { Why::Have } else { Why::Protected })
+        if self.beside_groups.contains(&rg) {
+            return Some(Why::Have);
+        }
+        self.groups.contains(&rg).then_some(Why::Protected)
     }
 }
 
@@ -1232,7 +1267,7 @@ pub fn albums(c: &Connection, left: &LeftOut) -> AppResult<Vec<BringAlbum>> {
     for a in by_key.values_mut() {
         a.group = match left.by_name(&a.artist) {
             Some(why) => why.group(),
-            None if left.is_beside(&a.artist) && album_found(c, &a.artist, &a.also, &a.album)? => {
+            None if left.has_already(c, &a.artist, &a.also, &[], &[&a.album])? => {
                 a.reason = Some(HAVE.into());
                 Group::Protected
             }
@@ -1255,8 +1290,6 @@ pub fn albums(c: &Connection, left: &LeftOut) -> AppResult<Vec<BringAlbum>> {
                         a.group = Group::Protected;
                         a.reason = Some(HAVE.into());
                     }
-                    // Left out before Lidarr had a folder of its own for them.
-                    "protected" | "blocked" if left.is_beside(&artist) => {}
                     "protected" => a.group = Group::Protected,
                     _ => a.group = Group::Blocked,
                 }
@@ -2015,6 +2048,7 @@ impl Bring {
             return Ok(0);
         }
         let left = self.read_left_out().await?;
+        let held = self.guard_held(&left).await?;
         let off = self.inner.getter.unqueue_left_out(&left)?;
         let n = off.len();
         if n > 0 {
@@ -2031,6 +2065,60 @@ impl Bring {
                     Ok(())
                 })
                 .await?;
+        }
+        Ok(n + held)
+    }
+
+    /// [`LeftOut::has_already`], looked up now.
+    async fn has_already(&self, left: &LeftOut, artist: &str, also: &[String], ids: &[String], titles: &[&str]) -> AppResult<bool> {
+        if left.beside.is_empty() {
+            return Ok(false);
+        }
+        let (left, artist, also, ids) = (left.clone(), artist.to_string(), also.to_vec(), ids.to_vec());
+        let titles: Vec<String> = titles.iter().map(|t| t.to_string()).collect();
+        self.db()
+            .read_async(move |c| left.has_already(c, &artist, &also, &ids, &titles.iter().map(String::as_str).collect::<Vec<_>>()))
+            .await
+    }
+
+    /// The other artists the albums waiting are credited to, by key. Only
+    /// looked up when someone's files are left alone.
+    async fn also_credited(&self, left: &LeftOut, waiting: &[ToPick]) -> AppResult<HashMap<String, Vec<String>>> {
+        if left.beside.is_empty() || waiting.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.db().read_async(|c| Ok(albums(c, &LeftOut::default())?.into_iter().filter(|a| !a.also.is_empty()).map(|a| (a.key, a.also)).collect())).await
+    }
+
+    /// Albums still on the queue that the library has something of by now,
+    /// by an artist whose own files are left alone: taken off it. One Lidarr
+    /// was asked for already isn't on the queue any more, so what arrives
+    /// from it doesn't count against it. Returns how many.
+    async fn guard_held(&self, left: &LeftOut) -> AppResult<usize> {
+        if left.beside.is_empty() {
+            return Ok(0);
+        }
+        let l = left.clone();
+        let held: Vec<(String, String)> = self
+            .db()
+            .read_async(move |c| {
+                let mut out = Vec::new();
+                for a in albums(c, &LeftOut::default())? {
+                    if let Some(rg) = a.release_group_id.filter(|_| matches!(a.state, AlbumState::Asked | AlbumState::Here))
+                        && l.has_already(c, &a.artist, &a.also, &[], &[&a.album])?
+                    {
+                        out.push((a.key, rg));
+                    }
+                }
+                Ok(out)
+            })
+            .await?;
+        let mut n = 0;
+        for (key, rg) in held {
+            if self.inner.getter.unqueue(&rg)? {
+                self.db().write_async(move |c| leave_out(c, &key, Why::Have)).await?;
+                n += 1;
+            }
         }
         Ok(n)
     }
@@ -2054,6 +2142,7 @@ impl Bring {
             }
         };
         let hand = left.by_hand();
+        let also = self.also_credited(&left, &waiting).await?;
         let mut queued = 0;
         for ToPick { key, artist, album, by_hand } in waiting.into_iter().take(PICKS_PER_PASS) {
             let left = if by_hand { &hand } else { &left };
@@ -2061,7 +2150,18 @@ impl Bring {
                 self.db().write_async(move |c| leave_out(c, &key, why)).await?;
                 continue;
             }
+            let also = also.get(&key).cloned().unwrap_or_default();
+            if self.has_already(left, &artist, &also, &[], &[&album]).await? {
+                self.db().write_async(move |c| leave_out(c, &key, Why::Have)).await?;
+                continue;
+            }
             match self.inner.getter.pick(&artist, &album, left).await {
+                // MusicBrainz may know it by another title, or as someone's
+                // whose files are left alone.
+                Ok(Picked::Group(_, title, credits)) if self.has_already(left, &artist, &also, &credits, &[&title, &album]).await? => {
+                    tracing::info!(%album, "bring over: the library has some of it, so it's left alone");
+                    self.db().write_async(move |c| leave_out(c, &key, Why::Have)).await?;
+                }
                 Ok(Picked::Group(rg, title, credits)) => {
                     self.inner.getter.enqueue(vec![QueuedGet {
                         release_group_id: rg.clone(),
