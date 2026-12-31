@@ -266,6 +266,8 @@
 .phone .settings--phone .setting-row > .setting-row__block { grid-column: 1 / -1; }
 /* One short line under each title; the rest is behind the info button. */
 .phone .settings--phone .setting-row__desc:not(:has(.setting-row__note)) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Beside a chosen value the words have less room: one line more, rather than cut off. */
+.phone .settings--phone .setting-row:has(.ph-choice__value) .setting-row__desc:not(:has(.setting-row__note)) { -webkit-line-clamp: 3; }
 .phone .settings--phone .setting-row__head { display: flex; align-items: center; gap: 2px; }
 .phone .settings--phone .setting-more__btn, .phone .settings--phone .setting-more button:first-child { min-width: 32px; min-height: 32px; opacity: 0.7; }
 
@@ -410,3 +412,8 @@
 .ph-dl-strip__line { display: flex; justify-content: space-between; }
 .ph-dl-strip__bar { display: block; height: 3px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--color-text-secondary) 22%, transparent); }
 .ph-dl-strip__bar > span { display: block; height: 100%; background: var(--color-accent); transition: width var(--motion-medium) var(--motion-easing); }
+/* A finger scrolls the pills by itself: no arrows over them. */
+.phone .chips-scroll__btn { display: none; }
+/* Your shelf: the numbers in even columns, and the rows on the page's own edge. */
+.phone .shelf-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 16px 12px; }
+.phone .shelf-row__open { padding-left: 0; }

@@ -427,7 +427,6 @@ function UpNext() {
           <span className="ph-upnext__title">{next.title}</span>
           <span className="ph-upnext__artist">{trackArtistLine(next)}</span>
         </span>
-        <ListMusic className="ph-upnext__icon" size={20} aria-hidden="true" />
       </button>
       {current && moods.length > 0 && (
         <button

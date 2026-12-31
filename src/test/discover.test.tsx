@@ -21,6 +21,7 @@ import { DismissedArtists } from "../pages/DiscoverSettings";
 import { ImportPage } from "../pages/ImportPage";
 import { NewToYouPage, NewToYouShelf } from "../pages/NewToYou";
 import { PhoneNewToYou } from "../phone/pages/NewToYou";
+import { PhoneCatalogueAlbum } from "../phone/pages/CatalogueAlbum";
 import { SearchPage, interleave } from "../pages/SearchPage";
 import { resetCatalogueCache } from "../pages/SearchCatalogue";
 import { resetArtistPhotos } from "../lib/artistPhotos";
@@ -30,6 +31,7 @@ import { useApp } from "../stores/app";
 import { useRouter } from "../stores/router";
 import { loadSettings, useSettings } from "../stores/settings";
 import { useToasts } from "../stores/toasts";
+import { useUi } from "../stores/ui";
 
 const mock = backend as MockBackend;
 const route = () => useRouter.getState().entries[useRouter.getState().index].route;
@@ -208,6 +210,34 @@ describe("catalogue album page", () => {
     expect((await mock.importMissingAlbums()).map((a) => a.title)).toContain("Low Tide Radio");
     open.mockRestore();
     await mock.importMissingAlbumRemove(LOW_TIDE);
+  });
+
+  for (const [where, page] of [
+    ["the computer", () => <AlbumPage id={LOW_TIDE} catalogue />],
+    ["the phone", () => <PhoneCatalogueAlbum id={LOW_TIDE} />],
+  ] as const) {
+    it(`where Get works, ${where} leaves the wish list out and puts the shops after the songs`, async () => {
+      await setUp({}, "ready");
+      const { unmount } = render(page());
+      await screen.findByRole("button", { name: "Get Low Tide Radio" }, SLOW);
+      expect(screen.queryByRole("button", { name: "Add to Missing" })).toBeNull();
+      const tracks = screen.getByRole("list", { name: "Low Tide Radio songs, not in your library" });
+      const shop = screen.getByRole("button", { name: "Search Bandcamp for Low Tide Radio" });
+      expect(tracks.compareDocumentPosition(shop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      unmount();
+      // One already on the list still shows it, so it can come off.
+      await mock.importMissingAlbumAdd({ releaseGroupId: LOW_TIDE, title: "Low Tide Radio", artist: "Cold Coast", artistMbid: COLD });
+      render(page());
+      expect(await screen.findByRole("button", { name: "On your Missing list" }, SLOW)).toBeInTheDocument();
+      await mock.importMissingAlbumRemove(LOW_TIDE);
+    });
+  }
+
+  it("the bar over a scrolled page names the album, with nothing to play", async () => {
+    const { unmount } = render(<AlbumPage id={LOW_TIDE} catalogue />);
+    await waitFor(() => expect(useUi.getState().pageBar).toMatchObject({ title: "Low Tide Radio", onPlay: null }), SLOW);
+    unmount();
+    expect(useUi.getState().pageBar).toBeNull();
   });
 
   it("the Missing list keeps albums added by hand", async () => {

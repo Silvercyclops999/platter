@@ -280,7 +280,7 @@ function SongList({
   reorder,
   addSongs,
 }: {
-  /** The songs can be put in another order (a playlist of yours): Edit shows their handles. */
+  /** The songs can be put in another order (a playlist of yours): its menu has Change the order. */
   reorder?: (from: number, to: number) => void;
   /** Opens the sheet that searches for songs to add (a playlist of yours). */
   addSongs?: () => void;
@@ -310,14 +310,51 @@ function SongList({
   const [genre, setGenre] = useState<string | null>(null);
   const [editOn, setEditing] = useState(false);
   const canEdit = !!reorder && tracks.length > 1;
-  // Down to one song, there is nothing to move: Edit ends by itself.
+  // Down to one song, there is nothing to move: changing the order ends by itself.
   const editing = editOn && canEdit;
   const genres = useMemo(() => topGenres(tracks), [tracks]);
   const rows = useMemo(() => tracks.map((t, i) => ({ t, i })).filter(({ t }) => !genre || (t.genres ?? []).includes(genre)), [tracks, genre]);
   const total = tracks.reduce((n, t) => n + t.durationMs, 0);
   const ids = genre ? rows.map((r) => r.t.id) : undefined;
+  const page = useRef<HTMLDivElement>(null);
+  const done = useRef<HTMLButtonElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!canEdit) setEditing(false);
+  }, [canEdit]);
+  // Focus follows: to Done on the way in, back to the menu button on the way out.
+  const was = useRef(false);
+  useEffect(() => {
+    if (editing === was.current) return;
+    was.current = editing;
+    (editing ? done : more).current?.focus({ preventScroll: true });
+  }, [editing]);
+  const setOrdering = (on: boolean) => {
+    // The order is the whole list's: a genre filter steps aside while it changes.
+    setGenre(null);
+    setEditing(on);
+    // The header goes and comes back, so the list starts from the top either way.
+    page.current?.scrollTo?.({ top: 0 });
+  };
+  // Changing the order is a page of its own: the songs with their handles, and Done in the bar.
+  if (editing && reorder)
+    return (
+      <div ref={page} className="ph-page ph-playlist">
+        <BackBar
+          title={title}
+          after={-1}
+          right={
+            <button type="button" ref={done} className="ph-text-btn ph-playlist__done" onClick={() => (tap("selection"), setOrdering(false))}>
+              Done
+            </button>
+          }
+        />
+        <p className="ph-playlist__hint">Drag a song by its handle to move it.</p>
+        <EditRows tracks={tracks} reorder={reorder} />
+      </div>
+    );
   return (
-    <div className="ph-page ph-playlist">
+    <div ref={page} className="ph-page ph-playlist">
       <BackBar title={title} after={200} />
       <header className="ph-playlist__head">
         <div className="ph-playlist__cover">{cover}</div>
@@ -337,23 +374,8 @@ function SongList({
             </button>
           )}
           {sheet && (
-            <button type="button" className="ph-icon-btn" aria-label={`More for ${title}`} onClick={() => phone.push({ kind: "playlist", playlist: sheet })}>
+            <button type="button" ref={more} className="ph-icon-btn" aria-label={`More for ${title}`} onClick={() => phone.push({ kind: "playlist", playlist: sheet, onReorder: canEdit ? () => setOrdering(true) : undefined })}>
               <MoreHorizontal size={24} aria-hidden="true" />
-            </button>
-          )}
-          {canEdit && (
-            <button
-              type="button"
-              className={`ph-text-btn ph-playlist__edit ${editing ? "is-on" : ""}`}
-              aria-pressed={editing}
-              onClick={() => {
-                tap("selection");
-                // The order is the whole list's: a genre filter steps aside while it changes.
-                setGenre(null);
-                setEditing(!editing);
-              }}
-            >
-              {editing ? "Done" : "Edit"}
             </button>
           )}
         </div>
@@ -370,7 +392,7 @@ function SongList({
           </button>
         </div>
       </div>
-      {genres.length > 1 && !editing && (
+      {genres.length > 1 && (
         <div className="ph-pills ph-pills--scroll" role="group" aria-label="Genres">
           {genres.map((g) => (
             <button key={g} type="button" className={`ph-chip ${genre === g ? "is-on" : ""}`} aria-pressed={genre === g} onClick={() => (tap("selection"), setGenre(genre === g ? null : g))}>
@@ -379,9 +401,7 @@ function SongList({
           ))}
         </div>
       )}
-      {editing && reorder ? (
-        <EditRows tracks={tracks} reorder={reorder} />
-      ) : !tracks.length && addSongs ? (
+      {!tracks.length && addSongs ? (
         <div className="ph-empty" role="status">
           <p className="ph-empty__title">Nothing here yet</p>
           <button type="button" className="ph-chip" onClick={addSongs}>
@@ -415,10 +435,11 @@ function SongList({
   );
 }
 
-/** "Songs that fit" under your own playlist: tap one to hear it, + to add it. */
+/** "Songs that fit" under your own playlist: tap one to play from there, + to add it. */
 function PhoneSongsThatFit({ playlist, songCount }: { playlist: Playlist; songCount: number }) {
   const fits = usePlaylistFits(playlist, songCount);
   if (!fits || !fits.songs || (fits.songs.length === 0 && !fits.offered)) return null;
+  const ids = fits.songs.map((t) => t.id);
   return (
     <section className="ph-fits" aria-labelledby="ph-fits-title" aria-busy={fits.refreshing}>
       <h2 id="ph-fits-title" className="ph-shelf__title ph-fits__title">
@@ -427,26 +448,24 @@ function PhoneSongsThatFit({ playlist, songCount }: { playlist: Playlist; songCo
       <p className="ph-fits__sub">{fits.songs.length ? "From your library, in the style of this playlist" : "That's all for now. Refresh for others."}</p>
       <ul className="ph-songs" aria-label="Songs that fit">
         {fits.songs.map((t) => (
-          <li key={t.id} className="ph-song">
-            <button type="button" className="ph-song__main" onClick={() => void player.playTracks([t.id])}>
-              <Art path={t.thumb} size={48} sleeve={{ title: t.albumTitle, artist: t.artistTitle }} />
-              <span className="ph-row__text">
-                <span className="ph-row__title">{t.title}</span>
-                <span className="ph-row__sub">{trackArtistLine(t)}</span>
-              </span>
-            </button>
-            <button
-              type="button"
-              className="ph-icon-btn"
-              aria-label={`Add ${t.title} to ${playlist.title}`}
-              onClick={() => {
-                tap("success");
-                void fits.add(t);
-              }}
-            >
-              <CirclePlus size={24} aria-hidden="true" />
-            </button>
-          </li>
+          <SongRow
+            key={t.id}
+            track={t}
+            onPlay={() => void player.playTracks(ids, t.id)}
+            action={
+              <button
+                type="button"
+                className="ph-icon-btn"
+                aria-label={`Add ${t.title} to ${playlist.title}`}
+                onClick={() => {
+                  tap("success");
+                  void fits.add(t);
+                }}
+              >
+                <CirclePlus size={24} aria-hidden="true" />
+              </button>
+            }
+          />
         ))}
       </ul>
       <button type="button" className="ph-chip ph-fits__refresh" disabled={fits.refreshing} onClick={() => (tap("selection"), fits.refresh())}>
@@ -458,7 +477,7 @@ function PhoneSongsThatFit({ playlist, songCount }: { playlist: Playlist; songCo
 }
 
 /**
- * A playlist's songs in Edit: each with its handle, dragged up or down to
+ * A playlist's songs while their order changes: each with its handle, dragged up or down to
  * a new place (the list scrolls by itself near the top and bottom). Taps
  * and swipes rest meanwhile; the whole list is drawn, so a row dragged a
  * long way never leaves the screen's list.
@@ -490,7 +509,7 @@ function EditRows({ tracks, reorder }: { tracks: Track[]; reorder: (from: number
     },
   });
   return (
-    <ul ref={list} className="ph-songs ph-songs--edit" aria-label="Songs, in Edit">
+    <ul ref={list} className="ph-songs ph-songs--edit" aria-label="Songs, to put in order">
       {tracks.map((t, i) => {
         const shift = dragShift(i, drag, SONG_ROW_PX);
         const dragging = drag?.from === i;

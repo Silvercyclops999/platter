@@ -363,14 +363,16 @@ export function MainView() {
               aria-hidden={!barShown || undefined}
               inert={!barShown}
             >
-              <IconButton
-                label={`${pageBar.playing ? "Pause" : "Play"} ${pageBar.title}`}
-                tooltip={false}
-                variant="accent"
-                size="lg"
-                icon={pageBar.playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" className="nudge-right" />}
-                onClick={pageBar.onPlay}
-              />
+              {pageBar.onPlay && (
+                <IconButton
+                  label={`${pageBar.playing ? "Pause" : "Play"} ${pageBar.title}`}
+                  tooltip={false}
+                  variant="accent"
+                  size="lg"
+                  icon={pageBar.playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" className="nudge-right" />}
+                  onClick={pageBar.onPlay}
+                />
+              )}
               <span className="main-header__title truncate">{pageBar.title}</span>
             </div>
           )}

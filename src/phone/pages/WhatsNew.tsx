@@ -110,6 +110,7 @@ function Group({ title, items }: { title: string; items: NewRelease[] }) {
             title={a.title}
             sub={[a.artistTitle, releaseType(a) === "Album" ? null : releaseType(a), addedShort(a.addedAt)].filter(Boolean).join(" · ")}
             onOpen={() => nav.go({ name: "album", id: a.id })}
+            onHold={() => phone.push({ kind: "album", album: a })}
             end={
               <button type="button" className="ph-icon-btn" aria-label={`More for ${a.title}`} onClick={() => phone.push({ kind: "album", album: a })}>
                 <MoreHorizontal size={20} aria-hidden="true" />
