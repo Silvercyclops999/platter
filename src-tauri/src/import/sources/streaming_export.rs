@@ -101,6 +101,7 @@ fn song(o: &Map<String, Value>) -> Option<SongIn> {
         duration_ms: number(o, DURATION).filter(|d| *d > 0),
         isrc: text(o, ISRC).and_then(|v| crate::tags::clean_isrc(&v)),
         service_id: text(o, TRACK_URI),
+        ..Default::default()
     })
 }
 
@@ -124,7 +125,7 @@ fn read_value(v: &Value, out: &mut Parsed) -> bool {
                 let list = out.albums.get_or_insert_with(Vec::new);
                 for a in albums.iter().filter_map(Value::as_object) {
                     match (text(a, ARTIST_NAME), text(a, &["album", "albumName", "name", "title"])) {
-                        (Some(artist), Some(album)) => list.push(AlbumIn { artist, album }),
+                        (Some(artist), Some(album)) => list.push(AlbumIn { artist, album, ..Default::default() }),
                         _ => out.skipped.incomplete_rows += 1,
                     }
                 }
@@ -194,6 +195,7 @@ fn local_song(o: &Map<String, Value>) -> Option<SongIn> {
         duration_ms: secs.trim().parse::<u64>().ok().filter(|s| *s > 0).and_then(|s| s.checked_mul(1000)),
         isrc: None,
         service_id: Some(uri),
+        ..Default::default()
     })
 }
 
@@ -236,6 +238,7 @@ fn read_play(r: &Map<String, Value>, out: &mut Parsed) {
             duration_ms: None,
             isrc: None,
             service_id: text(r, &["trackUri", "track_uri"]),
+            ..Default::default()
         },
     });
 }

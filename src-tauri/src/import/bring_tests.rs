@@ -171,6 +171,9 @@ impl Getter for FakeGetter {
         q.retain(|x| x.release_group_id != rg);
         Ok(q.len() < n)
     }
+    fn waiting(&self) -> Vec<QueuedGet> {
+        self.queued.lock().clone()
+    }
     fn unqueue_left_out(&self, left: &LeftOut) -> AppResult<Vec<String>> {
         let mut q = self.queued.lock();
         let off = q.iter().filter(|x| left.queued(x).is_some()).map(|x| x.release_group_id.clone()).collect();

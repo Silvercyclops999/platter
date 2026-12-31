@@ -758,8 +758,9 @@ impl Lidarr {
             return Ok(());
         }
         let ids: Vec<String> = artists.iter().filter_map(|m| m.artist_id.clone()).collect();
+        let names: Vec<String> = artists.iter().map(|m| m.name.clone()).collect();
         let title = group.title.clone();
-        match self.inner.db.read_async(move |c| held_song(c, &ids, &title)).await? {
+        match self.inner.db.read_async(move |c| held_song(c, &ids, &names, &title)).await? {
             Some(album) => Err(held_song_error(&group.title, &album)),
             None => Ok(()),
         }

@@ -183,6 +183,7 @@
 .artist-aliases__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-text-secondary); }
 .artist-aliases__text em { font-style: normal; color: var(--color-text-primary); }
 .artist-aliases__add { flex-wrap: wrap; align-items: center; }
+.artist-aliases__add .setting-text { flex-basis: 9rem; min-width: 9rem; }
 .artist-aliases__join { font-size: var(--font-size-sm); color: var(--color-text-secondary); white-space: nowrap; }
 
 /* ---------------------------------------------------------------- Radio and mixes

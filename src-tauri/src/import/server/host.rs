@@ -156,7 +156,7 @@ impl Follower for ToDevices {
 
     async fn left_out(&self) -> AppResult<LeftOut> {
         let mut out = LeftOut::default();
-        for e in self.lidarr.excluded().await? {
+        for e in crate::import::bring::blocked(&self.lidarr).await? {
             out.add(&e.foreign_id, &e.artist_name);
         }
         Ok(out)

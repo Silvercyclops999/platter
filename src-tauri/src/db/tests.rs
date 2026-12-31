@@ -2980,6 +2980,11 @@ async fn an_artists_name_puts_them_over_a_song_named_after_them() {
     let r = search::search(&t.db, "mara venn", SearchFilter::All, None).unwrap();
     assert_eq!(r.top.as_ref().and_then(|h| h.artist.as_ref()).map(|a| a.id.as_str()), Some("1"), "{:?}", r.top);
     assert_eq!(ids[0], "150", "the song is still the first song");
+    // The other artist is another name of theirs, so the song is their own.
+    t.db.write(|c| Ok(c.execute("INSERT INTO artist_shown (id, shown) SELECT artist_id, '1' FROM tracks WHERE id = '250'", [])?)).unwrap();
+    let ids = first_ids(&t, "mara venn", 20);
+    let at = |id: &str| ids.iter().position(|x| x == id).unwrap_or_else(|| panic!("{id} in {ids:?}"));
+    assert!(at("250") < at("101"), "{ids:?}");
 }
 
 #[tokio::test]

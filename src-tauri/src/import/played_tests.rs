@@ -179,6 +179,21 @@ fn hidden_rows_and_artists_leave_the_list() {
 }
 
 #[test]
+fn what_was_hidden_under_an_older_name_stays_hidden() {
+    let album = played::hide_key_for("album", "Ye", "Second Bloom").unwrap();
+    assert_eq!(album, "album:kanye west\u{1f}second bloom");
+    let before = "album:ye\u{1f}second bloom";
+    assert_eq!(played::key_now(before), album);
+    assert_eq!(played::keys_before(&album), [before]);
+    assert_eq!(played::key_now("keep:ye"), played::keep_key("Kanye West").unwrap());
+    assert_eq!(played::key_now("artist:ye"), "artist:kanye west");
+    for k in ["artist:yearling", "song:mira vale\u{1f}ye", "nonsense"] {
+        assert_eq!(played::key_now(k), k);
+        assert!(played::keys_before(k).is_empty());
+    }
+}
+
+#[test]
 fn hidden_rows_sync_through_the_store() {
     use crate::sync::store::{NAMESPACES, PLAYED_HIDDEN};
     assert!(NAMESPACES.contains(&PLAYED_HIDDEN.name()));

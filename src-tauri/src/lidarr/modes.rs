@@ -230,7 +230,7 @@ impl ArtistMode {
 pub fn artist_key(mbid: Option<&str>, name: &str) -> String {
     match mbid.map(|m| m.trim().to_ascii_lowercase()).filter(|m| crate::artistinfo::is_mbid(m)) {
         Some(m) => m,
-        None => format!("name:{}", fold_artist(name)),
+        None => format!("name:{}", crate::identity::fold::fold_artist_as_written(name)),
     }
 }
 

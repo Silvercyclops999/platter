@@ -19,7 +19,7 @@ use crate::identity::{Context, MatchKind, SongKey, Tier, compare};
 use crate::tags::CACHE_VERSION;
 
 /// Raised when the checks change, so every artist is checked again.
-pub const CHECKS_VERSION: u32 = 3;
+pub const CHECKS_VERSION: u32 = 4;
 
 /// A lossy copy at most this bitrate (kbps), and this much below the other
 /// copy, counts as low quality next to another lossy copy.
@@ -97,13 +97,28 @@ fn credit_line(s: &SongRow) -> &str {
     s.track_artist.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(&s.artist_title)
 }
 
-/// Load one album artist's albums and songs.
+/// The albums whose files someone has tagged by hand with what they are (a
+/// plain STATUS tag, an ARCHIVE_VERSION, or any status but released). What
+/// looks odd in them is meant to be there, so the doctor leaves them alone.
+const CURATED: &str = "SELECT DISTINCT t.album_id FROM tracks t JOIN file_tags f ON f.part_key = t.part_key AND f.status = 'ok'
+     WHERE (trim(coalesce(f.tag_status, '')) <> '' OR trim(coalesce(f.version, '')) <> ''
+            OR lower(trim(coalesce(f.release, ''))) NOT IN ('', 'released'))";
+
+/// The [`CURATED`] albums of one album artist, or of everyone.
+pub fn curated(c: &Connection, artist_id: Option<&str>) -> AppResult<HashSet<String>> {
+    let only = if artist_id.is_some() { "AND t.artist_id = ?1" } else { "" };
+    let mut st = c.prepare_cached(&format!("{CURATED} {only}"))?;
+    Ok(st.query_map(rusqlite::params_from_iter(artist_id), |r| r.get(0))?.collect::<Result<_, _>>()?)
+}
+
+/// Load one album artist's albums and songs, without the [`curated`] ones.
 pub fn load(c: &Connection, artist_id: &str) -> AppResult<ArtistData> {
     let assessed: HashMap<String, (ReleaseStatus, Vec<Evidence>)> =
         status::load_facts(c, "WHERE al.artist_id = ?1", "WHERE t.artist_id = ?1", &[&artist_id])?
             .into_iter()
             .map(|(id, _, f)| (id, release::assess(&f)))
             .collect();
+    let curated = curated(c, Some(artist_id))?;
     let mut albums = Vec::new();
     {
         let mut st = c.prepare_cached(
@@ -114,6 +129,9 @@ pub fn load(c: &Connection, artist_id: &str) -> AppResult<ArtistData> {
         let mut rows = st.query([artist_id])?;
         while let Some(r) = rows.next()? {
             let id: String = r.get(0)?;
+            if curated.contains(&id) {
+                continue;
+            }
             let (status, evidence) = assessed.get(&id).cloned().unwrap_or((ReleaseStatus::Released, Vec::new()));
             albums.push(AlbumRow {
                 title: r.get(1)?,
@@ -146,6 +164,9 @@ pub fn load(c: &Connection, artist_id: &str) -> AppResult<ArtistData> {
         let mut rows = st.query([artist_id])?;
         while let Some(r) = rows.next()? {
             let album_id: String = r.get(2)?;
+            if curated.contains(&album_id) {
+                continue;
+            }
             let ok = r.get::<_, Option<String>>(14)?.as_deref() == Some("ok");
             let ver: i64 = r.get::<_, Option<i64>>(15)?.unwrap_or(0);
             let song_status: Option<String> = r.get(21)?;
@@ -187,12 +208,18 @@ pub fn load(c: &Connection, artist_id: &str) -> AppResult<ArtistData> {
         let mut st = c.prepare_cached(
             "SELECT id, title, artist_title, thumb FROM albums WHERE title = ?1 COLLATE NOCASE AND artist_id <> ?2 ORDER BY id LIMIT 5",
         )?;
+        let mut other = c.prepare_cached(&format!("{CURATED} AND t.album_id = ?1"))?;
         for a in &albums {
-            let rows = st
+            let mut rows = st
                 .query_map([a.title.as_str(), artist_id], |r| {
                     Ok(Elsewhere { album_id: r.get(0)?, album: r.get(1)?, artist: r.get(2)?, thumb: r.get(3)? })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
+            for i in (0..rows.len()).rev() {
+                if other.exists([&rows[i].album_id])? {
+                    rows.remove(i);
+                }
+            }
             if !rows.is_empty() {
                 elsewhere.insert(a.id.clone(), rows);
             }

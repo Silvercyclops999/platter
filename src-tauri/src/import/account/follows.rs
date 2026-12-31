@@ -92,7 +92,7 @@ impl Follower for AppFollower {
 
     async fn left_out(&self) -> AppResult<LeftOut> {
         let mut out = LeftOut::default();
-        for e in self.lidarr.excluded().await? {
+        for e in crate::import::bring::blocked(&self.lidarr).await? {
             out.add(&e.foreign_id, &e.artist_name);
         }
         Ok(out)
@@ -174,6 +174,12 @@ pub fn named(c: &Connection, name: &str) -> AppResult<Option<String>> {
             hits.push(id);
         }
     }
+    // One artist under two names is one artist.
+    for h in &mut hits {
+        *h = crate::db::merge::shown_as(c, h)?;
+    }
+    hits.sort();
+    hits.dedup();
     Ok(if hits.len() == 1 { hits.pop() } else { None })
 }
 

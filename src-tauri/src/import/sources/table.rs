@@ -302,6 +302,7 @@ pub fn parse_csv(text: &str, file_stem: &str) -> AppResult<Parsed> {
             duration_ms: cell(&r, cols.duration).and_then(|d| parse_duration(&d, cols.duration_ms)),
             isrc: cell(&r, cols.isrc).and_then(|v| crate::tags::clean_isrc(&v)),
             service_id: None,
+            ..Default::default()
         };
         grouped.push((cell(&r, cols.playlist), song));
     }
@@ -377,7 +378,7 @@ pub fn parse_m3u(text: &str, file_stem: &str) -> Parsed {
         match from_label.or_else(from_path) {
             Some((artist, title)) => rows.push((
                 None,
-                SongIn { artist, title, album: None, duration_ms: secs, isrc: None, service_id: None },
+                SongIn { artist, title, album: None, duration_ms: secs, ..Default::default() },
             )),
             None => out.skipped.incomplete_rows += 1,
         }

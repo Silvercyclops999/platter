@@ -568,8 +568,9 @@ fn plain_songs(c: &Connection, artist_id: &str) -> AppResult<Vec<(String, String
 }
 
 /// The album a song is on, when the library holds it as a plain release by
-/// any of these artists.
-pub fn held_song(c: &Connection, artist_ids: &[String], title: &str) -> AppResult<Option<String>> {
+/// any of these artists (ids and names): under their own name, another name
+/// of theirs, or credited with others.
+pub fn held_song(c: &Connection, artist_ids: &[String], names: &[String], title: &str) -> AppResult<Option<String>> {
     let want = title_key(title);
     if want.is_empty() {
         return Ok(None);
@@ -577,6 +578,11 @@ pub fn held_song(c: &Connection, artist_ids: &[String], title: &str) -> AppResul
     for id in artist_ids {
         if let Some((_, album)) = plain_songs(c, id)?.into_iter().find(|(k, _)| *k == want) {
             return Ok(Some(album));
+        }
+    }
+    for n in names {
+        if let Some(track) = crate::identity::index::holds_official(c, n, title, "")? {
+            return Ok(Some(c.query_row("SELECT album_title FROM tracks WHERE id = ?1", [track], |r| r.get(0))?));
         }
     }
     Ok(None)

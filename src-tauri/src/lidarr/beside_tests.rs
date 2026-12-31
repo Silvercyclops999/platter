@@ -154,6 +154,40 @@ async fn a_single_whose_song_is_held_is_never_asked_for() {
     assert_eq!(e, "invalid: You have Second Wind already, on \"First Light\", so Platter didn't ask Lidarr for it.");
 }
 
+#[tokio::test]
+async fn a_single_on_someone_elses_album_is_held_too() {
+    let r = rig();
+    curate(&r, OWN);
+    r.db.write(|c| {
+        c.execute_batch(
+            "INSERT INTO artists (id, title, sort_title) VALUES ('ar8', 'Harbor Choir', 'Harbor Choir');
+             INSERT INTO albums (id, title, sort_title, artist_id, artist_title, matched) VALUES ('a8', 'Two Rooms', 'Two Rooms', 'ar8', 'Harbor Choir', 1);
+             INSERT INTO tracks (id, title, album_id, album_title, artist_id, artist_title, track_artist, part_key) VALUES
+               ('t8', 'Second Wind', 'a8', 'Two Rooms', 'ar8', 'Harbor Choir', 'Harbor Choir & Northlight', '/p/t8');",
+        )?;
+        crate::identity::index::rebuild(c)?;
+        Ok(())
+    })
+    .unwrap();
+    let e = refused(&r, RG_SINGLE, "Second Wind").await;
+    assert!(e.contains("Two Rooms"), "{e}");
+}
+
+/// Bringing music over leaves out who's on the exclusion list, but not an
+/// artist Lidarr keeps apart from the curated files.
+#[tokio::test]
+async fn an_excluded_artist_with_a_folder_apart_isnt_blocked_for_the_rest() {
+    for (path, blocked) in [(OWN, 0), (CURATED, 1)] {
+        let r = rig();
+        curate(&r, path);
+        r.web.st.lock().exclusions = vec![ARTIST.to_uppercase()];
+        assert_eq!(crate::import::bring::blocked(&r.lidarr).await.unwrap().len(), blocked, "{path}");
+        let left = crate::import::bring::LeftOut::read(&r.lidarr).await.unwrap();
+        assert_eq!(left.by_name("Northlight").is_some(), blocked == 1, "{path}");
+        assert!(left.kept.contains_key("northlight"), "{path}");
+    }
+}
+
 /// A leak of the song isn't the release.
 #[tokio::test]
 async fn a_single_held_only_as_a_leak_is_asked_for() {
