@@ -87,10 +87,10 @@ export class JoinSession {
   private timer: ReturnType<typeof setInterval> | null = null;
   private pinged = 0;
   private sent = 0;
-  /** When a message from the host last arrived, not when we started waiting. */
-  private hostSeen = 0;
   /** A reloaded tab the host hadn't heard from in a long while. */
   private stale = false;
+  private rejoining = false;
+  private rejoinAt = 0;
   /** The name last joined with, kept for a one-tap join after a rejoin fails. */
   private lastName: string | null = null;
   private state: P.SessionState | null = null;
@@ -236,15 +236,6 @@ export class JoinSession {
   }
 
   private tick() {
-    const away = this.t.awayMs;
-    // Only once the host is heard again: offline, a new join would fail and
-    // lose the session, while waiting keeps it. A link that ran out can't
-    // join again, so it stays as it is.
-    const back = this.now() - this.hostSeen < this.t.hostGoneMs;
-    if (away && this.kept && this.sent && back && !this.expired && (this.stale || this.now() - this.sent > away) && (this.view.phase === "live" || this.view.phase === "hostGone")) {
-      void this.rejoin();
-      return;
-    }
     const live = this.view.phase === "live";
     if (live && this.now() - this.heard > this.t.hostGoneMs) this.set({ phase: "hostGone" });
     if ((live || this.view.phase === "hostGone") && this.now() - this.pinged > this.t.pingMs) {
@@ -264,7 +255,6 @@ export class JoinSession {
     if (env.c <= (this.last.get(lane) ?? 0)) return;
     this.last.set(lane, env.c);
     this.heard = this.now();
-    this.hostSeen = this.heard;
     const m = env.m;
     if (m.k === "state") {
       this.state = m as P.SessionState;
@@ -327,11 +317,19 @@ export class JoinSession {
     try {
       await this.relay.publish(c.up.topic, P.seal(c.up, env));
       // Only what reached the relay counts as the host hearing from us.
-      this.sent = this.now();
+      const now = this.now();
+      const away = this.t.awayMs;
+      const gap = this.sent ? now - this.sent : 0;
+      this.sent = now;
       if (this.kept) {
-        this.kept = { ...this.kept, at: this.sent };
+        this.kept = { ...this.kept, at: now };
         this.save();
       }
+      // Back in touch after a long gap: the host has likely let this guest
+      // go and moved its updates to a new key, so join again. A link that
+      // ran out can't, so it stays as it is.
+      const due = !!away && (this.stale || gap > away) && m.k !== "leave" && !this.rejoining && !this.expired && now - this.rejoinAt > this.t.answerMs * 3;
+      if (due && (this.view.phase === "live" || this.view.phase === "hostGone")) void this.rejoin();
     } catch (e) {
       this.set({ error: e instanceof Error ? e.message : "Couldn't reach the relay." });
       throw e;
@@ -372,21 +370,42 @@ export class JoinSession {
 
   /** Join again as someone new after a long sleep; the host forgot the old one. */
   private async rejoin(): Promise<void> {
-    const name = this.kept?.name ?? "Guest";
+    const old = this.kept;
+    if (!old) return;
+    this.rejoining = true;
+    this.rejoinAt = this.now();
     // In case the host still has the old one, so it doesn't count twice.
-    void this.send({ k: "leave" }).catch(() => {});
+    await this.send({ k: "leave" }).catch(() => {});
     this.listening?.close();
     this.listening = null;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-    this.store.remove(this.key);
     this.kept = null;
     this.chans = null;
     this.since = null;
-    this.sent = 0;
-    this.hostSeen = 0;
     this.stale = false;
-    await this.join(name);
+    try {
+      await this.join(old.name);
+    } finally {
+      this.rejoining = false;
+    }
+    if (this.kept) {
+      this.sent = this.now();
+      return;
+    }
+    // No answer or no connection: keep the old session and try again on the
+    // next message that gets through. A clear no (full, replaced, run out)
+    // shows on the Join screen, with the name filled in.
+    const err = this.view.error ?? "";
+    if (/^(No answer|Couldn't reach)/.test(err)) {
+      this.kept = old;
+      this.save();
+      this.stale = true;
+      this.enter(old);
+      this.set({ phase: "hostGone" });
+    } else {
+      this.store.remove(this.key);
+      if (this.timer) clearInterval(this.timer);
+      this.timer = null;
+    }
   }
 
   async leave(): Promise<void> {

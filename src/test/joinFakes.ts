@@ -39,12 +39,14 @@ export class FakeHost {
     { k: "t2", s: { n: "Tidal Pool", a: "Another Band", d: 180_000 } },
   ];
   c = 0;
+  /** Off: join requests get no answer, like a host that went away. */
+  answering = true;
   constructor(private relay: FakeRelay) {
     const { up, down } = P.inviteChannels(this.token);
     relay.subscribe([up.topic], null, (e) => {
       if (e.kind !== "message") return;
       const env = P.open(up, e.body, Date.now());
-      if (!env || env.m.k !== "hi") return;
+      if (!env || env.m.k !== "hi" || !this.answering) return;
       const hi = env.m as { n: string; x: string; name: string };
       const hs = x25519.utils.randomSecretKey();
       const shared = x25519.getSharedSecret(hs, P.unb64(hi.x)!);

@@ -120,17 +120,20 @@ describe("a phone that slept", () => {
     await waitFor(() => expect(s.snapshot.phase).toBe("live"));
     expect(host.guests).toHaveLength(1);
     const firstId = host.guests[0].id;
-    // Nine minutes with no timers running, then the page wakes.
+    // The host lets the quiet guest go, and the phone sleeps nine minutes
+    // with no connection.
+    host.guests = [];
+    relay.down = true;
     ahead = 9 * 60_000;
-    // Still offline: it waits and keeps the session.
+    // Offline: it waits and keeps the session.
     await new Promise((r) => setTimeout(r, 300));
-    expect(host.guests[0].id).toBe(firstId);
+    expect(host.guests).toHaveLength(0);
     expect(s.snapshot.phase).not.toBe("ready");
-    // The stream is back and the host is heard.
-    await host.state();
-    // It says goodbye as the old guest first, then joins as a new one.
+    // The connection is back; the next ping gets through, and it joins again.
+    relay.down = false;
+    ahead += 61_000;
     await waitFor(() => expect(host.guests.map((g) => g.name)).toEqual(["Robin"]), { timeout: 3000 });
-    await waitFor(() => expect(host.guests[0].id).not.toBe(firstId), { timeout: 3000 });
+    expect(host.guests[0].id).not.toBe(firstId);
     await waitFor(() => expect(s.snapshot.phase).toBe("live"));
     await s.leave();
     spy.mockRestore();
@@ -185,5 +188,32 @@ describe("a phone that slept", () => {
     await waitFor(() => expect(again.snapshot.phase).toBe("live"));
     await again.leave();
     await first.leave();
+  });
+
+  it("a rejoin with no answer keeps the session and tries again later", async () => {
+    const relay = new FakeRelay();
+    const host = new FakeHost(relay);
+    const store = memoryStore();
+    const real = Date.now.bind(Date);
+    let ahead = 0;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
+    try {
+      const s = new JoinSession(P.parseToken(host.link)!, relay, { ...FAST, answerMs: 200, awayMs: 8 * 60_000 }, store);
+      await s.join("Robin");
+      await waitFor(() => expect(s.snapshot.phase).toBe("live"));
+      host.guests = [];
+      host.answering = false;
+      ahead = 9 * 60_000;
+      await waitFor(() => expect(s.snapshot.phase).toBe("hostGone"), { timeout: 3000 });
+      expect(store.m.size).toBe(1);
+      expect(s.keptName).toBe("Robin");
+      host.answering = true;
+      ahead += 61_000;
+      await waitFor(() => expect(host.guests.map((g) => g.name)).toEqual(["Robin"]), { timeout: 3000 });
+      await waitFor(() => expect(s.snapshot.phase).toBe("live"));
+      await s.leave();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
