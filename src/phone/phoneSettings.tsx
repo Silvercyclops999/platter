@@ -149,9 +149,9 @@ export function phoneRows(s: Settings | null): RowDef[] {
       section: "Downloads and devices",
       group: GROUP,
       title: "Song on widgets",
-      description: "Home Screen and Lock Screen widgets show the song and cover. This device only.",
+      description: "Home Screen and Lock Screen widgets and the Apple Watch show the song and cover. This device only.",
       more:
-        "Add Platter from the Home Screen's Edit button, the Lock Screen's Customize, or Control Center. Off: widgets show only play, pause and skip, so nobody sees what you're playing. This device only.",
+        "Add Platter from the Home Screen's Edit button, the Lock Screen's Customize, or Control Center. Off: widgets and the watch show only play, pause and skip, so nobody sees what you're playing. This device only.",
       control: (ids) => sw(s, "phoneWidgetSong", ids),
     },
     {

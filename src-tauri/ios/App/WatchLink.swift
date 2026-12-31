@@ -13,6 +13,9 @@ final class PlatterWatchLink: NSObject, WCSessionDelegate {
     /// Requests are answered here, off the main thread: the core may wait
     /// on the player.
     private let answers = DispatchQueue(label: "platter.watch.answers", qos: .userInitiated)
+    /// State and cover both change the one application context, so they
+    /// take turns here and neither drops the other's change.
+    private static let sending = DispatchQueue(label: "platter.watch.sending", qos: .userInitiated)
 
     @objc static func start() {
         guard WCSession.isSupported() else { return }
@@ -35,27 +38,43 @@ final class PlatterWatchLink: NSObject, WCSessionDelegate {
     /// What's playing. Only the latest counts; a watch that's awake gets it
     /// at once too.
     @objc(pushState:) static func pushState(_ json: String) {
-        guard hasWatch else { return }
-        let s = WCSession.default
-        var context = s.applicationContext
-        context["state"] = json
-        try? s.updateApplicationContext(context)
-        if s.isReachable {
-            s.sendMessage(["state": json], replyHandler: nil, errorHandler: nil)
+        sending.async {
+            guard hasWatch else { return }
+            let s = WCSession.default
+            var context = s.applicationContext
+            context["state"] = json
+            // A cover for another song (or one kept off the watch) goes.
+            if context["coverKey"] as? String != coverKey(in: json) {
+                context.removeValue(forKey: "cover")
+                context.removeValue(forKey: "coverKey")
+            }
+            try? s.updateApplicationContext(context)
+            if s.isReachable {
+                s.sendMessage(["state": json], replyHandler: nil, errorHandler: nil)
+            }
         }
     }
 
     /// The cover for the song with this cover key, a small JPEG.
     @objc(pushCover:key:) static func pushCover(_ jpeg: Data, key: String) {
-        guard hasWatch else { return }
-        let s = WCSession.default
-        var context = s.applicationContext
-        context["cover"] = jpeg
-        context["coverKey"] = key
-        try? s.updateApplicationContext(context)
-        if s.isReachable {
-            s.sendMessage(["cover": jpeg, "coverKey": key], replyHandler: nil, errorHandler: nil)
+        sending.async {
+            guard hasWatch else { return }
+            let s = WCSession.default
+            var context = s.applicationContext
+            guard let state = context["state"] as? String, coverKey(in: state) == key else { return }
+            context["cover"] = jpeg
+            context["coverKey"] = key
+            try? s.updateApplicationContext(context)
+            if s.isReachable {
+                s.sendMessage(["cover": jpeg, "coverKey": key], replyHandler: nil, errorHandler: nil)
+            }
         }
+    }
+
+    private static func coverKey(in json: String) -> String? {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return object["coverKey"] as? String
     }
 
     private func answer(_ request: String) -> String {

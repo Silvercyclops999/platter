@@ -29,6 +29,8 @@ const SEEK_SLACK_MS: u64 = 3_000;
 
 /// Said when the app is still starting; the watch asks again shortly.
 pub const STARTING: &str = "starting";
+/// The answer to a button press: nothing to show yet.
+pub const NOTHING: &str = "{}";
 pub const OLD_KEY: &str = "That list changed. Open Library again.";
 pub const WONT_PLAY: &str = "Couldn't play that.";
 

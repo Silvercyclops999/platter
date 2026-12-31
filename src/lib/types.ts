@@ -1221,7 +1221,7 @@ export interface Settings {
   phoneMobileQuality: MobileQuality;
   /** Phone: a light tap of feedback on the player's controls. This device only. */
   phoneHaptics: boolean;
-  /** Phone: the Home Screen and Lock Screen widgets show the song and cover; off, just the buttons. This device only. */
+  /** Phone: the Home Screen and Lock Screen widgets and the Apple Watch show the song and cover; off, just the buttons. This device only. */
   phoneWidgetSong: boolean;
   /** CarPlay: play on where you left off when the car connects. This device only. */
   carplayResume: boolean;

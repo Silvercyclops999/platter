@@ -37,6 +37,8 @@ struct Now {
     explicit: bool,
     hidden: bool,
     signed_out: bool,
+    /// The player has sent an event since launch.
+    heard: bool,
     pusher: Pusher,
     /// The cover last sent, by its key.
     cover_sent: Option<String>,
@@ -89,22 +91,17 @@ pub fn attach(app: &AppHandle<Wry>) {
     let a = app.clone();
     app.listen_any(crate::audio::events::EV_STATE, move |e| {
         let Ok(b) = serde_json::from_str::<Brief>(e.payload()) else { return };
-        let id = b.track.as_ref().map(|t| t.id.clone());
-        let new_track = with_now(|n| {
-            n.brief = b;
-            let new = n.track != id;
-            if new {
-                n.track = id.clone();
-                n.liked = false;
-                n.explicit = false;
-            }
-            new
-        });
-        push();
-        if new_track && let Some(id) = id {
-            look_up(&a, id);
-        }
+        took(&a, b, true);
     });
+    // A queue restored at launch sends no event, so ask once.
+    if let Some(player) = app.try_state::<PlayerHandle>().map(|p| p.inner().clone()) {
+        let a = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let Ok(s) = player.state().await else { return };
+            let Some(b) = serde_json::to_value(&s).ok().and_then(|v| serde_json::from_value::<Brief>(v).ok()) else { return };
+            took(&a, b, false);
+        });
+    }
     app.listen_any(crate::audio::events::EV_POSITION, move |e| {
         let Ok(p) = serde_json::from_str::<crate::audio::events::PositionPayload>(e.payload()) else { return };
         with_now(|n| {
@@ -132,6 +129,31 @@ pub fn attach(app: &AppHandle<Wry>) {
     }
     let out = signed_out(app);
     with_now(|n| n.signed_out = out);
+}
+
+/// What the player said. The answer asked for at launch (`from_event`
+/// false) counts only while no event has come.
+fn took(app: &AppHandle<Wry>, b: Brief, from_event: bool) {
+    let id = b.track.as_ref().map(|t| t.id.clone());
+    let new_track = with_now(|n| {
+        if !from_event && n.heard {
+            return None;
+        }
+        n.heard |= from_event;
+        n.brief = b;
+        let new = n.track != id;
+        if new {
+            n.track = id.clone();
+            n.liked = false;
+            n.explicit = false;
+        }
+        Some(new)
+    });
+    let Some(new_track) = new_track else { return };
+    push();
+    if new_track && let Some(id) = id {
+        look_up(app, id);
+    }
 }
 
 fn signed_out(app: &AppHandle<Wry>) -> bool {
@@ -292,12 +314,12 @@ fn answer(text: &str) -> String {
         Err(e) => return w::error(&e),
     };
     // The plain buttons wait in the widgets' remote while the app starts.
+    // The answer is empty: the watch already shows the press, and the
+    // player's next event tells it how it went. ("starting" would make the
+    // watch send the press again.)
     if let Some(code) = req.button() {
         super::widgets::REMOTE.lock().press(code);
-        if APP.get().is_none() {
-            return w::error(w::STARTING);
-        }
-        return state_json();
+        return w::NOTHING.to_string();
     }
     let Some(app) = APP.get().cloned() else { return w::error(w::STARTING) };
     let run = async move {
@@ -310,7 +332,9 @@ fn answer(text: &str) -> String {
             Request::Queue => {
                 let player = app.state::<PlayerHandle>().inner().clone();
                 let s = player.state().await.map_err(|e| e.to_string())?;
-                Ok(w::queue_json(&w::queue_rows(&s.queue)))
+                // With the song kept off the watch, so is what comes next.
+                let rows = if with_now(|n| n.hidden) { Vec::new() } else { w::queue_rows(&s.queue) };
+                Ok(w::queue_json(&rows))
             }
             Request::Jump { id } => {
                 let player = app.state::<PlayerHandle>().inner().clone();
@@ -331,7 +355,7 @@ fn answer(text: &str) -> String {
                 play(&app, action).await.map_err(|_| w::WONT_PLAY.to_string())?;
                 Ok(state_json())
             }
-            Request::Toggle | Request::Next | Request::Previous => Ok(state_json()),
+            Request::Toggle | Request::Next | Request::Previous => Ok(w::NOTHING.to_string()),
         }
     };
     let timed = tauri::async_runtime::block_on(async move { tokio::time::timeout(ANSWER_WITHIN, run).await });
