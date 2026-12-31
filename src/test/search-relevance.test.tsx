@@ -222,6 +222,17 @@ describe("Lidarr through the Bridge on a phone", () => {
     expect(await screen.findByText(/Couldn't look beyond your library just now/, {}, SLOW)).toBeInTheDocument();
   });
 
+  it("in search, Try again asks again and shows what the second look found", async () => {
+    const real = mock.catalogueSearchPart.bind(mock);
+    const spy = vi.spyOn(mock, "catalogueSearchPart").mockRejectedValue(new Error("down"));
+    search("cold coast");
+    const again = await screen.findByRole("button", { name: "Try again" }, SLOW);
+    spy.mockImplementation(real);
+    fireEvent.click(again);
+    expect(await screen.findByRole("button", { name: "Cold Coast, artist, not in your library" }, SLOW)).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't look beyond your library just now/)).toBeNull();
+  });
+
   it("with no Lidarr anywhere, still says how to get albums", async () => {
     render(<PhoneCatalogueArtist mbid={COLD} />);
     expect(await screen.findByText(PHONE_SET_UP, {}, SLOW)).toBeInTheDocument();
