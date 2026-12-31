@@ -42,6 +42,9 @@ jobs:
   widgets:
     runs-on: macos-latest
     timeout-minutes: 60
+    permissions:
+      # Only to keep the watch pictures on the ci/watch-pictures branch.
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -119,6 +122,18 @@ jobs:
         with:
           name: watch-pictures
           path: watch-pictures
+      - name: Keep the watch pictures on a branch
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd watch-pictures
+          git init -q
+          git checkout -q -b ci/watch-pictures
+          echo "Apple Watch screens from ${GITHUB_SHA} (${GITHUB_REF_NAME}), made-up demo songs." > README.md
+          git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Apple Watch screens"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:ci/watch-pictures
       - name: Build the app for the simulator
         env:
           IPHONEOS_DEPLOYMENT_TARGET: "16.0"
