@@ -79,9 +79,19 @@ define_class!(
         fn resolved(&self, service: &AnyObject) {
             // SAFETY: reading a resolved service's name, port, addresses and TXT.
             let answer = unsafe { answer_of(service) };
+            // Addresses can come in over several calls. The service is kept
+            // until one on this network shows up, or Bonjour stops.
+            let done = answer.as_ref().is_some_and(|(_, a)| a.addrs.iter().any(IpAddr::is_ipv4));
             if let Some((key, a)) = answer {
                 SEEN.lock().get_or_insert_with(HashMap::new).insert(key, a);
             }
+            if done {
+                forget(service);
+            }
+        }
+
+        #[unsafe(method(netServiceDidStop:))]
+        fn stopped(&self, service: &AnyObject) {
             forget(service);
         }
 

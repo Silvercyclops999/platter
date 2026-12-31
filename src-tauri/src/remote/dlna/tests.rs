@@ -376,6 +376,21 @@ async fn the_last_layout_is_used_when_no_speaker_answers_for_it() {
 }
 
 #[tokio::test]
+async fn a_kept_layout_still_goes_stale_while_the_list_refreshes() {
+    let fakes = sonos_system(Some(LAYOUT)).await;
+    let src = source(&fakes).with_layout_ttl(Duration::from_millis(400));
+    let first = rows(&src.renderers().await);
+    for f in &fakes {
+        f.state.lock().zone_state = None;
+    }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(rows(&src.renderers().await), first);
+    // Refreshing didn't renew it: past its time, the rooms show one by one.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(rows(&src.renderers().await).len() > first.len());
+}
+
+#[tokio::test]
 async fn two_sonos_systems_on_one_network_both_get_their_layout() {
     let one = r#"<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_0000000000A101400" ID="a:1"><ZoneGroupMember UUID="RINCON_0000000000A101400" ZoneName="Kitchen"/></ZoneGroup></ZoneGroups></ZoneGroupState>"#;
     let two = r#"<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_0000000000B101400" ID="b:1"><ZoneGroupMember UUID="RINCON_0000000000B101400" ZoneName="Den" ChannelMapSet="RINCON_0000000000B101400:LF,LF;RINCON_0000000000B201400:RF,RF"/><ZoneGroupMember UUID="RINCON_0000000000B201400" ZoneName="Den" Invisible="1"/></ZoneGroup></ZoneGroups></ZoneGroupState>"#;
@@ -492,14 +507,17 @@ fn a_soundbar_with_only_a_sub_says_so() {
 #[test]
 fn a_partial_layout_keeps_the_other_systems_last_groups() {
     let g = sonos::parse_groups(LAYOUT);
-    let fresh = vec![g[0].clone()];
-    let merged = sonos::merge_layouts(fresh.clone(), g.clone());
+    let old: Vec<(u8, sonos::Group)> = g.iter().cloned().map(|x| (0, x)).collect();
+    let merged = sonos::merge_layouts(vec![(1, g[0].clone())], old.clone());
     assert_eq!(merged.len(), g.len());
-    assert_eq!(merged[0], g[0]);
+    assert_eq!(merged[0], (1, g[0].clone()));
+    // The groups kept from before keep their old time.
+    assert!(merged[1..].iter().all(|(at, _)| *at == 0));
     // A fresh answer wins over the cached groups it covers.
     let mut moved = g[1].clone();
     moved.zones.push(g[0].zones[0].clone());
-    let merged = sonos::merge_layouts(vec![moved.clone()], g.clone());
+    let merged: Vec<sonos::Group> =
+        sonos::merge_layouts(vec![(1, moved.clone())], old).into_iter().map(|(_, x)| x).collect();
     assert!(merged.contains(&moved) && !merged.contains(&g[0]) && !merged.contains(&g[1]));
 }
 
