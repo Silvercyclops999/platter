@@ -283,7 +283,10 @@ describe("coming back to this computer", () => {
     fireEvent.click(within(listenOn()).getByRole("button", { name: "Play on this computer" }));
     await waitFor(() => expect(usePlayer.getState().remote).toBeNull());
     const local = usePlayer.getState().local!;
-    expect(local.positionMs).toBe(45_000);
+    // The player keeps playing on a real one-second tick, so a slow run can
+    // hand over a second or two past where it was sought.
+    expect(local.positionMs).toBeGreaterThanOrEqual(45_000);
+    expect(local.positionMs).toBeLessThan(50_000);
     expect(screen.queryByRole("button", { name: /Playing on/ })).toBeNull();
   });
 });
