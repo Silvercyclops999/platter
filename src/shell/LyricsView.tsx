@@ -203,7 +203,7 @@ function SyncedLyrics({
                   tabIndex={i === tabStop && !hidden ? 0 : -1}
                   aria-hidden={hidden || undefined}
                   aria-current={state === "current" ? "true" : undefined}
-                  aria-label={l.text ? lineLabel(l.text, extras, i) : hidden ? undefined : "Instrumental"}
+                  aria-label={l.text ? `${lineLabel(l.text, extras, i)}${l.guess ? " (best guess)" : ""}` : hidden ? undefined : "Instrumental"}
                   aria-pressed={picking && l.text ? picked.includes(i) : undefined}
                   disabled={picking && !l.text}
                   onFocus={() => setFocusIdx(i)}

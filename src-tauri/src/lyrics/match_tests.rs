@@ -557,6 +557,17 @@ async fn an_unreleased_song_is_written_down_even_when_words_were_found() {
     f.listed(&lrc(&song(), false, |t| t));
     f.svc.shown("901").await.unwrap();
     assert!(!f.svc.has_other("901").await);
+    f.svc.inner.sw.released_ok.store(true, Ordering::Relaxed);
+    assert!(!f.svc.has_other("901").await, "shown, but another version's");
+    // Nothing to write it down for when that isn't shown, or a set was picked.
+    f.svc.inner.sw.show_auto.store(false, Ordering::Relaxed);
+    assert!(f.svc.has_other("901").await);
+    f.svc.inner.sw.show_auto.store(true, Ordering::Relaxed);
+    let pick = f.svc.shown("901").await.unwrap().unwrap().pick;
+    f.svc.choose("901", pick).await.unwrap();
+    assert!(f.svc.has_other("901").await);
+    f.svc.choose("901", None).await.unwrap();
+    f.svc.inner.sw.released_ok.store(false, Ordering::Relaxed);
     // An ordinary song with timed words has nothing to gain.
     f.called("Paper Crown", "Ana West", "Ana West");
     f.svc.look_again("901").await.unwrap();
@@ -718,4 +729,87 @@ fn badly_heard(l: &Lyrics) -> String {
         }
     }
     out.join("\n")
+}
+
+#[tokio::test]
+async fn a_hearing_that_stopped_early_never_cuts_the_lyrics_short() {
+    let f = phone();
+    f.called("Paper Crown (Live)", "Ana West", "Ana West");
+    f.db.write(|c| Ok(c.execute("UPDATE tracks SET duration_ms = 190000 WHERE id = '901'", [])?)).unwrap();
+    f.svc.inner.sw.released_ok.store(true, Ordering::Relaxed);
+    f.listed(&lrc(&my_version(), false, |t| t));
+    let heard = lrc(&my_version()[..6], true, |t| t);
+    f.db.write(|c| user::put_auto(c, "901", &heard, "small", crate::db::queries::now_s())).unwrap();
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    let words = [s.lyrics.lines.join("\n"), s.lyrics.timed.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n")].concat();
+    assert!(!s.pieced && words.contains("marquis"), "{s:?}");
+}
+
+#[tokio::test]
+async fn another_artists_song_of_that_name_is_never_fitted_in() {
+    let f = phone();
+    f.called("Paper Crown [V2]", "Cy Young", "Host Dee");
+    // The mixtape host's own song has the same hook and first verse.
+    f.found("Host Dee", "Paper Crown", "Paper Crown", "Host Dee", &lrc(&[CHORUS, &VERSE[..1], OTHER_VERSE].concat(), false, |t| t));
+    f.nothing_else();
+    let text = lrc(&[VERSE, CHORUS].concat(), true, |t| t);
+    f.db.write(|c| user::put_auto(c, "901", &text, "small", crate::db::queries::now_s())).unwrap();
+    let s = f.svc.shown("901").await.unwrap().unwrap();
+    assert_eq!((s.lyrics.source, s.pieced), (LyricsSource::Auto, false), "{s:?}");
+}
+
+#[tokio::test]
+async fn lyrics_put_together_change_when_the_song_is_heard_again() {
+    let f = phone();
+    f.called("Paper Crown (Live)", "Ana West", "Ana West");
+    f.svc.inner.sw.released_ok.store(true, Ordering::Relaxed);
+    f.listed(&lrc(&[CHORUS, VERSE].concat(), false, |t| t));
+    let texts = |s: &Shown| s.lyrics.timed.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    let mut seen = Vec::new();
+    for heard in [[CHORUS, OTHER_VERSE].concat(), [CHORUS, OTHER_VERSE, OTHER_VERSE].concat()] {
+        let heard = lrc(&heard, true, |t| t);
+        f.db.write(|c| user::put_auto(c, "901", &heard, "small", crate::db::queries::now_s())).unwrap();
+        let s = f.svc.shown("901").await.unwrap().unwrap();
+        assert!(s.pieced, "{s:?}");
+        assert_eq!(f.svc.shown("901").await.unwrap().unwrap(), s, "asked again");
+        seen.push(texts(&s));
+    }
+    assert_ne!(seen[0], seen[1]);
+}
+
+/// A live version with the released chorus and its own verse, and what the
+/// check said about lyrics "901" has.
+async fn put_together(check: impl Fn(&Candidate) -> Option<candidates::Stored>) -> Shown {
+    let f = phone();
+    f.called("Paper Crown (Live)", "Ana West", "Ana West");
+    f.listed(&lrc(&[CHORUS, VERSE].concat(), false, |t| t));
+    let heard = lrc(&[CHORUS, &VERSE[..4], OTHER_VERSE].concat(), true, |t| t);
+    f.db.write(|c| user::put_auto(c, "901", &heard, "small", crate::db::queries::now_s())).unwrap();
+    for c in f.svc.resolve("901", true).await.unwrap().cands {
+        if let Some(v) = check(&c) {
+            f.db.write(|db| checker::save(db, "901", &c.key, &c.hash, &v, 1, None)).unwrap();
+        }
+    }
+    f.svc.shown("901").await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn lyrics_put_together_move_with_the_transcriptions_measured_timing() {
+    let first = |s: &Shown| s.lyrics.timed.iter().find(|t| !t.text.is_empty()).unwrap().start_ms;
+    let plain = put_together(|_| None).await;
+    let moved = put_together(|c| {
+        let points = vec![Point { at_ms: 0, offset_ms: 700 }];
+        (c.origin == Origin::Auto).then_some(candidates::Stored { verdict: Verdict::MatchOffset, score: 0.9, points })
+    })
+    .await;
+    assert!(plain.pieced && moved.pieced, "{plain:?} {moved:?}");
+    assert_eq!((first(&moved) - first(&plain), moved.auto_offset_ms), (700, 700));
+}
+
+/// The check listens to a few parts of a song, and those can all be the new
+/// verses. The transcription heard the rest too.
+#[tokio::test]
+async fn lines_that_were_heard_show_whatever_a_few_parts_said() {
+    let s = put_together(|c| (c.origin != Origin::Auto).then_some(candidates::Stored { verdict: Verdict::NoMatch, score: 0.0, points: vec![] })).await;
+    assert!(s.pieced, "{s:?}");
 }

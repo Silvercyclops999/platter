@@ -443,6 +443,7 @@ const TimedLine = memo(function TimedLine({
       onClick={() => onSeek(line.startMs)}
     >
       {gap ? <span aria-label="Instrumental">♪</span> : words ? <LyricWords words={words} word={word} /> : line.text}
+      {line.guess && !gap && <span className="sr-only"> (best guess)</span>}
       {!gap && <LineExtras pron={pron} trans={trans} />}
     </button>
   );

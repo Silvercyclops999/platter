@@ -57,6 +57,8 @@ pub struct Fitted {
     pub guessed: usize,
     /// The written words of the set used most that aren't sung here.
     pub unsung: usize,
+    /// The unsung ones after the last line that is.
+    pub tail: usize,
     /// Written words sung more often here than written.
     pub again: usize,
     /// The set used most, as an index into the ones given.
@@ -304,8 +306,9 @@ pub fn fit(heard: &Lyrics, sets: &[&Lyrics]) -> Option<Fitted> {
         // extra line, or one repeated more often in this version.
         for p in g.pairs.windows(2) {
             let ((h, l), (nh, nl)) = (p[0], p[1]);
-            if nh - h > nl.saturating_sub(l) + EXTRA_WORDS {
-                taken[words[h].word + 1..words[nh].word].fill(false);
+            let (from, to) = (words[h].word + 1, words[nh].word);
+            if nh - h > nl.saturating_sub(l) + EXTRA_WORDS && from < to {
+                taken[from..to].fill(false);
             }
         }
         written[g.set] += g.l.1 - g.l.0 + 1;
@@ -362,6 +365,7 @@ pub fn fit(heard: &Lyrics, sets: &[&Lyrics]) -> Option<Fitted> {
         written: written.iter().sum(),
         guessed,
         unsung: sung.len() - once,
+        tail: sung.iter().rev().take_while(|s| !**s).count(),
         again: written[from] - once,
         from,
     })
@@ -561,5 +565,14 @@ mod tests {
         h.timed[1].words.iter_mut().for_each(|w| w.start_ms += 20_000);
         let f = fit(&h, &[&parse_lyrics_text(RELEASED)]).unwrap();
         assert_eq!(f.lyrics.timed.iter().map(|l| l.text.is_empty()).collect::<Vec<_>>(), [false, true, false]);
+    }
+
+    #[test]
+    fn a_word_that_counts_as_several_is_no_trouble() {
+        let song = "na-na-na-na-na na-na-na-na-na\nna na na na na na na na na na\nCarry me home before the rain";
+        for said in ["na-na-na-na-na-na-na-na-na-na-na-na", "na na-na-na-na-na-na-na-na na na"] {
+            let f = fit(&heard(&[said, "Carry me home before the rain"]), &[&parse_lyrics_text(song)]).unwrap();
+            assert_eq!(shown(&f).last(), Some(&"Carry me home before the rain"));
+        }
     }
 }

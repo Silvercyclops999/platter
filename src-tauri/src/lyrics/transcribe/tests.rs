@@ -1774,10 +1774,13 @@ async fn a_new_next_song_goes_before_better_words_already_queued() {
 async fn a_voice_already_apart_outlives_a_quick_hearing_that_gives_way() {
     let f = fx_bridge().await;
     let kept = Heard { pcm: Arc::new(vec![0.1; VOICE_LEN]), voiced: true, best: true, mix: Some(Arc::new(vec![0.1; 16_000])) };
-    f.t.inner.st.lock().held = Some(("802".into(), Held::Heard(kept)));
     let words = f.rec.behaviour.lock().clone();
     *f.rec.behaviour.lock() = Behaviour::Block;
+    // With a song queued: nothing is kept while there's no work.
+    f.t.pause();
     f.t.follow_asked(None, vec!["802".into()]).await;
+    f.t.inner.st.lock().held = Some(("802".into(), Held::Heard(kept)));
+    f.t.resume();
     until_true("802 blocking", || f.rec.blocked.load(Ordering::SeqCst) == 1).await;
     *f.rec.behaviour.lock() = words;
     f.t.transcribe_track("501").unwrap();

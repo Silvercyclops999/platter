@@ -1654,10 +1654,16 @@ A song that is another version (unreleased, a remix, live) can keep a verse
 and a chorus of the published one and have new words for the rest. When it
 has a transcription, published lines are put where they are sung, in up to
 eight sets found, and what was heard fills the rest. Those lyrics come back
-with `pieced: true`, timed to this recording. A set with the same title and
-a length within a second is taken as the same cut and shown whole, unless a
-quarter of the song or more was heard differently. With "Show auto-transcribed
-lyrics" off, or a set picked by the user, nothing is put together.
+with `pieced: true`, timed to this recording. This needs no
+`lyricsReleasedForVersions`: written lines go only where the singing follows
+them, and in short gaps between those where a line went unheard. A set within two seconds of the song's length, and in time with it, is shown whole
+unless 30 words and a quarter of the song were heard differently. With "Show
+auto-transcribed lyrics" off, or a set picked by the user, nothing is put
+together, and the song isn't transcribed for it.
+
+A set with the same title and a length within a second is the same cut, so it
+shows without waiting for a transcription, even for an unreleased song. One
+listed under the same album but more than ten seconds off is another cut.
 
 A search leaves the guests out of the title ("Song (Remix) (feat. A)" is
 searched as "Song (Remix)"). When nothing turns up under the song's own

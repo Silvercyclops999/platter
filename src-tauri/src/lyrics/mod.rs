@@ -393,7 +393,16 @@ struct Inner {
     /// and the server's text hasn't changed since.
     server_cache: Mutex<Vec<(String, Instant, Option<Lyrics>)>>,
     server_ttl: Duration,
+    /// The last few songs' lyrics put together from written and heard lines,
+    /// by what they were made of: the same few are asked for again and again.
+    fits: Fits,
 }
+
+/// The heard lyrics and the hashes of the written ones, with the result.
+type Fits = Mutex<Vec<(Lyrics, Vec<String>, Option<fit::Fitted>)>>;
+
+/// How many of those are kept.
+const FITS_MAX: usize = 8;
 
 /// How long the server's lyrics for a track are reused.
 pub const SERVER_TTL: Duration = Duration::from_secs(90);
@@ -470,6 +479,10 @@ const PIECED_SHARE: f32 = 0.2;
 /// stopped partway.
 const HEARD_STOPPED_MS: u32 = 30_000;
 
+/// Nothing heard for this long before the song ends says nothing about the
+/// lyrics' last lines.
+const UNHEARD_MS: i64 = 60_000;
+
 /// Records of the same title this close in length are the same cut.
 const SAME_CUT_S: f64 = 1.0;
 /// Another cut of an unreleased song when the length is further off.
@@ -538,7 +551,7 @@ impl Resolved {
     /// this recording and what was heard where they aren't. `shown` is the
     /// candidate that would show whole, if one would. None when that one is
     /// this very version, or nothing found fits.
-    fn pieced(&self, shown: Option<usize>) -> Option<Shown> {
+    fn pieced(&self, shown: Option<usize>, fits: &Fits) -> Option<Shown> {
         let heard = self.heard.as_ref()?;
         let score = |c: &Candidate| verdict_in(&self.verdicts, c).filter(|v| v.verdict.matched()).map_or(0.0, |v| v.score);
         if let Some(c) = shown.map(|i| &self.cands[i])
@@ -557,14 +570,31 @@ impl Resolved {
         {
             return None;
         }
-        let mut sets: Vec<&Candidate> = self.cands.iter().filter(|c| c.checkable()).collect();
+        // Never another artist's song of that name, or lyrics neither the
+        // transcription nor the check found in this recording.
+        let usable = |c: &Candidate| {
+            c.checkable() && (!c.unsure || c.other_version || score(c) > 0.0) && verdict_in(&self.verdicts, c).is_none_or(|v| v.verdict != Verdict::NoMatch)
+        };
+        let mut sets: Vec<&Candidate> = self.cands.iter().filter(|c| usable(c)).collect();
         // The one that would show first, then the closest to what was heard.
         sets.sort_by(|a, b| {
             let first = |c: &Candidate| shown.is_some_and(|i| self.cands[i].key == c.key);
             first(b).cmp(&first(a)).then(score(b).total_cmp(&score(a)))
         });
         sets.truncate(PIECED_SETS);
-        let f = fit::fit(heard, &sets.iter().map(|c| &c.lyrics).collect::<Vec<_>>())?;
+        let hashes: Vec<String> = sets.iter().map(|c| c.hash.clone()).collect();
+        let known = fits.lock().iter().find(|(h, w, _)| h == heard && *w == hashes).map(|(_, _, f)| f.clone());
+        let f = known.unwrap_or_else(|| {
+            let f = fit::fit(heard, &sets.iter().map(|c| &c.lyrics).collect::<Vec<_>>());
+            let mut fits = fits.lock();
+            fits.insert(0, (heard.clone(), hashes, f.clone()));
+            fits.truncate(FITS_MAX);
+            f
+        })?;
+        // A good part of the song went by unheard, and the lyrics go on.
+        if shown.is_some() && f.tail >= OTHER_VERSION_WORDS && self.facts.duration_ms > last(heard) as i64 + UNHEARD_MS {
+            return None;
+        }
         let differs = f.guessed.max(f.unsung).max(f.again);
         let enough = match shown.map(|i| &self.cands[i]) {
             // Just as long and in time: mostly mishearings, unless a verse is new.
@@ -662,6 +692,7 @@ impl LyricsService {
                 sw: switches,
                 checker: RwLock::new(None),
                 server_cache: Mutex::new(Vec::new()),
+                fits: Default::default(),
                 server_ttl: ttl,
             }),
         }
@@ -1058,8 +1089,17 @@ impl LyricsService {
             _ => None,
         };
         if on(&sw.show_auto)
-            && let Some(mut s) = r.pieced(whole)
+            && let Some(mut s) = r.pieced(whole, &self.inner.fits)
         {
+            // The transcription's own steady offset, when it was measured.
+            let heard = r.cands.iter().find(|c| c.origin == Origin::Auto).and_then(verdict);
+            if on(&sw.fix_timing)
+                && let Some(v) = heard.filter(|v| v.verdict.matched() && !v.points.is_empty())
+            {
+                check::retime(&mut s.lyrics, &v.points, 0);
+                s.auto_offset_ms = v.points[0].offset_ms;
+                s.retimed = v.points.len() > 1;
+            }
             if r.choice.offset_ms != 0 {
                 check::retime(&mut s.lyrics, &[], r.choice.offset_ms);
                 s.offset_ms = r.choice.offset_ms;
@@ -1177,14 +1217,13 @@ impl LyricsService {
         // No row of its own, so whatever get finds is the server's or
         // LRCLIB's. Found without timing, the song is still written down,
         // so they can be lined up to it.
-        // Another version of a song is written down too, to know which of
-        // the lines found it has.
-        let id = track_id.to_owned();
-        let version = self.inner.db.read_async(move |c| candidates::song_facts(c, &id)).await;
-        if version.is_ok_and(|f| f.is_some_and(|f| f.other_version)) {
-            return matches!(self.get(track_id).await, Ok(Some(l)) if l.synced && l.source == LyricsSource::File);
-        }
-        matches!(self.get(track_id).await, Ok(Some(l)) if l.synced)
+        let Ok(r) = self.resolve(track_id, false).await else { return false };
+        self.note_for_search(track_id, r.shown.as_ref());
+        let Some(s) = r.shown.as_ref().filter(|s| s.has_words() && s.lyrics.synced) else { return false };
+        // Another version's words: the song is written down too, to know
+        // which of the lines it has. Not when that wouldn't be used.
+        let borrowed = r.cands.iter().any(|c| c.other_version && s.pick.as_deref() == Some(c.key.as_str()));
+        !borrowed || s.chosen || !on(&self.inner.sw.show_auto)
     }
 
     /// Official synced lyrics for a song about to be transcribed (or
@@ -1213,7 +1252,8 @@ impl LyricsService {
         let matched = |verdicts: &[(String, String, Stored)], c: &Candidate| verdict_in(verdicts, c).is_some_and(|v| v.verdict.matched());
         // Another version of a song: a match in a few places doesn't say every
         // verse is the same, so it's still written down (see [`fit`]).
-        let whole = |c: &Candidate| !r.facts.other_version && !c.other_version;
+        let fits = on(&self.inner.sw.show_auto) && r.choice.pick.is_none();
+        let whole = |c: &Candidate| !fits || !c.other_version;
         if synced.iter().any(|c| whole(c) && matched(&r.verdicts, c)) {
             return Official::Matched;
         }

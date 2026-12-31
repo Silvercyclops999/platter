@@ -169,7 +169,7 @@ describe("words written down by ear", () => {
     await screen.findByText(`Written down by Platter. ${GUESS_NOTE}`);
     const view = screen.getByTestId("lyrics-view");
     const guessed = [...view.querySelectorAll(".ph-lyric.is-guess")].map((e) => e.textContent);
-    expect(guessed).toEqual(["A line it might have wrong"]);
+    expect(guessed).toEqual(["A line it might have wrong (best guess)"]);
   });
 
   it("say what they are when nothing was unsure, and nothing for published words", () => {
