@@ -1198,7 +1198,10 @@ impl Lidarr {
 
         // Read back: only this album may be monitored on an artist Platter
         // added, and the artist's folder must not be in a Plex music folder.
-        if rec.added_artist {
+        // Only until the album is first marked: a copy asked for again later
+        // leaves albums marked since (by the user, or followed) alone.
+        let fresh_artist = rec.added_artist && rec.lidarr_album_id.is_none();
+        if fresh_artist {
             let a = c.client.artist(artist_id).await?;
             let ap = NormPath::parse(&a.path);
             if protected && !in_staging(&a.path) {
@@ -1242,7 +1245,7 @@ impl Lidarr {
         tracing::info!(album = album.id, "lidarr request: monitored");
         rec.lidarr_album_id = Some(album.id);
         if !matches!(dest, Dest::Library) {
-            return self.search_step(&c, rec, album.id, artist_id, planned, protected, speed).await;
+            return self.search_step(&c, rec, album.id, artist_id, planned, protected, fresh_artist, speed).await;
         }
         // Lidarr has it marked for download now: the request is kept from
         // here, and a search that doesn't go out is tried again.
@@ -1251,7 +1254,7 @@ impl Lidarr {
         if self.for_device.is_none() {
             self.upsert(&rec)?;
         }
-        match self.search_step(&c, rec.clone(), album.id, artist_id, planned, protected, speed).await {
+        match self.search_step(&c, rec.clone(), album.id, artist_id, planned, protected, fresh_artist, speed).await {
             Ok(r) => Ok(r),
             Err(e) => {
                 tracing::info!(album = album.id, error = %e, "lidarr request: the search didn't go out; tries again");
@@ -1280,12 +1283,13 @@ impl Lidarr {
         artist_id: i64,
         planned: Option<i64>,
         protected: bool,
+        fresh_artist: bool,
         speed: Speed,
     ) -> AppResult<RequestRecord> {
         let after = c.client.albums_of(artist_id).await?;
         let album = after.iter().find(|x| x.id == album_id).cloned().unwrap_or_default();
         let target_on = album.monitored;
-        let extra = rec.added_artist && after.iter().any(|x| x.id != album_id && x.monitored);
+        let extra = fresh_artist && after.iter().any(|x| x.id != album_id && x.monitored);
         if !target_on || extra {
             rec.state = RequestState::Failed;
             rec.message = Some(if !target_on {
