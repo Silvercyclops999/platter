@@ -63,16 +63,21 @@ struct WordsSnapshot: Codable, Equatable {
         return date < endDate.addingTimeInterval(WordsShared.staleAfter)
     }
 
-    /// Where the song is at `date`, in ms.
+    /// Where the song is at `date`, in ms. A song that should have ended
+    /// stays at its end.
     func position(at date: Date) -> Double {
-        isPlaying(at: date) ? date.timeIntervalSince(startDate) * 1000 : positionMs
+        if isPlaying(at: date) { return date.timeIntervalSince(startDate) * 1000 }
+        if playing && durationMs > 0 { return durationMs }
+        return positionMs
     }
 
     /// The line being sung at `date`: the last one started. Nil before the
     /// first line, or with no timed lines.
     func lineIndex(at date: Date) -> Int? {
         guard state == "timed", !lines.isEmpty else { return nil }
-        let ms = position(at: date)
+        // A widget entry is dated at its line's start; a hair over it, so
+        // rounding never shows the line before.
+        let ms = position(at: date) + 1
         var lo = 0
         var hi = lines.count
         while lo < hi {
@@ -99,6 +104,7 @@ struct WordsSnapshot: Codable, Equatable {
             return WordsMoment(kind: .hidden, line: "", next: "", title: "", artist: "", playing: playingNow)
         }
         guard hasSong else { return plain(.nothing) }
+        if card == "off" { return plain(.off) }
         switch state {
         case "looking": return plain(.finding)
         case "untimed": return plain(.untimed)
@@ -164,6 +170,8 @@ struct WordsMoment: Codable, Hashable {
         case nothing
         /// "Song on widgets" is off.
         case hidden
+        /// "Words in the car" is off.
+        case off
     }
 
     var kind: Kind
@@ -178,7 +186,7 @@ struct WordsMoment: Codable, Hashable {
         switch kind {
         case .words: return line
         case .gap: return "♪"
-        case .finding, .untimed, .noWords: return title
+        case .finding, .untimed, .noWords, .off: return title
         case .nothing: return "Nothing playing"
         case .hidden: return "Platter"
         }
@@ -191,6 +199,7 @@ struct WordsMoment: Codable, Hashable {
         case .finding: return "Finding the words"
         case .untimed: return "Words aren't timed for this one"
         case .noWords: return "No words for this one"
+        case .off: return "Words in the car is off in Settings"
         case .nothing: return "Play something to see its words"
         case .hidden: return playing ? "Playing" : "Paused"
         }
@@ -199,7 +208,7 @@ struct WordsMoment: Codable, Hashable {
     /// The song, for the top of the card.
     var song: String {
         switch kind {
-        case .words, .gap, .finding, .untimed, .noWords:
+        case .words, .gap, .finding, .untimed, .noWords, .off:
             return artist.isEmpty ? title : "\(title) · \(artist)"
         case .nothing, .hidden:
             return ""

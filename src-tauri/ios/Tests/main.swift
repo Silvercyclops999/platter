@@ -87,6 +87,29 @@ var nothing = song(lines: [])
 nothing.hasSong = false
 expect(nothing.moment(at: at(1)).kind == .nothing, "nothing played")
 
+// Widget entries are dated at exactly a line's start: with a real wall
+// clock (fractions of a second) rounding must never show the line before.
+var real = song(lines: lines)
+real.at = 1_800_000_123.456
+real.positionMs = 3_217
+var early = 0
+for d in real.changes(after: real.startDate, limit: 10) where d < real.endDate {
+    let i = real.lineIndex(at: d) ?? -1
+    if i < 0 || real.startDate.addingTimeInterval(real.lines[i].ms / 1000) != d { early += 1 }
+}
+expect(early == 0, "\(early) entries showed the line before")
+for (ms, text) in lines where !text.isEmpty {
+    expect(real.moment(at: real.startDate.addingTimeInterval(ms / 1000)).line == text, "on time: \(text)")
+}
+
+// A song that should have ended stays on its last line, not an early one.
+expect(s.moment(at: at(500)).line == "Third", "stale stays at the end")
+
+// The setting off: the widget says so.
+var off = song(lines: lines)
+off.card = "off"
+expect(off.moment(at: at(6)).kind == .off, "setting off")
+
 // The app's file decodes, field names as Rust writes them.
 let json = """
 {"version":1,"card":"always","has_song":true,"hidden":false,"song":"42","title":"T","artist":"A","playing":true,

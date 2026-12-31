@@ -157,6 +157,11 @@ pub struct WordsFeed {
     /// that lookup is still out.
     asked: Option<(String, Instant)>,
     out: bool,
+    /// The words changed somewhere: the next lookup is due at once, and
+    /// what it finds replaces timed words even when it finds none.
+    dirty: bool,
+    /// The lookup out now was asked for by such a change.
+    out_forced: bool,
     shown: Option<Visible>,
     /// The playing song's start (`at - position`), or where it is paused,
     /// as last written.
@@ -179,6 +184,8 @@ impl WordsFeed {
             words_rev: 0,
             asked: None,
             out: false,
+            dirty: false,
+            out_forced: false,
             shown: None,
             start_ms: None,
             paused_at: None,
@@ -202,9 +209,10 @@ impl WordsFeed {
     /// the last song stays, paused.
     pub fn update(&mut self, song: Option<(&str, &NowPlaying)>, playback: Playback, show_song: bool, card: CarWords, wall: SystemTime, at: Instant) {
         let wall_ms = wall.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-        // Only a new position moves the clock on: the same position seen
-        // again later is still true of when it was first said.
-        if self.clock.is_none_or(|c| c.playback != playback) {
+        let new_song = song.is_some_and(|(id, _)| self.song.as_ref().is_none_or(|(have, _)| have != id));
+        // Only a new position (or a new song) moves the clock on: the same
+        // position seen again later is still true of when it was first said.
+        if new_song || self.clock.is_none_or(|c| c.playback != playback) {
             self.clock = Some(Clock { playback, wall_ms });
         }
         if let Some((id, now)) = song {
@@ -224,13 +232,24 @@ impl WordsFeed {
     /// The words for a song came back. Words of a song no longer playing
     /// are dropped (fast skipping). Returns whether they were taken.
     pub fn set_words(&mut self, song: &str, words: Words, at: Instant) -> bool {
-        if self.asked.as_ref().is_some_and(|(id, _)| id == song) {
+        let mut forced = true;
+        if self.asked.as_ref().is_some_and(|(id, _)| id == song) && self.out {
             self.out = false;
+            forced = std::mem::take(&mut self.out_forced);
         }
         if self.song.as_ref().is_none_or(|(id, _)| id != song) {
             return false;
         }
         if self.words.as_ref().is_some_and(|(id, w)| id == song && *w == words) {
+            return true;
+        }
+        // A look again that comes back with less than timed words is more
+        // likely no signal than words that went away: keep them, unless the
+        // words were changed on purpose (a pick, a check).
+        if !forced
+            && !matches!(words, Words::Timed(_))
+            && self.words.as_ref().is_some_and(|(id, w)| id == song && matches!(w, Words::Timed(_)))
+        {
             return true;
         }
         self.words = Some((song.to_owned(), words));
@@ -242,7 +261,8 @@ impl WordsFeed {
     /// The song whose words to look up now, if any: a new song at once,
     /// the same song every [`LOOK_AGAIN`] while it plays.
     pub fn wants_lookup(&mut self, at: Instant) -> Option<String> {
-        if !self.show_song {
+        // Nothing shows words: hidden songs, or the setting off.
+        if !self.show_song || self.card == CarWords::Off {
             return None;
         }
         let (id, _) = self.song.as_ref()?;
@@ -251,11 +271,15 @@ impl WordsFeed {
             None => true,
             Some((asked, _)) if asked != id => true,
             Some((_, when)) if self.out => at.saturating_duration_since(*when) >= LOOKUP_TIMEOUT,
+            Some(_) if self.dirty => true,
             Some((_, when)) => playing && at.saturating_duration_since(*when) >= LOOK_AGAIN,
         };
         if !due {
             return None;
         }
+        let new_song = self.asked.as_ref().is_none_or(|(asked, _)| asked != id);
+        self.out_forced = self.dirty || new_song;
+        self.dirty = false;
         self.asked = Some((id.clone(), at));
         self.out = true;
         Some(id.clone())
@@ -265,8 +289,9 @@ impl WordsFeed {
     /// them up again at the next chance.
     pub fn words_changed(&mut self, song: Option<&str>) {
         let ours = self.song.as_ref().is_some_and(|(id, _)| song.is_none_or(|s| s == id));
-        if ours && !self.out {
-            self.asked = None;
+        if ours {
+            // Also while a lookup is out: it may have read the old words.
+            self.dirty = true;
         }
     }
 

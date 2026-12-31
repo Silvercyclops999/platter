@@ -293,3 +293,61 @@ fn long_songs_and_long_lines_are_cut() {
     assert_eq!(lines[0].text.chars().count(), MAX_CHARS + 1, "cut, with an ellipsis");
     assert!(lines[0].text.ends_with('…'));
 }
+
+#[test]
+fn a_look_again_that_finds_nothing_keeps_the_timed_words() {
+    // No signal on the road: the lyrics service may come back empty.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, _) = feed(dir.path());
+    let t0 = Instant::now();
+    playing_one(&mut f, t0);
+    assert!(f.wants_lookup(t0).is_some());
+    f.set_words("1", timed(&[(9_000, "Kept")]), t0 + Duration::from_secs(1));
+    assert!(f.wants_lookup(t0 + LOOK_AGAIN).is_some());
+    f.set_words("1", Words::None, t0 + LOOK_AGAIN);
+    assert_eq!(read(dir.path())["state"], "timed");
+    // The user chose no lyrics: that one counts.
+    f.words_changed(Some("1"));
+    assert!(f.wants_lookup(t0 + LOOK_AGAIN + Duration::from_secs(1)).is_some());
+    f.set_words("1", Words::None, t0 + LOOK_AGAIN + Duration::from_secs(2));
+    assert_eq!(read(dir.path())["state"], "none");
+}
+
+#[test]
+fn a_change_while_a_lookup_is_out_is_looked_up_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, _) = feed(dir.path());
+    let t0 = Instant::now();
+    playing_one(&mut f, t0);
+    assert!(f.wants_lookup(t0).is_some());
+    f.words_changed(Some("1"));
+    assert_eq!(f.wants_lookup(t0 + Duration::from_secs(1)), None, "one at a time");
+    f.set_words("1", timed(&[(9_000, "Old")]), t0 + Duration::from_secs(2));
+    assert_eq!(f.wants_lookup(t0 + Duration::from_secs(3)).as_deref(), Some("1"), "the change is looked up");
+}
+
+#[test]
+fn a_new_song_starts_its_own_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, _) = feed(dir.path());
+    let t0 = Instant::now();
+    let a = song("A");
+    f.update(Some(("a", &a)), Playback::Playing(0), true, CarWords::Car, secs(0), t0);
+    let b = song("B");
+    f.update(Some(("b", &b)), Playback::Playing(0), true, CarWords::Car, secs(5_000), t0 + Duration::from_secs(5));
+    let v = read(dir.path());
+    assert_eq!(v["title"], "B");
+    assert_eq!(v["at"], 1_800_000_005.0, "B started at its own time, not A's");
+}
+
+#[test]
+fn with_the_setting_off_nothing_is_looked_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, _) = feed(dir.path());
+    let t0 = Instant::now();
+    let one = song("One");
+    f.update(Some(("1", &one)), Playback::Playing(0), true, CarWords::Off, secs(0), t0);
+    assert_eq!(f.wants_lookup(t0), None);
+    f.update(Some(("1", &one)), Playback::Playing(2_000), true, CarWords::Always, secs(2_000), t0 + Duration::from_secs(2));
+    assert_eq!(f.wants_lookup(t0 + Duration::from_secs(2)).as_deref(), Some("1"));
+}

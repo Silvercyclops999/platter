@@ -187,7 +187,7 @@ export function phoneRows(s: Settings | null): RowDef[] {
       more:
         "Needs iOS 26 or later. iPhone lets the card start only while Platter is open on the phone or the car's screen; after that it follows every song. " +
         "You can also add the Words widget to CarPlay: on the iPhone open Settings, General, CarPlay, your car, Widgets. " +
-        "Car and Lock Screen: the card also shows on the Lock Screen whenever music plays. With Song on widgets off, no words show. This device only.",
+        "Car and Lock Screen: the card also shows away from the car, on the Lock Screen, whenever music plays. Off also stops the Words widget. With Song on widgets off, no words show. This device only.",
       control: (ids) =>
         s ? (
           <Select value={s.carplayWords} options={CAR_WORDS} onChange={(v) => updateSettings({ carplayWords: v })} labelledBy={ids.title} describedBy={ids.desc} />

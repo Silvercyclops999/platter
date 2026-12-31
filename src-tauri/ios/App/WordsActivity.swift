@@ -47,21 +47,32 @@ final class WordsActivity {
         let center = NotificationCenter.default
         // The phone app opens, the car connects, or Platter's car screen shows.
         for name in [UIApplication.didBecomeActiveNotification, UIScene.willConnectNotification, UIScene.didActivateNotification] {
+            let connects = name == UIScene.willConnectNotification
             _ = center.addObserver(forName: name, object: nil, queue: .main) { _ in
-                Task { @MainActor in WordsActivity.shared.refresh(mayStart: true) }
+                Task { @MainActor in
+                    if connects { WordsActivity.shared.carLeaving = false }
+                    WordsActivity.shared.refresh(mayStart: true)
+                }
             }
         }
-        _ = center.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { _ in
-            // The car's scene leaves the list a moment after the notice.
+        _ = center.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { note in
+            let scene = note.object as AnyObject?
             Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                // The car's scene may still be listed while the notice runs,
+                // and Platter may be put to sleep right after: act now.
+                if (scene as? UIScene)?.session.role == .carTemplateApplication {
+                    WordsActivity.shared.carLeaving = true
+                }
                 WordsActivity.shared.refresh(mayStart: false)
             }
         }
     }
 
+    /// The car's scene is going away.
+    private var carLeaving = false
+
     private var carConnected: Bool {
-        UIApplication.shared.connectedScenes.contains { $0.session.role == .carTemplateApplication }
+        !carLeaving && UIApplication.shared.connectedScenes.contains { $0.session.role == .carTemplateApplication }
     }
 
     /// Platter is on a screen: the phone, or the car's.
@@ -137,6 +148,12 @@ final class WordsActivity {
         guard let a = activity else { return }
         activity = nil
         shown = nil
-        Task { await a.end(nil, dismissalPolicy: .immediate) }
+        // Long enough to end it even if Platter is about to be put to sleep.
+        let app = UIApplication.shared
+        let task = app.beginBackgroundTask(withName: "End the words card")
+        Task {
+            await a.end(nil, dismissalPolicy: .immediate)
+            if task != .invalid { app.endBackgroundTask(task) }
+        }
     }
 }

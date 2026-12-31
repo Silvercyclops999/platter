@@ -511,20 +511,20 @@ fn run_worker(
             }
         };
         let at = Instant::now();
-        let Some(msg) = msg else {
-            if let Some(p) = phone.as_mut() {
-                if let Some(w) = p.widgets.as_mut() {
-                    w.tick(at);
-                }
-                if let Some(w) = p.words.as_mut() {
-                    w.tick(at);
-                    if let Some(id) = w.wants_lookup(at) {
-                        (p.look_words)(id);
-                    }
+        // Changes held back by fast skipping go out once their second is up,
+        // also while position reports keep the worker busy.
+        if let Some(p) = phone.as_mut() {
+            if let Some(w) = p.widgets.as_mut() {
+                w.tick(at);
+            }
+            if let Some(w) = p.words.as_mut() {
+                w.tick(at);
+                if let Some(id) = w.wants_lookup(at) {
+                    (p.look_words)(id);
                 }
             }
-            continue;
-        };
+        }
+        let Some(msg) = msg else { continue };
         match msg {
             Msg::State(s) => {
                 let before = c.track_id().map(str::to_owned);
@@ -597,16 +597,19 @@ fn run_worker(
 /// again later.
 #[cfg(mobile)]
 fn words_lookup<R: Runtime>(app: &AppHandle<R>, tx: mpsc::Sender<Msg>) -> Box<dyn Fn(String) + Send> {
+    use tauri::Manager;
     let app = app.clone();
     Box::new(move |id: String| {
         let (app, tx) = (app.clone(), tx.clone());
         tauri::async_runtime::spawn(async move {
             let Some(lyrics) = app.try_state::<crate::lyrics::LyricsService>() else { return };
+            // A failed lookup sends nothing: the feed keeps what it has and
+            // asks again.
             let words = match lyrics.shown(&id).await {
                 Ok(s) => widget_words::Words::from_shown(s.as_ref()),
                 Err(e) => {
                     tracing::debug!("widgets: no words for the playing song: {e}");
-                    widget_words::Words::None
+                    return;
                 }
             };
             let _ = tx.send(Msg::Words(id, words));
