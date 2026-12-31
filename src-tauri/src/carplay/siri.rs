@@ -521,14 +521,23 @@ fn named(db: &DbHandle, ask: &SiriAsk, name: &str, at: &Situation, how: Match) -
             at.offline.as_ref().is_none_or(|k| k.plays(&CarAction::Play(context(ContextKind::Album, &a.id))))
         };
         // The song on the album asked for, else the song.
+        // The very name first: "Led Zeppelin" isn't "Led Zeppelin II",
+        // however much more that one is played.
+        let very = |title: &str| [&bare_name, name].iter().any(|n| is_named(title, n));
         let find_song = || {
-            let fits: Vec<_> = found.songs.iter().filter(song_fits).collect();
+            let all: Vec<_> = found.songs.iter().filter(song_fits).collect();
+            let fits: Vec<_> = all.iter().filter(|t| very(&t.title)).chain(all.iter().filter(|t| !very(&t.title))).copied().collect();
             let best = |ok: &dyn Fn(&crate::model::Track) -> bool| fits.iter().find(|t| ok(t)).copied();
             best(&|t| here(t) && on_album(t)).or_else(|| best(&here)).or_else(|| best(&on_album)).or_else(|| best(&|_| true)).map(song)
         };
         let find_album = || {
             let fits = || found.albums.iter().filter(|a| sure(&a.title) && their(&[&a.artist_title]));
-            fits().find(|a| kept_album(a)).or_else(|| fits().next()).map(album)
+            fits()
+                .find(|a| very(&a.title) && kept_album(a))
+                .or_else(|| fits().find(|a| very(&a.title)))
+                .or_else(|| fits().find(|a| kept_album(a)))
+                .or_else(|| fits().next())
+                .map(album)
         };
         // "Halo by Beyonce" is neither a band nor a playlist called Halo.
         let find_artist = || found.artists.iter().find(|a| sure(&a.title) && their(&[&a.title])).map(artist);
@@ -980,15 +989,21 @@ fn before_brackets(title: &str) -> &str {
     title.find(['(', '[']).map_or(title, |at| title[..at].trim())
 }
 
+/// `title` is `name` however it's spelled, guests and brackets aside.
+fn is_named(title: &str, name: &str) -> bool {
+    let plain = without_guests(title);
+    [title, &plain, before_brackets(title)].iter().any(|t| searchtext::spelled_like(name, t))
+}
+
 /// `title` is what someone means by `name`: the same name however it's
 /// spelled, the name with an edition or a guest after it, or at least two
 /// telling words of it, all there ("less i know better"). One word alone
 /// has to be the whole title: "Stronger" isn't "Stronger Than Me".
 fn is_called(title: &str, name: &str) -> bool {
-    let plain = without_guests(title);
-    if [title, &plain, before_brackets(title)].iter().any(|t| searchtext::spelled_like(name, t)) {
+    if is_named(title, name) {
         return true;
     }
+    let plain = without_guests(title);
     if telling(name).len() >= 2 && has_all_words(title, name) {
         return true;
     }
@@ -1757,6 +1772,28 @@ mod tests {
         assert_eq!(sure(&db, &asked("Tame Impala", Some("Tame Impala"), SiriKind::Unknown)).unwrap().context, context(ContextKind::Artist, "11"));
         // One word in common isn't a station for them.
         assert_eq!(sure(&db, &ask("West Coast radio", SiriKind::Unknown)), None);
+    }
+
+    #[tokio::test]
+    async fn the_very_name_plays_over_a_more_played_sequel() {
+        // "Watch the Throne 2", played far more, has every word of the name.
+        let mut lib = FakeLibrary { sections: fake::generated(0, 0, 0).sections, ..Default::default() };
+        let ye = fake::artist("10", "Kanye West");
+        let one = fake::album("20", "Watch the Throne", &ye, 2011, Some("album"), &[]);
+        let mut two = fake::album("29", "Watch the Throne 2", &ye, 2025, Some("album"), &[]);
+        two.view_count = 500;
+        two.last_viewed_at = Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64);
+        lib.tracks.push(fake::track("30", "Otis", &one, 1, 1));
+        let mut t = fake::track("39", "Lift Off", &two, 1, 1);
+        t.view_count = 500;
+        lib.tracks.push(t);
+        lib.albums = vec![one, two];
+        lib.artists = vec![ye];
+        let dir = tempfile::tempdir().unwrap();
+        let db = DbHandle::open(dir.path().join("library.db")).unwrap();
+        db.sync_once(Arc::new(FakeSource::new(lib)) as Arc<dyn LibrarySource>, true).await.unwrap();
+        assert_eq!(played(&db, &ask("Watch the Throne", SiriKind::Album)).context, context(ContextKind::Album, "20"));
+        assert_eq!(played(&db, &ask("Watch the Throne 2", SiriKind::Album)).context, context(ContextKind::Album, "29"));
     }
 
     #[tokio::test]
