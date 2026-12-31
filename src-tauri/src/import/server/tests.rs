@@ -211,6 +211,9 @@ impl Courier for Post {
     fn hidden(&self, _: &str) -> bool {
         self.hidden.load(Ordering::SeqCst)
     }
+    fn hiding(&self) -> bool {
+        self.hidden.load(Ordering::SeqCst)
+    }
     fn sides(&self) -> Vec<Side> {
         if !self.can || !self.known() || self.hidden("") {
             return Vec::new();
@@ -1171,6 +1174,22 @@ async fn not_knowing_whose_server_it_is_changes_nothing() {
     phone.at.sign_out().await.unwrap();
     phone.at.keep_up().await;
     assert!(!away());
+}
+
+#[tokio::test]
+async fn another_users_server_doesnt_make_the_download_count_again() {
+    let h = home().await;
+    let phone = a_phone_with_a_download(&h).await;
+    phone.at.keep_up().await;
+    let away = || phone.db.read(|c| kv_get(c, AWAY_KEY)).unwrap().is_some();
+    assert!(away());
+    // On a friend's server the Bridge is out of sight, not gone.
+    phone.post.hidden.store(true, Ordering::SeqCst);
+    phone.at.keep_up().await;
+    assert!(away());
+    phone.post.hidden.store(false, Ordering::SeqCst);
+    phone.at.keep_up().await;
+    assert!(away());
 }
 
 #[tokio::test]

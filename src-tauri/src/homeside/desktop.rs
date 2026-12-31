@@ -1108,6 +1108,10 @@ impl crate::import::server::device::Courier for Desktop {
         !self.d.lidarr.is_owner() && self.wire.links.link(link).is_some()
     }
 
+    fn hiding(&self) -> bool {
+        !self.d.lidarr.is_owner() && !self.wire.links.all().is_empty()
+    }
+
     fn sides(&self) -> Vec<crate::import::server::device::Side> {
         // Only the owner's likes and playlists are the Bridge's to write.
         if !self.d.lidarr.is_owner() {
