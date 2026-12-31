@@ -68,12 +68,13 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "10.15"
         run: cargo build --features transcribe
       # The second listener for both kinds of Mac, as the release bundles it.
-      # It starts, and says so when its model isn't there.
+      # It starts, and says so when its model isn't there. Its input stays
+      # open meanwhile: it ends by itself once that closes.
       - name: The second listener
         env:
           MACOSX_DEPLOYMENT_TARGET: "10.15"
         run: |
           node scripts/build-hear.mjs
           lipo -info src-tauri/binaries/platter-hear-universal-apple-darwin
-          echo '{"model":"none.gguf","threads":1,"gpu":false,"pieces":[],"samples":0}' | src-tauri/binaries/platter-hear-universal-apple-darwin | tee said.txt
+          (echo '{"model":"none.gguf","threads":1,"gpu":false,"pieces":[],"samples":0}'; sleep 5) | src-tauri/binaries/platter-hear-universal-apple-darwin | tee said.txt
           grep -q '^{"failed":' said.txt
