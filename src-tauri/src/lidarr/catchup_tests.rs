@@ -563,6 +563,53 @@ async fn the_first_album_asks_with_the_exact_names_and_tags_then_is_added_in_ord
     assert!(s2.auto);
 }
 
+/// Lidarr got a folder of its own for the artist after an album had landed
+/// in staging: the curated folder is never written to again, not on its own
+/// with "Do this automatically" on, and not by hand.
+#[tokio::test]
+async fn nothing_is_added_to_the_curated_folder_once_lidarr_has_its_own() {
+    let r = rig();
+    r.a.lidarr.catch_up().await.unwrap();
+    r.advance(5);
+    let s = staged(&r, 30, "Third Way", RG3, "Official", &[], "downloadImported").await;
+    assert_eq!(s.state, StagedState::Ready, "{:?}", s.reason);
+    r.a.lidarr.save_prefs(QH, &super::modes::ArtistPrefs { auto_add: Some(true), ..Default::default() }).unwrap();
+    r.web.st.lock().artists[1]["path"] = json!("/data/media/Music/Lidarr/Quiet Hours");
+    r.advance(super::modes::MODES_TTL_S as u64 + 5);
+    r.a.lidarr.catch_up().await.unwrap();
+    let now = r.a.lidarr.staged().into_iter().find(|s| s.album_id == 30).unwrap();
+    assert_eq!(now.state, StagedState::Waiting);
+    assert!(now.reason.as_deref().unwrap().contains("Lidarr's own folder"), "{:?}", now.reason);
+    let e = r.a.lidarr.promotion_approve(&s.id, true).await.unwrap_err().to_string();
+    assert!(e.contains("leaves your files as they are"), "{e}");
+    assert!(!r.share(&format!("{ARCHIVE}/Third Way (2026)")).exists());
+    assert!(r.web.writes().is_empty());
+}
+
+/// What Lidarr imports into its own folder is there already: Plex is asked
+/// to look, and nothing is copied anywhere.
+#[tokio::test]
+async fn an_import_into_lidarrs_own_folder_only_gets_a_scan() {
+    let r = rig();
+    r.web.st.lock().artists[1]["path"] = json!("/data/media/Music/Lidarr/Quiet Hours");
+    r.a.lidarr.catch_up().await.unwrap();
+    r.advance(5);
+    let folder = "/data/media/Music/Lidarr/Quiet Hours/Third Way (2026)";
+    {
+        let mut st = r.web.st.lock();
+        st.albums.push(json!({"id": 30, "title": "Third Way", "artistId": 7, "foreignAlbumId": RG3, "monitored": true, "statistics": {"trackFileCount": 1, "trackCount": 1}}));
+        st.track_files.push(json!({"id": 3000, "albumId": 30, "path": format!("{folder}/01 - Arrive.flac"), "qualityCutoffNotMet": false}));
+    }
+    r.event(30, "downloadImported", 30, 7);
+    r.pass(&r.a).await;
+    r.advance(180);
+    r.pass(&r.a).await;
+    assert!(r.a.lidarr.staged().is_empty(), "nothing waits to be added");
+    let scans = r.a.plex.scans.lock().clone();
+    assert!(scans.iter().all(|s| !s.starts_with(ARCHIVE)), "{scans:?}");
+    assert!(r.web.writes().iter().all(|(_, _, b)| !b.contains(ARCHIVE)));
+}
+
 #[tokio::test]
 async fn unofficial_partial_and_clashing_albums_wait() {
     let r = rig();

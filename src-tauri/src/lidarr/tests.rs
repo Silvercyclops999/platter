@@ -154,6 +154,7 @@ fn prot(name: &str, folder: &str, lidarr_path: Option<&str>) -> ProtectedRef {
         folder: Some(folder.into()),
         lidarr_id: lidarr_path.map(|_| 7),
         lidarr_path: lidarr_path.map(str::to_string),
+        beside: false,
     }
 }
 
@@ -919,4 +920,20 @@ fn artists_that_get_new_albums_automatically_are_shown_and_left_alone() {
     assert_eq!(f.level, Level::Ok, "a note, not a warning: it's the user's choice");
     assert_eq!(f.title, "2 artists in Lidarr get new albums automatically");
     assert!(f.detail.contains("Northlight") && f.detail.contains("Glasshouse") && !f.detail.contains("Harbor Sound") && !f.detail.contains("Quiet Hours"), "{}", f.detail);
+}
+
+#[test]
+fn a_protected_artists_own_lidarr_folder_apart_from_the_files_is_fine() {
+    let (p, mut l, mut c) = green();
+    c.protected[0].lidarr_path = Some("/data/media/Music/Lidarr/Quiet Hours".into());
+    c.protected[0].beside = true;
+    l.artists[1].path = "/data/media/Music/Lidarr/Quiet Hours".into();
+    let r = run(&p, l.clone(), &c, &no_disk());
+    assert!(r.passed && r.managed_ok, "{r:?}");
+    assert!(ids(&r, Level::Ok).contains(&"protectedBeside".to_string()));
+    // The library also has them by what Lidarr put there.
+    let again = ProtectedRef { folder: Some("/data/media/Music/Lidarr/Quiet Hours".into()), ..c.protected[0].clone() };
+    c.protected.push(again);
+    let r = run(&p, l, &c, &no_disk());
+    assert!(r.passed, "{r:?}");
 }

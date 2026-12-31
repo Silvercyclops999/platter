@@ -146,6 +146,13 @@ pub struct SharedMode {
     pub auto: Mode,
     #[serde(default)]
     pub release_groups: Vec<String>,
+    /// [`ArtistMode::beside`]; false from an older desktop.
+    #[serde(default)]
+    pub beside: bool,
+    #[serde(default)]
+    pub titles: Vec<String>,
+    #[serde(default)]
+    pub songs: Option<Vec<String>>,
 }
 
 impl SharedMode {
@@ -162,6 +169,10 @@ impl SharedMode {
             setting: m.setting,
             auto: m.auto,
             release_groups: m.release_groups.clone(),
+            beside: m.beside,
+            // Only looked at for a folder that may take something.
+            titles: if m.beside { m.titles.clone() } else { Vec::new() },
+            songs: m.songs.clone(),
         })
     }
 
@@ -187,6 +198,9 @@ impl SharedMode {
             curated_files: 0,
             excluded: false,
             release_groups: self.release_groups,
+            beside: self.beside,
+            titles: self.titles,
+            songs: self.songs,
         }
     }
 }

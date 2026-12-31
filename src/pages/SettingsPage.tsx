@@ -3264,7 +3264,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
             page: "lidarr",
             title: "Lidarr staging folder",
             description: "A Lidarr root folder no Plex library scans, for protected artists.",
-            more: "A Lidarr root folder, as Lidarr sees it, that no Plex library scans. Lidarr only ever downloads protected artists here, and better copies wait here until they're swapped in. The setup check makes sure Plex can't see it.",
+            more: "A Lidarr root folder, as Lidarr sees it, that no Plex library scans. Protected artists' downloads wait here, unless Lidarr has a separate folder of its own for the artist. Better copies wait here until they're swapped in. The setup check makes sure Plex can't see it.",
             control: (ids) => <StagingFolderField ids={ids} />,
           },
         ] satisfies RowDef[])
@@ -3499,7 +3499,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
                   page: "lidarr",
                   title: "Better copies",
                   description: "Better copies of your released albums come in and swap in. Never anything unreleased.",
-                  more: "Once a day Platter asks Lidarr for better copies of released albums below Aim for, into the staging folder only, and swaps each song in once it's proven the same recording. An album with anything unreleased in it, even one song, is never touched. The first week only lists what would be swapped, in the changes log. At most 10 albums swap a day, and a swap that fails or that you undo stops swaps for a day. Old files go to the backup folder, never deleted, and Undo puts them back. Albums Lidarr got for you get better copies from Lidarr itself.",
+                  more: "Once a day Platter asks Lidarr for better copies of released albums below Aim for, into the staging folder only, and swaps each song in once it's proven the same recording. An album with anything unreleased in it, even one song, is never touched. Nor is anything by an artist with files you curate, unless you turn it on for them under Managed and protected artists. The first week only lists what would be swapped, in the changes log. At most 10 albums swap a day, and a swap that fails or that you undo stops swaps for a day. Old files go to the backup folder, never deleted, and Undo puts them back. Albums Lidarr got for you get better copies from Lidarr itself.",
                   note: s.betterCopies ? <BetterCopiesNote /> : undefined,
                   control: (ids) => toggle(s, "betterCopies", ids),
                 },

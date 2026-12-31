@@ -3038,6 +3038,8 @@ export interface LidarrArtistMode {
   files: number;
   curatedFiles: number;
   excluded: boolean;
+  /** Protected, with a Lidarr folder apart from the curated files: new releases go there. */
+  beside?: boolean;
 }
 
 /** An artist's choices (shared across devices). */

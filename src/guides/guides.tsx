@@ -334,7 +334,7 @@ export const GUIDES: Guide[] = [
       {
         id: "modes",
         title: "Managed and Protected artists",
-        text: "Managed artists are Lidarr's to look after: it imports, renames and upgrades in their folders. Protected artists have files you curate: Lidarr only downloads into the staging folder, and Platter adds albums to your library itself. Artists with unreleased or demo albums start Protected. You can change any artist under Managed and protected artists.",
+        text: "Managed artists are Lidarr's to look after: it imports, renames and upgrades in their folders. Protected artists have files you curate, and Lidarr never downloads into their folder. New releases go into Lidarr's own folder for the artist when that's separate, or wait in the staging folder until Platter adds them. Artists with unreleased or demo albums start Protected. You can change any artist under Managed and protected artists.",
         help: ["lidarr", "managed-and-protected-artists"],
       },
       {
