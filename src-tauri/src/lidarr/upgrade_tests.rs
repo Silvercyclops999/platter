@@ -1305,6 +1305,35 @@ async fn better_copies_never_ask_for_an_album_holding_an_unreleased_song() {
     assert_eq!(items.iter().map(|i| i.state).collect::<Vec<_>>(), vec![super::hunt::HuntState::Requested]);
 }
 
+/// A curated file of the artist's, on another album.
+fn curated_elsewhere(r: &Rig) {
+    r.db.write(|c| {
+        c.execute_batch(
+            "INSERT INTO tracks (id, title, album_id, album_title, artist_id, artist_title, part_key, file) VALUES
+               ('k1', 'Kept', 'a2', 'x', 'ar1', 'Northlight', '/p/kept', '/elsewhere/Northlight/Kept/01 Kept.flac');
+             INSERT INTO file_tags (part_key, status, version, scanned_at) VALUES ('/p/kept', 'ok', 'build', 1);",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// An artist with curated files keeps every album as it is, the plain ones
+/// too, until better copies is turned on for the artist.
+#[tokio::test]
+async fn better_copies_leave_an_artist_with_curated_files_alone() {
+    let r = better_rig().await;
+    confirmed(&r).await;
+    curated_elsewhere(&r);
+    assert!(pass(&r).await.is_empty());
+    assert!(r.web.writes().is_empty(), "nothing sent to Lidarr");
+    let key = r.lidarr.modes_now().await.unwrap().into_iter().find(|m| m.artist_id.as_deref() == Some("ar1")).unwrap().key;
+    r.lidarr.save_prefs(&key, &super::modes::ArtistPrefs { hunt: true, ..Default::default() }).unwrap();
+    r.later(86_400);
+    pass(&r).await;
+    assert_eq!(r.up.records().len(), 1, "turned on for the artist");
+}
+
 #[tokio::test]
 async fn better_copies_confirm_the_one_matching_release_ask_once_and_practice_first() {
     let r = better_rig().await;
@@ -1378,6 +1407,48 @@ async fn better_copies_leave_an_album_alone_when_a_song_turns_out_unreleased() {
     assert_eq!(r.up.auto_swap().await, 0);
     assert!(r.b.share("Northlight/First Light/01 Dawn.mp3").exists());
     assert!(r.b.share("Northlight/First Light/02 Noon.mp3").exists());
+}
+
+/// A better copy asked for before Lidarr got a folder of its own for the
+/// artist, with better copies turned on for them: it's never swapped in, on
+/// its own or by hand, whether or not the modes were looked up lately.
+#[tokio::test]
+async fn nothing_is_swapped_once_lidarr_has_its_own_folder_for_the_artist() {
+    for cold in [true, false] {
+        let r = better_rig().await;
+        drop_sketch(&r);
+        pass(&r).await;
+        r.web.import();
+        r.up.refresh().await.unwrap();
+        r.later(super::better::PRACTICE_S);
+        r.lidarr.save_prefs(ARTIST, &super::modes::ArtistPrefs { mode: super::modes::ModeSetting::Protected, hunt: true, ..Default::default() }).unwrap();
+        r.web.st.lock().artists[0]["path"] = json!(format!("{LIB_ROOT}/Northlight"));
+        let m = r.lidarr.modes_now().await.unwrap();
+        assert!(m.iter().any(|m| m.beside), "{m:?}");
+        if cold {
+            r.later(super::modes::MODES_TTL_S + 1);
+        }
+        assert_eq!(r.up.auto_swap().await, 0);
+        let id = r.up.records()[0].request.id.clone();
+        let e = r.up.swap(&id, None).await.unwrap_err().to_string();
+        assert!(e.contains("as they are"), "{e}");
+        assert!(r.b.share("Northlight/First Light/01 Dawn.mp3").exists());
+    }
+}
+
+/// A copy asked for before the artist had anything curated is never swapped
+/// in on its own afterwards.
+#[tokio::test]
+async fn a_better_copy_isnt_swapped_in_for_an_artist_who_became_curated() {
+    let r = better_rig().await;
+    drop_sketch(&r);
+    pass(&r).await;
+    r.web.import();
+    r.up.refresh().await.unwrap();
+    r.later(super::better::PRACTICE_S);
+    curated_elsewhere(&r);
+    assert_eq!(r.up.auto_swap().await, 0);
+    assert!(r.b.share("Northlight/First Light/01 Dawn.mp3").exists());
 }
 
 #[tokio::test]

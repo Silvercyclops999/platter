@@ -843,11 +843,27 @@ impl Upgrades {
         AppError::Invalid(msg)
     }
 
+    /// An error when the album is a curated artist's whose new releases go
+    /// in Lidarr's own folder: their files are never replaced, not by hand
+    /// either. A protected artist needs Lidarr to answer first.
+    async fn may_replace(&self, r: &UpgradeRecord) -> AppResult<()> {
+        let artist = self.album(&r.album_id).await?.artist_id;
+        let theirs = |m: &[super::modes::ArtistMode]| m.iter().find(|m| m.protected() && m.artist_id.as_deref() == Some(&artist)).cloned();
+        if self.lidarr().modes_here().await.is_some_and(|m| theirs(&m).is_none()) {
+            return Ok(());
+        }
+        match theirs(&self.lidarr().modes_now().await?) {
+            Some(m) if m.beside => Err(AppError::Invalid(format!("Platter leaves the files you have by {} as they are, so it didn't swap anything.", m.name))),
+            _ => Ok(()),
+        }
+    }
+
     /// Swap in the better copies of `track_ids` (None: every song that
     /// upgrades, only allowed when the album doesn't need asking per song).
     pub async fn swap(&self, id: &str, track_ids: Option<Vec<String>>) -> AppResult<SwapResult> {
         let _one = self.lock.lock().await;
         let r = self.record(id)?;
+        self.may_replace(&r).await?;
         let worked = self.work(&r).await?;
         let offer = worked.offer;
         match offer.status {
@@ -977,6 +993,12 @@ impl Upgrades {
         let mut n = 0;
         let ready: Vec<UpgradeRecord> =
             self.records().into_iter().filter(|r| r.request.state == RequestState::Imported && r.swaps.is_empty() && r.failure.is_none()).collect();
+        if ready.is_empty() {
+            return 0;
+        }
+        // Without knowing whose files are curated, nothing is swapped.
+        let Ok(modes) = self.inner.lidarr.modes_now().await else { return 0 };
+        let curated = self.curated_artists(&modes);
         let practice = self.inner.lidarr.practice_active() || self.better_practice();
         for r in ready {
             if self.swapped_today() >= super::better::DAY_SWAPS {
@@ -990,7 +1012,7 @@ impl Upgrades {
                 continue;
             }
             // Read once more: a song marked unreleased since keeps the whole album as it is.
-            let released = self.album(&r.album_id).await.is_ok_and(|a| a.all_released());
+            let released = self.album(&r.album_id).await.is_ok_and(|a| a.all_released() && !curated.contains(&a.artist_id));
             if !released || o.kept.iter().any(|k| k.keep == Some(Keep::Unreleased)) {
                 continue;
             }

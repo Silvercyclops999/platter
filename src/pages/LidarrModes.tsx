@@ -311,6 +311,9 @@ export function LidarrArtistsList() {
       <ul className="lidarr-artists">
         {modes.map((a) => {
           const p = prefs[a.key];
+          // With better copies on for the whole library, only artists with
+          // curated files need asking about.
+          const hunts = !wholeLibrary || a.curatedFiles > 0;
           return (
             <li key={a.key} className={`lidarr-artist lidarr-artist--${a.mode}`}>
               <div className="lidarr-artist__head">
@@ -329,7 +332,7 @@ export function LidarrArtistsList() {
                 </select>
               </div>
               <p className="lidarr-artist__line">{a.line}</p>
-              {a.mode === "protected" && (
+              {a.mode === "protected" && !a.beside && (
                 <div className="lidarr-artist__choices">
                   <label>
                     <input
@@ -339,7 +342,7 @@ export function LidarrArtistsList() {
                     />{" "}
                     Add new official albums automatically
                   </label>
-                  {!wholeLibrary && (
+                  {hunts && (
                     <label>
                       <input type="checkbox" checked={!!p?.hunt} onChange={(e) => void choose(a, { hunt: e.target.checked })} /> Look for better copies
                     </label>

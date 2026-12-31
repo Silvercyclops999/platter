@@ -45,6 +45,8 @@ pub mod waves_bridge;
 pub mod write;
 
 #[cfg(test)]
+mod beside_tests;
+#[cfg(test)]
 mod bring_over_tests;
 #[cfg(test)]
 mod catchup_tests;
