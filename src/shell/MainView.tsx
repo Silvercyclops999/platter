@@ -161,12 +161,12 @@ function useMainLabel(route: Route, entryKey: number, page: React.RefObject<HTML
   return fixed ?? heading ?? "Main content";
 }
 
-function syncLabel(s: SyncStatus | null): string | null {
+/** The pill while the library updates: "Getting your music… 120 of 340 albums" the first time, "Checking for new music…" after. */
+export function syncLabel(s: SyncStatus | null): string | null {
   if (!s || s.phase === "idle") return null;
-  const what = s.phase === "incremental" ? "changes" : s.phase;
-  return s.total > 0
-    ? `Syncing library… ${s.done.toLocaleString()} of ${s.total.toLocaleString()} ${what}`
-    : "Syncing library…";
+  if (s.phase === "incremental") return "Checking for new music…";
+  const what = s.phase === "tracks" ? "songs" : s.phase;
+  return s.total > 0 ? `Getting your music… ${s.done.toLocaleString()} of ${s.total.toLocaleString()} ${what}` : "Getting your music…";
 }
 
 /** The page for a route, as a computer draws it (the phone borrows the ones it has no version of). */
@@ -363,14 +363,16 @@ export function MainView() {
               aria-hidden={!barShown || undefined}
               inert={!barShown}
             >
-              <IconButton
-                label={`${pageBar.playing ? "Pause" : "Play"} ${pageBar.title}`}
-                tooltip={false}
-                variant="accent"
-                size="lg"
-                icon={pageBar.playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" className="nudge-right" />}
-                onClick={pageBar.onPlay}
-              />
+              {pageBar.onPlay && (
+                <IconButton
+                  label={`${pageBar.playing ? "Pause" : "Play"} ${pageBar.title}`}
+                  tooltip={false}
+                  variant="accent"
+                  size="lg"
+                  icon={pageBar.playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" className="nudge-right" />}
+                  onClick={pageBar.onPlay}
+                />
+              )}
               <span className="main-header__title truncate">{pageBar.title}</span>
             </div>
           )}

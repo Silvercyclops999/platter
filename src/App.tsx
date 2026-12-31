@@ -29,6 +29,8 @@ const ServerPickPage = lazy(() => import("./pages/SignInPage").then((m) => ({ de
 const PhoneShell = lazy(() => import("./phone/PhoneShell").then((m) => ({ default: m.PhoneShell })));
 const PhoneSignIn = lazy(() => import("./phone/PhoneSignIn").then((m) => ({ default: m.PhoneSignIn })));
 const PhoneServerPick = lazy(() => import("./phone/PhoneSignIn").then((m) => ({ default: m.PhoneServerPick })));
+const SetupProblemPage = lazy(() => import("./pages/SetupProblem").then((m) => ({ default: m.SetupProblemPage })));
+const PhoneSetupProblem = lazy(() => import("./phone/PhoneSignIn").then((m) => ({ default: m.PhoneSetupProblem })));
 
 // Only the miniplayer window needs it.
 const Miniplayer = lazy(() => import("./shell/Miniplayer").then((m) => ({ default: m.Miniplayer })));
@@ -97,6 +99,7 @@ function MainApp() {
   }, [authKnown]);
   const servers = useApp((s) => s.servers);
   const signInOpen = useUi((s) => s.signInOpen);
+  const neverSynced = useApp((s) => s.sync !== null && s.sync.lastSyncAt == null);
   // A Jellyfin server is enough to use the app without a Plex account.
   const otherServer = !!servers?.some((s) => s.kind !== "plex");
   // First run: right after signing in for the first time, the music is just there.
@@ -123,6 +126,12 @@ function MainApp() {
     const onBack = auth.reauthRequired || otherServer ? () => useUi.getState().setSignInOpen(false) : undefined;
     page = isPhone ? <PhoneSignIn onBack={onBack} /> : <SignInPage onBack={onBack} />;
   } else if (auth?.needsServerPick) page = isPhone ? <PhoneServerPick /> : <ServerPickPage />;
+  // Signed in with nothing to connect to (no server on the account, or
+  // plex.tv not answering): say so instead of an empty library. Another
+  // kind of server already carries the library, so it doesn't apply then.
+  // Only before anything has ever synced: a library that came before stays
+  // open with what's kept on this device, and a banner says what changed.
+  else if (auth?.state === "signedIn" && auth.problem && servers !== null && !otherServer && neverSynced) page = isPhone ? <PhoneSetupProblem /> : <SetupProblemPage />;
   else page = isPhone ? <PhoneShell /> : <AppShell />;
   return (
     <>

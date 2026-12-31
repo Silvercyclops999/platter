@@ -646,6 +646,7 @@ function CatalogueArtistView({ mbid }: { mbid: string }) {
   const guest = useIsGuest();
   const [getting, setGetting] = useState(false);
   const dismissed = useSettings((s) => s.settings?.dismissedArtists?.some((d) => d.mbid === mbid)) ?? false;
+  usePageBar(data?.artist.name);
   const { header, column, step, compact } = useTitleStep(data?.artist.name);
   const libraryId = data?.artist.libraryId;
   useEffect(() => {

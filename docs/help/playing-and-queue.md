@@ -28,6 +28,14 @@ The Recently played tab lists what you played before.
 
 Platter saves the next few songs on your computer ahead of time, so they start at once and keep playing if your connection drops. Settings, Playback and sound, Songs to load ahead sets how many (5 to begin with).
 
+## On the phone
+
+Hold a song, album, playlist or artist to open its menu. The three dots on a page open the same menu. An artist's menu has Artist radio, Follow and Add top songs to queue.
+
+Swipe a song right to add it to the queue, or left to like it.
+
+To move songs around in a playlist of yours, open its menu and tap **Change the order**. Drag a song by its handle, then tap **Done**.
+
 ## Shuffle
 
 Press the shuffle button or `Ctrl+S` (`⌘S` on a Mac). Settings, Playback and sound, Shuffle style decides how songs are mixed:

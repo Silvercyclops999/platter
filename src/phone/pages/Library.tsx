@@ -12,7 +12,7 @@
  */
 import { backend } from "../../lib/backend";
 import { PullMark, pullProps, usePullRefresh } from "../pullRefresh";
-import { openAlbumSheet, openPlaylistSheet } from "../holdMenus";
+import { openAlbumSheet, openArtistSheet, openPlaylistSheet } from "../holdMenus";
 import { holdRef } from "../gestures";
 import { ArrowUpDown, ChevronRight, Disc3, LayoutGrid, List, Plus, ShieldCheck, SlidersHorizontal, X } from "lucide-react";
 import { memo, useMemo, useRef, useState } from "react";
@@ -416,11 +416,12 @@ const LibTile = memo(function LibTile({ e, typed }: { e: LibEntry; typed: boolea
   );
 });
 
-/** A long press on a library record or playlist: its sheet (mixes, Liked Songs and artists have none). */
+/** A long press on a library record, playlist or artist: its sheet (mixes and Liked Songs have none). */
 function entryHold(e: LibEntry): (() => void) | undefined {
   if (e.liked || e.bookmarks || e.stats || e.mix || e.unavailable) return undefined;
   if (e.kind === "album") return () => openAlbumSheet(e.id);
   if (e.kind === "playlist") return () => openPlaylistSheet(e.id);
+  if (e.kind === "artist") return () => openArtistSheet(e);
   return undefined;
 }
 

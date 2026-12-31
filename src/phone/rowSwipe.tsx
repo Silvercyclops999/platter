@@ -72,6 +72,27 @@ export function holdsPage(dx: number, dy: number, sides: { right: boolean; left:
   return dx > 0 ? sides.right : sides.left;
 }
 const holders = new WeakMap<Element, number>();
+/**
+ * A touch the page was held for. Once a move of a touch is held, WebKit
+ * won't scroll the page for the rest of it, so if the press then turns out
+ * to be up or down (the row let it go) the page is scrolled by hand, with a
+ * glide after the finger lifts.
+ */
+let held: { y: number; t: number; v: number; box: Element | null } | null = null;
+let glide = 0;
+/** What scrolls up and down around `from`: the page itself on the phone. */
+function scrollBox(from: EventTarget | null): Element | null {
+  for (let el = from instanceof Element ? from : null; el; el = el.parentElement) {
+    const y = getComputedStyle(el).overflowY;
+    if ((y === "auto" || y === "scroll") && el.scrollHeight > el.clientHeight) return el;
+  }
+  return document.scrollingElement;
+}
+const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+/** A finger up or down by hand, `dy` px (down the page is positive). */
+export function scrollByHand(box: Element | null, dy: number) {
+  if (box && dy) box.scrollTop += dy;
+}
 function holdScroll(e: TouchEvent) {
   if (!e.cancelable) return;
   if (sideways) {
@@ -79,17 +100,65 @@ function holdScroll(e: TouchEvent) {
     return;
   }
   const t = e.touches?.[0];
-  if (pending && t && holdsPage(t.clientX - pending.x0, t.clientY - pending.y0, pending)) e.preventDefault();
+  if (!t) return;
+  if (held) {
+    e.preventDefault();
+    const at = now();
+    // The row let the press go (it heads up or down): the page follows the finger.
+    if (!pending) {
+      const dy = held.y - t.clientY;
+      scrollByHand(held.box, dy);
+      held.v = dy / Math.max(1, at - held.t);
+    }
+    held.y = t.clientY;
+    held.t = at;
+    return;
+  }
+  if (pending && holdsPage(t.clientX - pending.x0, t.clientY - pending.y0, pending)) {
+    e.preventDefault();
+    held = { y: t.clientY, t: now(), v: 0, box: scrollBox(e.target) };
+  }
+}
+/** The finger lifted: a page scrolled by hand glides on and slows, as the page itself would. */
+function letGo() {
+  const h = held;
+  held = null;
+  if (!h || sideways || pending || !h.box || Math.abs(h.v) < 0.05 || typeof requestAnimationFrame === "undefined") return;
+  let v = h.v;
+  let last = now();
+  const box = h.box;
+  const step = () => {
+    const at = now();
+    const dt = Math.max(1, at - last);
+    last = at;
+    scrollByHand(box, v * dt);
+    v *= Math.pow(0.95, dt / 16);
+    if (Math.abs(v) > 0.02) glide = requestAnimationFrame(step);
+  };
+  glide = requestAnimationFrame(step);
+}
+function touchStart() {
+  if (glide && typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(glide);
+  glide = 0;
+  held = null;
 }
 function holdList(el: Element) {
   const n = holders.get(el) ?? 0;
-  if (n === 0) el.addEventListener("touchmove", holdScroll as EventListener, { passive: false });
+  if (n === 0) {
+    el.addEventListener("touchstart", touchStart, { passive: true });
+    el.addEventListener("touchmove", holdScroll as EventListener, { passive: false });
+    el.addEventListener("touchend", letGo);
+    el.addEventListener("touchcancel", touchStart);
+  }
   holders.set(el, n + 1);
 }
 function releaseList(el: Element) {
   const n = (holders.get(el) ?? 1) - 1;
   if (n <= 0) {
+    el.removeEventListener("touchstart", touchStart);
     el.removeEventListener("touchmove", holdScroll as EventListener);
+    el.removeEventListener("touchend", letGo);
+    el.removeEventListener("touchcancel", touchStart);
     holders.delete(el);
   } else holders.set(el, n);
 }

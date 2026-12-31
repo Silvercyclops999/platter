@@ -121,11 +121,15 @@ pub struct DeepLinkOpen {
     /// one), shown when Platter asks before acting on it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relay: Option<String>,
+    /// An open link (`platter://open?url=...`): the music link or words
+    /// another app sent, to look up in Search.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
 }
 
 impl DeepLinkOpen {
     fn failed(status: DeepLinkStatus) -> Self {
-        Self { status, kind: None, id: None, album_id: None, at_seconds: None, join: None, circle: None, share_ask: None, relay: None }
+        Self { status, kind: None, id: None, album_id: None, at_seconds: None, join: None, circle: None, share_ask: None, relay: None, search: None }
     }
 }
 
@@ -371,6 +375,9 @@ impl ShareService {
         if parse_as(raw, "share").is_some() {
             return invite(DeepLinkOpen { share_ask: link, ..DeepLinkOpen::failed(DeepLinkStatus::Open) });
         }
+        if let Some(text) = link::parse_open(raw) {
+            return DeepLinkOpen { search: Some(text), ..DeepLinkOpen::failed(DeepLinkStatus::Open) };
+        }
         let Some(l) = link::parse(raw) else {
             return DeepLinkOpen::failed(DeepLinkStatus::Invalid);
         };
@@ -413,7 +420,7 @@ impl ShareService {
             Item::Track { album_id, .. } => Some(album_id),
             _ => None,
         };
-        DeepLinkOpen { status: DeepLinkStatus::Open, kind: Some(l.kind), id: Some(id), album_id, at_seconds: l.t, join: None, circle: None, share_ask: None, relay: None }
+        DeepLinkOpen { status: DeepLinkStatus::Open, kind: Some(l.kind), id: Some(id), album_id, at_seconds: l.t, join: None, circle: None, share_ask: None, relay: None, search: None }
     }
 
     /// A link was opened: keep it for the UI and tell it.

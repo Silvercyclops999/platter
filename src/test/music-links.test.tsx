@@ -3,7 +3,7 @@
  * phone: the link is looked up and Search shows what it points at, a link
  * nobody knows says so, and the setting turns it off.
  */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backend } from "../lib/backend";
 import type { MockBackend } from "../lib/mock";
@@ -84,8 +84,11 @@ describe("on the phone", () => {
     useRouter.getState().reset({ name: "search" });
     render(<PhoneSearch />);
     const field = screen.getByRole("searchbox", { name: "Search your library" });
+    act(() => field.focus());
     fireEvent.change(field, { target: { value: SONG_LINK } });
     await waitFor(() => expect(field).toHaveValue(want.query), SLOW);
+    // The keyboard steps aside for what was found.
+    expect(field).not.toHaveFocus();
     expect(screen.getByText(`From the link: ${want.title} by ${want.artist}`)).toBeInTheDocument();
     const results = await screen.findByRole("region", { name: "Results" }, SLOW);
     expect(await within(results).findAllByText(want.title, undefined, SLOW)).not.toHaveLength(0);
