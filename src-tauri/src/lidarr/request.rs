@@ -18,10 +18,12 @@ use serde::{Deserialize, Serialize};
 use super::api::{Album, Artist, Route};
 use super::check::{CheckReport, Level};
 use super::failed::Cleared;
-use super::mbpick::{Group, LibraryAlbum, MissingGroup, Picked, Picker, Want, library_albums, missing_in};
+use super::mbpick::{Group, LibraryAlbum, MissingGroup, Picked, Picker, Want, clash, held_song, library_albums, missing_in};
+use super::modes::ArtistMode;
+use crate::share::matching::title_key;
 use super::status::{RequestState, map_status};
-use super::write::{AddAlbum, AddArtist, clear_exclusion};
-use super::paths::NormPath;
+use super::write::{AddAlbum, AddArtist, clear_exclusion, clear_known};
+use super::paths::{NormPath, inside_any, to_server};
 use super::recover;
 use super::{Checked, Lidarr};
 use crate::db::store::{kv_get, kv_set};
@@ -395,15 +397,25 @@ fn red_error(r: &CheckReport, protected: bool) -> AppError {
 /// Whether a request is for a protected artist: the artist (by MusicBrainz
 /// id, the library artist, or the artist Lidarr credits) or the release
 /// group is protected.
-pub(super) fn is_protected(modes: &[super::modes::ArtistMode], want: &Want, rgid: &str, foreign: Option<&str>) -> bool {
+pub(super) fn is_protected(modes: &[ArtistMode], want: &Want, rgid: &str, foreign: Option<&str>) -> bool {
+    protecting(modes, want, rgid, foreign).next().is_some()
+}
+
+/// The protected artists a request concerns.
+pub(super) fn protecting<'a>(modes: &'a [ArtistMode], want: &'a Want, rgid: &str, foreign: Option<&'a str>) -> impl Iterator<Item = &'a ArtistMode> {
     let rg = rgid.trim().to_ascii_lowercase();
-    modes.iter().filter(|m| m.protected()).any(|m| {
+    modes.iter().filter(|m| m.protected()).filter(move |m| {
         let by_id = |id: Option<&str>| id.is_some_and(|x| m.mbid.as_deref().is_some_and(|y| y.eq_ignore_ascii_case(x.trim())));
         by_id(want.mbid.as_deref())
             || by_id(foreign)
             || (want.artist_id.is_some() && m.artist_id == want.artist_id)
             || m.release_groups.contains(&rg)
     })
+}
+
+/// A single whose song the library holds already.
+fn held_song_error(title: &str, album: &str) -> AppError {
+    AppError::Invalid(format!("You have {title} already, on \"{album}\", so Platter didn't ask Lidarr for it."))
 }
 
 fn join_folder(root: &str, name: &str) -> String {
@@ -419,6 +431,18 @@ pub enum Speed {
     /// Someone is waiting to hear it: only the album goes in, and Platter
     /// grabs the fastest good release itself (`quick`).
     Quick,
+}
+
+/// What a request for a protected artist is held to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Guard {
+    /// Nobody protected.
+    None,
+    /// Into Lidarr's own folder for the artist, apart from the curated
+    /// files, and only what the library doesn't hold.
+    Beside,
+    /// Into the staging folder only.
+    Staging,
 }
 
 /// Where a request's files go.
@@ -593,6 +617,145 @@ impl Lidarr {
         if song { self.picker().pick_song(&want, title, isrc, &library).await } else { self.picker().pick_album(&want, title, &library).await }
     }
 
+    /// Where a request goes, and how carefully (reads only).
+    async fn place(&self, c: &Checked, want: &Want, group: Group, dest: &Dest, forced: bool) -> AppResult<(Plan, Guard)> {
+        if matches!(dest, Dest::Staging { .. }) {
+            gate(&c.report, true)?;
+            let plan = self.plan(c, group.clone(), dest, true).await?;
+            let foreign = Some(plan.artist.foreign_artist_id.as_str());
+            if let Some(m) = protecting(&c.modes, want, &group.id, foreign).find(|m| m.beside) {
+                return Err(AppError::Invalid(format!("Platter leaves the files you have by {} as they are, so it didn't ask for another copy.", m.name)));
+            }
+            return Ok((plan, Guard::Staging));
+        }
+        if !forced && !is_protected(&c.modes, want, &group.id, None) {
+            let plan = self.plan(c, group.clone(), dest, false).await?;
+            if !is_protected(&c.modes, want, &group.id, Some(&plan.artist.foreign_artist_id)) {
+                return Ok((plan, Guard::None));
+            }
+        }
+        if let Some(plan) = self.beside(c, want, &group, dest).await? {
+            return Ok((plan, Guard::Beside));
+        }
+        gate(&c.report, true)?;
+        Ok((self.plan(c, group, dest, true).await?, Guard::Staging))
+    }
+
+    /// A release by a protected artist that may go into Lidarr's own folder
+    /// for them, because that folder is apart from every curated one and the
+    /// library doesn't hold the release. None: the folder isn't, so it's
+    /// staging or nothing. An error: it's held.
+    async fn beside(&self, c: &Checked, want: &Want, group: &Group, dest: &Dest) -> AppResult<Option<Plan>> {
+        if !c.modes.iter().any(|m| m.beside) {
+            return Ok(None);
+        }
+        // Before Lidarr is asked about it: a release that's held doesn't
+        // wait for the catalog first.
+        let named: Vec<&ArtistMode> = protecting(&c.modes, want, &group.id, None).collect();
+        if named.iter().all(|m| m.beside) {
+            self.not_held(group, &named).await?;
+        }
+        let plan = self.plan(c, group.clone(), dest, false).await?;
+        let ap = NormPath::parse(&plan.artist.path);
+        let staging = self.staging_norm();
+        if !plan.in_lidarr || ap.is_empty() || staging.as_ref().is_some_and(|s| ap.starts_with(s)) {
+            return Ok(None);
+        }
+        let guards: Vec<&ArtistMode> = protecting(&c.modes, want, &group.id, Some(&plan.artist.foreign_artist_id)).collect();
+        // Every one of them, and for the very folder Lidarr has now (the
+        // modes are worked out every few minutes only).
+        let same = |m: &&ArtistMode| m.lidarr_id == Some(plan.artist.id) && m.lidarr_path.as_deref().is_some_and(|p| NormPath::parse(p) == ap);
+        if !guards.iter().any(same) || !guards.iter().all(|m| m.beside) {
+            return Ok(None);
+        }
+        // Both folders under one Plex folder: Plex and Lidarr call them by
+        // the same names, so "apart" is really apart. And no Lidarr root
+        // holds the curated folder, or Lidarr could import what's in it.
+        if c.report.findings.iter().any(|f| f.level == Level::Red && matches!(f.id.as_str(), "plexUnknown" | "pathsDiffer")) {
+            return Ok(None);
+        }
+        let share: Vec<(String, String)> = crate::musicshare::load(&self.inner.db).music.iter().map(|p| (p.server.clone(), p.local.clone())).collect();
+        let locations = || c.plex_locations.iter().map(String::as_str);
+        let known = |p: &str| inside_any(&to_server(p, &share), locations()).is_some();
+        let apart = |f: &str| {
+            let f = NormPath::parse(&to_server(f, &share));
+            !f.starts_with(&ap) && !ap.starts_with(&f)
+        };
+        let folders: Vec<&str> = guards.iter().filter_map(|m| m.folder.as_deref()).filter(|f| NormPath::parse(f) != ap).collect();
+        let rooted = |f: &str| inside_any(&to_server(f, &share), c.snap.roots.iter().map(|r| r.path.as_str())).is_some();
+        if !rooted(&plan.artist.path) || !known(&plan.artist.path) || !folders.iter().all(|f| known(f) && apart(f) && !rooted(f)) {
+            return Ok(None);
+        }
+        // The names could still be the same and the disks not: what Lidarr
+        // sees in its folder mustn't be the curated albums.
+        let seen = c.client.list_folder(&plan.artist.path).await?;
+        let names: Vec<String> = seen.directories.iter().map(|d| format!(" {} ", title_key(&d.name))).collect();
+        for m in &guards {
+            let titles: std::collections::HashSet<String> = m.titles.iter().map(|t| title_key(t)).filter(|t| !t.is_empty()).collect();
+            let there = titles.iter().filter(|t| names.iter().any(|n| n.contains(&format!(" {t} ")))).count();
+            if there > 1 && there * 2 >= titles.len() {
+                return Ok(None);
+            }
+        }
+        self.not_held(group, &guards).await?;
+        Ok(Some(plan))
+    }
+
+    /// Whether Lidarr may be asked to look for an album by this artist now.
+    /// A curated artist's folder can have been moved since the request.
+    pub(super) fn may_search(&self, c: &Checked, artist_id: i64, protected: bool) -> AppResult<()> {
+        gate(&c.report, protected)?;
+        if protected {
+            return Ok(());
+        }
+        let path = c.snap.artists.iter().find(|a| a.id == artist_id).map(|a| NormPath::parse(&a.path)).unwrap_or_default();
+        if self.staging_norm().is_some_and(|s| path.starts_with(&s)) {
+            return Ok(());
+        }
+        match c.modes.iter().find(|m| m.protected() && m.lidarr_id == Some(artist_id) && !m.beside) {
+            Some(m) => Err(AppError::Invalid(format!("Lidarr's folder for {} isn't clearly apart from the files you look after, so Platter didn't search.", m.name))),
+            None => Ok(()),
+        }
+    }
+
+    /// An error when the library has the release, under whatever name it has
+    /// the artist: matched to it, by its title, or as a single's song.
+    async fn not_held(&self, group: &Group, artists: &[&ArtistMode]) -> AppResult<()> {
+        if artists.iter().any(|m| m.release_groups.contains(&group.id.to_ascii_lowercase())) {
+            return Err(AppError::Invalid(format!("{} is already in your library, so Platter didn't ask Lidarr for it.", group.title)));
+        }
+        let titles: Vec<LibraryAlbum> = artists.iter().flat_map(|m| &m.titles).map(|t| LibraryAlbum { title: t.clone(), ..Default::default() }).collect();
+        if let Some(a) = clash(&group.title, &titles) {
+            return Err(AppError::Invalid(format!("Your library already has \"{}\", so Platter didn't ask Lidarr for {}.", a.title, group.title)));
+        }
+        self.song_not_held(group, artists).await
+    }
+
+    /// An error when a single's song is in the library already.
+    pub(super) async fn song_not_held(&self, group: &Group, artists: &[&ArtistMode]) -> AppResult<()> {
+        if !group.primary.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("single")) {
+            return Ok(());
+        }
+        if self.bridge_mode() {
+            // A Bridge has no library: a desktop shared what's held.
+            let want = title_key(&group.title);
+            if artists.iter().any(|m| m.artist_id.is_some() && m.songs.is_none()) {
+                return Err(AppError::Invalid(format!("Your Bridge can't tell yet whether you have {}. Open Platter on your computer, then get it again.", group.title)));
+            }
+            if artists.iter().filter_map(|m| m.songs.as_ref()).any(|s| s.contains(&want)) {
+                return Err(AppError::Invalid(format!("You have {} already, so Platter didn't ask Lidarr for it.", group.title)));
+            }
+            return Ok(());
+        }
+        let ids: Vec<String> = artists.iter().filter_map(|m| m.artist_id.clone()).collect();
+        let names: Vec<String> = artists.iter().map(|m| m.name.clone()).collect();
+        let title = group.title.clone();
+        match self.inner.db.read_async(move |c| held_song(c, &ids, &names, &title)).await? {
+            Some(album) => Err(held_song_error(&group.title, &album)),
+            None => Ok(()),
+        }
+    }
+
     /// Read what a request needs from Lidarr.
     async fn plan(&self, c: &Checked, group: Group, dest: &Dest, protected: bool) -> AppResult<Plan> {
         let client = &c.client;
@@ -716,15 +879,8 @@ impl Lidarr {
             Err(e) => return Err(e),
         };
         gate(&c.report, false)?;
-        let mut protected = is_protected(&c.modes, &want, &group.id, None);
-        gate(&c.report, protected)?;
-        let mut plan = self.plan(&c, group.clone(), &Dest::Library, protected).await?;
-        if !protected && is_protected(&c.modes, &want, &group.id, Some(&plan.artist.foreign_artist_id)) {
-            protected = true;
-            gate(&c.report, true)?;
-            plan = self.plan(&c, group, &Dest::Library, true).await?;
-        }
-        p.protected = protected;
+        let (plan, guard) = self.place(&c, &want, group, &Dest::Library, false).await?;
+        p.protected = guard == Guard::Staging;
         p.reachable = true;
         p.route = c.report.route;
         p.destination = Some(plan.destination.clone());
@@ -978,14 +1134,8 @@ impl Lidarr {
         }
         let c = self.check_full().await?;
         gate(&c.report, false)?;
-        let mut protected = upgrade || self.for_device.is_some_and(|d| d.protected) || is_protected(&c.modes, &want, &group.id, None);
-        gate(&c.report, protected)?;
-        let mut plan = self.plan(&c, group.clone(), dest, protected).await?;
-        if !protected && is_protected(&c.modes, &want, &group.id, Some(&plan.artist.foreign_artist_id)) {
-            protected = true;
-            gate(&c.report, true)?;
-            plan = self.plan(&c, group, dest, true).await?;
-        }
+        let (plan, guard) = self.place(&c, &want, group, dest, self.for_device.is_some_and(|d| d.protected)).await?;
+        let protected = guard == Guard::Staging;
         rec.protected = protected && !upgrade;
         let staging = self.staging_norm();
         let in_staging = |path: &str| staging.as_ref().is_some_and(|s| NormPath::parse(path).starts_with(s));
@@ -1103,7 +1253,11 @@ impl Lidarr {
                 };
                 // Lidarr's exclusions as they are right now, checked by id.
                 let exclusions = c.client.exclusions().await?;
-                let cleared = clear_exclusion(&exclusions, &plan.artist.foreign_artist_id, &plan.artist.artist_name)?;
+                let cleared = if guard == Guard::Beside {
+                    clear_known(&exclusions, &plan.artist, &rec.release_group_id)?
+                } else {
+                    clear_exclusion(&exclusions, &plan.artist.foreign_artist_id, &plan.artist.artist_name)?
+                };
                 let payload = if protected {
                     AddArtist::protected(cleared, &plan.artist.artist_name, quality, metadata, &root.path)
                 } else {
@@ -1303,6 +1457,12 @@ impl Lidarr {
             rec.message = Some(format!("{e} Platter stopped before searching."));
             return Ok(rec);
         }
+        if let Err(e) = self.may_search(&after, artist_id, protected) {
+            c.writer.monitor(vec![album_id], false).await?;
+            rec.state = RequestState::Failed;
+            rec.message = Some(e.to_string());
+            return Ok(rec);
+        }
         if let Err(e) = self.same_release(&c.client, album_id, planned, "Platter didn't search for it. It's still marked for download in Lidarr.").await {
             if e.kind() == "network" {
                 return Err(e);
@@ -1444,7 +1604,7 @@ impl Lidarr {
         // Searches again sent in this look, and the setup check they need
         // (run once, only when one is due).
         let mut sent_again = 0;
-        let mut check: Option<Option<CheckReport>> = None;
+        let mut check: Option<Option<Checked>> = None;
         for i in live {
             let rgid = list[i].release_group_id.clone();
             let mut events = None;
@@ -1572,14 +1732,14 @@ impl Lidarr {
                 if check.is_none() {
                     // A recent green check, not the one saved some time ago.
                     check = Some(match self.check_full().await {
-                        Ok(c) => Some(c.report),
+                        Ok(c) => Some(c),
                         Err(e) => {
                             tracing::info!(error = %e, "lidarr request: setup check before searching again didn't run; tries on the next look");
                             None
                         }
                     });
                 }
-                let green = check.as_ref().and_then(|c| c.as_ref()).is_some_and(|c| gate(c, list[i].protected).is_ok());
+                let green = check.as_ref().and_then(|c| c.as_ref()).is_some_and(|c| self.may_search(c, album.artist_id, list[i].protected).is_ok());
                 held = !green;
                 if green {
                     match writer.search(vec![album.id]).await {
@@ -1730,6 +1890,12 @@ impl Lidarr {
             .ok_or_else(|| AppError::NotFound("The album isn't in Lidarr any more. Get it again.".into()))?;
         if !album.monitored {
             return Err(AppError::Invalid("Lidarr no longer has this album marked for download, so Platter didn't search. Get it again.".into()));
+        }
+        // For a curated artist, Lidarr's folder is looked at again first.
+        let want = self.want(&list[i].artist, list[i].artist_id.as_deref(), list[i].artist_mbid.as_deref()).await;
+        let plain = self.modes_here().await.is_some_and(|m| !is_protected(&m, &want, &list[i].release_group_id, None));
+        if !plain {
+            self.may_search(&self.check_full().await?, album.artist_id, list[i].protected)?;
         }
         writer.search(vec![album.id]).await?;
         let now = (self.inner.clock)();

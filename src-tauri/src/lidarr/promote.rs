@@ -311,6 +311,11 @@ impl Lidarr {
         if let Some(p) = self.paused() {
             return Decision::Wait(p.reason);
         }
+        // Lidarr has a folder of its own for them now: nothing is added to
+        // the curated one any more, on its own or by hand.
+        if cx.modes.iter().any(|m| m.beside && m.lidarr_id == Some(s.lidarr_artist_id)) {
+            return Decision::Wait(format!("New releases by {} go in Lidarr's own folder now, so Platter leaves your files as they are. This one stays in the staging folder.", s.artist));
+        }
         let Some(mode) = mode.filter(|m| m.artist_id.is_some()) else {
             return Decision::Wait(format!("Waiting for you: {} has no folder in your library yet, so Platter won't start one. Add the first album yourself.", s.artist));
         };

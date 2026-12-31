@@ -94,7 +94,7 @@ impl Upgrades {
         let cx = l.ctx().await?;
         let prefs = l.artist_prefs();
         let mut out = Vec::new();
-        for m in cx.modes.iter().filter(|m| m.protected()) {
+        for m in cx.modes.iter().filter(|m| m.protected() && !m.beside) {
             let Some(p) = prefs.get(&m.key).filter(|p| p.hunt) else { continue };
             let Some(artist_id) = m.artist_id.clone() else { continue };
             out.extend(self.hunt_artist(&artist_id, p).await);

@@ -253,12 +253,11 @@ impl Lidarr {
         Some(Self::connect(routes).await.map(|(_, _, r)| r))
     }
 
-    /// Whether this device's library makes the artist (or the album)
-    /// protected. None when it couldn't be worked out in time.
-    async fn protected_here(&self, want: &Want, rgid: &str) -> Option<bool> {
+    /// Who is protected, by this device's library. None when it couldn't be worked out in time.
+    pub(super) async fn modes_here(&self) -> Option<Vec<super::modes::ArtistMode>> {
         let now = (self.inner.clock)();
         if let Some((_, m)) = self.modes_cache.lock().as_ref().filter(|(at, _)| now - at < super::modes::MODES_TTL_S) {
-            return Some(is_protected(m, want, rgid, None));
+            return Some(m.clone());
         }
         let work = async {
             let mut library = self.inner.db.read_async(library_artists).await.ok()?;
@@ -266,8 +265,7 @@ impl Lidarr {
             for (a, m) in library.iter_mut().zip(ids) {
                 a.mbid = m;
             }
-            let modes = assign(&ModeInputs { library, prefs: self.artist_prefs(), ..Default::default() });
-            Some(is_protected(&modes, want, rgid, None))
+            Some(assign(&ModeInputs { library, prefs: self.artist_prefs(), ..Default::default() }))
         };
         tokio::time::timeout(MODES_WAIT, work).await.ok().flatten()
     }
@@ -286,7 +284,8 @@ impl Lidarr {
         if !route.whole_asks() {
             return None;
         }
-        let protected = self.protected_here(want, &rec.release_group_id).await?;
+        let modes = self.modes_here().await?;
+        let protected = is_protected(&modes, want, &rec.release_group_id, None);
         let again = self.records().iter().any(|r| r.id != rec.id && r.release_group_id == rec.release_group_id && r.lidarr_album_id.is_some() && !r.already_in_lidarr && !r.had);
         let ask = SendAsk {
             id: rec.id.clone(),

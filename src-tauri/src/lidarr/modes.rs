@@ -18,6 +18,11 @@
 //! Protected as well, so they are never Managed and never downloaded into
 //! new folders.
 //!
+//! When Lidarr keeps a protected artist in a folder of its own, apart from
+//! every curated one, a release the library doesn't hold may go there
+//! ([`ArtistMode::beside`]): the curated files aren't in reach of anything
+//! Lidarr does in its own folder.
+//!
 //! Artists are matched by MusicBrainz id (or by being the same folder),
 //! never by name. This module reads; the user's choices live in the shared
 //! store (`artist:<key>`).
@@ -99,6 +104,8 @@ pub struct LibraryAlbumDir {
     pub title: String,
     pub folder: String,
     pub release_group: Option<String>,
+    /// Holds files that aren't plain releases.
+    pub curated: bool,
 }
 
 impl LibraryArtist {
@@ -108,8 +115,26 @@ impl LibraryArtist {
 
     /// The artist's folder: the folder holding most of its album folders.
     pub fn folder(&self) -> Option<String> {
+        Self::parent_of_most(self.albums.iter())
+    }
+
+    /// Where the files the user looks after are: from the curated albums,
+    /// and from albums outside Lidarr's roots before ones inside. However
+    /// many releases Lidarr adds to a folder of its own, this stays the same.
+    pub fn kept_folder(&self, roots: &[NormPath]) -> Option<String> {
+        let outside = |x: &&LibraryAlbumDir| {
+            let f = NormPath::parse(&x.folder);
+            !roots.iter().any(|r| f.starts_with(r))
+        };
+        Self::parent_of_most(self.albums.iter().filter(|x| x.curated).filter(outside))
+            .or_else(|| Self::parent_of_most(self.albums.iter().filter(outside)))
+            .or_else(|| Self::parent_of_most(self.albums.iter().filter(|x| x.curated)))
+            .or_else(|| self.folder())
+    }
+
+    fn parent_of_most<'a>(albums: impl Iterator<Item = &'a LibraryAlbumDir>) -> Option<String> {
         let mut counts: BTreeMap<String, (usize, String)> = BTreeMap::new();
-        for a in &self.albums {
+        for a in albums {
             let Some(parent) = parent_raw(&a.folder) else { continue };
             let e = counts.entry(NormPath::parse(&parent).key()).or_insert((0, parent));
             e.0 += 1;
@@ -151,6 +176,8 @@ pub struct ModeInputs {
     pub exclusions: Vec<String>,
     /// The user's choices by artist key.
     pub prefs: HashMap<String, ArtistPrefs>,
+    /// Lidarr's root folders, without the staging one.
+    pub roots: Vec<String>,
 }
 
 /// One artist's mode, with why, for Settings and for every decision.
@@ -178,10 +205,19 @@ pub struct ArtistMode {
     pub files: usize,
     pub curated_files: usize,
     pub excluded: bool,
-    pub beside: bool,
     /// The library release groups (Protected artists' groups are protected).
     #[serde(skip)]
     pub release_groups: Vec<String>,
+    /// Protected, and Lidarr's folder for them is apart from every curated
+    /// folder: releases the library doesn't hold may go into it.
+    pub beside: bool,
+    /// The library's album titles (Protected artists only): what's held.
+    #[serde(skip)]
+    pub titles: Vec<String>,
+    /// The songs held as plain releases, as [`super::mbpick::title_key`]s,
+    /// for a Bridge, which has no library to look in. None: not known.
+    #[serde(skip)]
+    pub songs: Option<Vec<String>>,
 }
 
 impl ArtistMode {
@@ -225,6 +261,7 @@ fn kinds_words(curated: &BTreeMap<String, usize>) -> String {
 pub fn assign(inp: &ModeInputs) -> Vec<ArtistMode> {
     let excluded: HashSet<String> = inp.exclusions.iter().map(|m| m.trim().to_ascii_lowercase()).collect();
     let pref = |key: &str| inp.prefs.get(key).map(|p| p.mode).unwrap_or_default();
+    let roots: Vec<NormPath> = inp.roots.iter().map(|r| NormPath::parse(r)).filter(|r| !r.is_empty()).collect();
     let mut out: Vec<ArtistMode> = Vec::new();
 
     // ---- Library artists, from their own files and choices.
@@ -248,6 +285,7 @@ pub fn assign(inp: &ModeInputs) -> Vec<ArtistMode> {
         if is_excluded {
             reasons.push("on Lidarr's import list exclusions".into());
         }
+        let folder = if reasons.is_empty() && pref(&key) != ModeSetting::Protected { folder } else { a.kept_folder(&roots) };
         out.push(ArtistMode {
             key,
             name: a.name.clone(),
@@ -264,8 +302,10 @@ pub fn assign(inp: &ModeInputs) -> Vec<ArtistMode> {
             files: a.files,
             curated_files: n,
             excluded: is_excluded,
-            beside: false,
             release_groups: a.albums.iter().filter_map(|x| x.release_group.as_ref().map(|r| r.to_ascii_lowercase())).collect(),
+            beside: false,
+            titles: Vec::new(),
+            songs: None,
         });
     }
 
@@ -292,8 +332,10 @@ pub fn assign(inp: &ModeInputs) -> Vec<ArtistMode> {
             files: 0,
             curated_files: 0,
             excluded: false,
-            beside: false,
             release_groups: Vec::new(),
+            beside: false,
+            titles: Vec::new(),
+            songs: None,
         });
     }
 
@@ -358,6 +400,9 @@ pub fn assign(inp: &ModeInputs) -> Vec<ArtistMode> {
             if let Some(w) = why {
                 out[i].reasons.push(w);
                 out[i].auto = Mode::Protected;
+                if let Some(a) = out[i].artist_id.as_deref().and_then(|id| library_by_id.get(id)) {
+                    out[i].folder = a.kept_folder(&roots);
+                }
                 protected[i] = true;
                 changed = true;
             }
@@ -370,13 +415,76 @@ pub fn assign(inp: &ModeInputs) -> Vec<ArtistMode> {
     for (i, m) in out.iter_mut().enumerate() {
         m.setting = pref(&m.key);
         m.mode = if protected[i] { Mode::Protected } else { Mode::Managed };
+    }
+    let apart = apart(&out, inp);
+    for m in out.iter_mut() {
+        if m.protected() {
+            m.beside = m.lidarr_id.is_some_and(|id| apart.contains(&id));
+            if let Some(a) = m.artist_id.as_deref().and_then(|id| library_by_id.get(id)) {
+                m.titles = a.albums.iter().map(|x| x.title.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+            }
+        }
         m.line = line(m);
     }
     out.sort_by(|a, b| (b.mode == Mode::Protected).cmp(&(a.mode == Mode::Protected)).then(fold_artist(&a.name).cmp(&fold_artist(&b.name))));
     out
 }
 
+/// Whether Lidarr's folder for any of them is another one now.
+fn moved(modes: &[ArtistMode], snap: &super::check::LidarrSnapshot) -> bool {
+    let known: HashMap<i64, &str> = modes.iter().filter_map(|m| Some((m.lidarr_id?, m.lidarr_path.as_deref().unwrap_or_default()))).collect();
+    snap.artists.iter().any(|a| known.get(&a.id).is_some_and(|p| NormPath::parse(p) != NormPath::parse(&a.path)))
+}
+
+/// The Lidarr artists whose folder is apart from everything curated. All of
+/// this has to be known for certain, or the answer is no:
+/// - the folder is inside one of Lidarr's own root folders, and no such
+///   root holds anything else of the artist's;
+/// - no curated album's folder and no protected artist's folder is inside it
+///   or around it;
+/// - the artist's curated folder is known, and is elsewhere.
+fn apart(modes: &[ArtistMode], inp: &ModeInputs) -> HashSet<i64> {
+    let library: HashMap<&str, &LibraryArtist> = inp.library.iter().map(|a| (a.artist_id.as_str(), a)).collect();
+    let of = |m: &ArtistMode| m.artist_id.as_deref().and_then(|id| library.get(id)).copied();
+    let plain = |a: &LibraryArtist| a.curated_files() == 0 && a.typed_unreleased.is_empty();
+    let touches = |a: &NormPath, b: &NormPath| a.starts_with(b) || b.starts_with(a);
+    let mut out = HashSet::new();
+    for l in &inp.lidarr_artists {
+        let home = NormPath::parse(&l.path);
+        let roots: Vec<NormPath> = inp.roots.iter().map(|r| NormPath::parse(r)).filter(|r| !r.is_empty() && home.starts_with(r)).collect();
+        let climbs = l.path.split(['/', '\\']).any(|s| s.trim() == "..");
+        if climbs || home.is_empty() || roots.is_empty() || roots.contains(&home) {
+            continue;
+        }
+        // What Lidarr brought into its own folder isn't in the way of itself.
+        let own = |m: &ArtistMode, folder: &NormPath| *folder == home && of(m).is_some_and(plain);
+        let folders = || modes.iter().filter(|m| m.protected()).filter_map(|m| Some((m, NormPath::parse(m.folder.as_deref()?))));
+        // Another protected artist's album in it, whatever its tags say.
+        let guest = |a: &LibraryArtist| modes.iter().any(|m| m.protected() && m.artist_id.as_deref() == Some(&a.artist_id) && m.lidarr_id != Some(l.id) && (!plain(a) || m.setting == ModeSetting::Protected));
+        let guests = inp.library.iter().filter(|a| guest(a)).flat_map(|a| &a.albums).any(|x| touches(&NormPath::parse(&x.folder), &home));
+        let clear = !guests && !folders().any(|(m, f)| f.is_empty() || (touches(&f, &home) && !own(m, &f)))
+            && !inp.library.iter().flat_map(|a| &a.albums).any(|x| x.curated && touches(&NormPath::parse(&x.folder), &home));
+        // Everything of theirs is outside the root or in the folder itself.
+        let theirs = modes.iter().filter(|m| m.protected() && m.lidarr_id == Some(l.id)).filter_map(&of).flat_map(|a| &a.albums);
+        let clear = clear
+            && !theirs.map(|x| NormPath::parse(&x.folder)).any(|f| f.is_empty() || home.starts_with(&f) || (roots.iter().any(|r| f.starts_with(r)) && !f.starts_with(&home)));
+        // Files whose place isn't known could be anywhere.
+        let placed = inp.library.iter().filter(|a| !plain(a)).all(|a| a.folder().is_some());
+        let elsewhere = folders().any(|(m, f)| m.lidarr_id == Some(l.id) && f != home);
+        let credited_only = !modes.iter().any(|m| m.lidarr_id == Some(l.id) && m.artist_id.is_some());
+        if clear && placed && (elsewhere || credited_only) {
+            out.insert(l.id);
+        }
+    }
+    out
+}
+
 fn line(m: &ArtistMode) -> String {
+    let new = if m.beside { ". New releases go in Lidarr's own folder, apart from these files" } else { "" };
+    format!("{}{new}", mode_line(m))
+}
+
+fn mode_line(m: &ArtistMode) -> String {
     let first = m.reasons.first().cloned();
     let more = m.reasons.len().saturating_sub(1);
     let with_more = |s: String| if more > 0 { format!("{s} (and {})", plural(more, "more reason", "more reasons")) } else { s };
@@ -425,29 +533,33 @@ pub fn library_artists(c: &Connection) -> AppResult<Vec<LibraryArtist>> {
             }
         }
     }
-    let mut folders: HashMap<String, BTreeSet<(String, String, Option<String>)>> = HashMap::new();
+    // By artist: folder, title and release group, and whether it's curated.
+    type Dirs = BTreeMap<(String, String, Option<String>), bool>;
+    let mut folders: HashMap<String, Dirs> = HashMap::new();
     let mut st = c.prepare(
-        "SELECT al.artist_id, al.title, al.mbid, t.file, coalesce(nullif(trim(ft.version), ''), ft.release)
+        "SELECT al.artist_id, al.title, al.mbid, t.file, coalesce(nullif(trim(ft.version), ''), ft.release), al.id
          FROM tracks t JOIN albums al ON al.id = t.album_id
          LEFT JOIN file_tags ft ON ft.part_key = t.part_key",
     )?;
     let rows = st.query_map([], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<String>>(4)?))
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, String>(5)?))
     })?;
     for row in rows {
-        let (aid, title, mbid, file, status) = row?;
+        let (aid, title, mbid, file, status, album) = row?;
         let Some(a) = by_artist.get_mut(&aid) else { continue };
         a.files += 1;
+        let mut curated = album_seen.contains(&album);
         if let Some(s) = status.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty() && s != "released") {
             *a.curated.entry(s).or_default() += 1;
+            curated = true;
         }
         if let Some(dir) = file.as_deref().and_then(parent_raw) {
-            folders.entry(aid).or_default().insert((dir, title, mbid.filter(|m| crate::artistinfo::is_mbid(m))));
+            *folders.entry(aid).or_default().entry((dir, title, mbid.filter(|m| crate::artistinfo::is_mbid(m)))).or_default() |= curated;
         }
     }
     for (aid, set) in folders {
         if let Some(a) = by_artist.get_mut(&aid) {
-            a.albums = set.into_iter().map(|(folder, title, release_group)| LibraryAlbumDir { title, folder, release_group }).collect();
+            a.albums = set.into_iter().map(|((folder, title, release_group), curated)| LibraryAlbumDir { title, folder, release_group, curated }).collect();
         }
     }
     Ok(by_artist.into_values().collect())
@@ -490,15 +602,20 @@ impl super::Lidarr {
         let now = (self.inner.clock)();
         if let Some((at, m)) = self.modes_cache.lock().clone()
             && now - at < MODES_TTL_S
+            && !moved(&m, snap)
         {
             return Ok(m);
         }
         // The Bridge can't read the library's tags; it works from what a
         // desktop worked out.
         if self.bridge_mode() {
-            let out = self.shared_modes().ok_or_else(|| {
+            let mut out = self.shared_modes().ok_or_else(|| {
                 crate::error::AppError::Invalid("Waiting for a desktop Platter to share which artists are protected.".into())
             })?;
+            // Worked out for the folder Lidarr had then.
+            for m in out.iter_mut().filter(|m| m.beside) {
+                m.beside = !moved(std::slice::from_ref(m), snap);
+            }
             *self.modes_cache.lock() = Some((now, out.clone()));
             return Ok(out);
         }
@@ -527,8 +644,17 @@ impl super::Lidarr {
                 .collect(),
             exclusions: snap.exclusions.iter().map(|e| e.foreign_id.clone()).collect(),
             prefs: self.artist_prefs(),
+            roots: {
+                let staging = self.staging_norm();
+                snap.roots.iter().map(|r| r.path.clone()).filter(|p| staging.as_ref() != Some(&NormPath::parse(p))).collect()
+            },
         };
-        let out = assign(&inp);
+        let mut out = assign(&inp);
+        for m in out.iter_mut().filter(|m| m.beside) {
+            if let Some(id) = m.artist_id.clone() {
+                m.songs = Some(self.inner.db.read_async(move |c| super::mbpick::held_songs(c, &id)).await?);
+            }
+        }
         self.publish_modes(&out);
         *self.modes_cache.lock() = Some((now, out.clone()));
         Ok(out)

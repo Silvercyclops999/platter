@@ -90,7 +90,7 @@ impl Want {
 }
 
 /// An album by the artist already in the library.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LibraryAlbum {
     /// The library album's id.
     pub id: String,
@@ -297,7 +297,7 @@ pub fn clash<'a>(title: &str, library: &'a [LibraryAlbum]) -> Option<&'a Library
         if want.iter().zip(have.iter()).any(|(a, b)| !a.is_empty() && a == b) {
             return true;
         }
-        // "Kanye West Presents Good Music: Cruel Summer" is "Cruel Summer".
+        // "Northlight Presents: Long Summer" is "Long Summer".
         let have_tail = colon_tail(t);
         (!want_tail.is_empty() && (want_tail == have[0] || want_tail == have_tail)) || (!have_tail.is_empty() && have_tail == want[0])
     };
@@ -540,6 +540,58 @@ pub fn library_albums(c: &Connection, artist_id: Option<&str>, artist_name: &str
         out.push(LibraryAlbum { id, title, also: grp.into_iter().filter(|g| !g.trim().is_empty()).collect(), unreleased, mbid });
     }
     Ok(out)
+}
+
+/// The songs the library holds as plain releases by an artist: title key
+/// and the album. Demos, leaks and other unreleased copies don't count.
+fn plain_songs(c: &Connection, artist_id: &str) -> AppResult<Vec<(String, String)>> {
+    use crate::db::release::track_unreleased;
+    let mut st = c.prepare_cached(
+        "SELECT t.id, t.title, al.id, al.title, al.format, al.subformats, al.matched, al.studio, coalesce(nullif(trim(ft.version), ''), at.version), mc.found
+         FROM tracks t JOIN albums al ON al.id = t.album_id
+         LEFT JOIN file_tags ft ON ft.part_key = t.part_key
+         LEFT JOIN album_tags at ON at.album_id = al.id
+         LEFT JOIN album_mb_check mc ON mc.album_id = al.id
+         WHERE t.artist_id = ?1",
+    )?;
+    let mut rows = st.query([artist_id])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let subs: Vec<String> = r.get::<_, Option<String>>(5)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let (track, album): (String, String) = (r.get(0)?, r.get(2)?);
+        let (format, studio, version): (Option<String>, Option<String>, Option<String>) = (r.get(4)?, r.get(7)?, r.get(8)?);
+        if !track_unreleased(&track, &album, format.as_deref(), &subs, r.get(6)?, studio.as_deref(), version.as_deref(), r.get(9)?) {
+            out.push((title_key(&r.get::<_, String>(1)?), r.get(3)?));
+        }
+    }
+    Ok(out)
+}
+
+/// The album a song is on, when the library holds it as a plain release by
+/// any of these artists (ids and names): under their own name, another name
+/// of theirs, or credited with others.
+pub fn held_song(c: &Connection, artist_ids: &[String], names: &[String], title: &str) -> AppResult<Option<String>> {
+    let want = title_key(title);
+    if want.is_empty() {
+        return Ok(None);
+    }
+    for id in artist_ids {
+        if let Some((_, album)) = plain_songs(c, id)?.into_iter().find(|(k, _)| *k == want) {
+            return Ok(Some(album));
+        }
+    }
+    for n in names {
+        if let Some(track) = crate::identity::index::holds_official(c, n, title, "")? {
+            return Ok(Some(c.query_row("SELECT album_title FROM tracks WHERE id = ?1", [track], |r| r.get(0))?));
+        }
+    }
+    Ok(None)
+}
+
+/// Every song held as a plain release by an artist, by title key.
+pub fn held_songs(c: &Connection, artist_id: &str) -> AppResult<Vec<String>> {
+    let keys: std::collections::BTreeSet<String> = plain_songs(c, artist_id)?.into_iter().map(|(k, _)| k).filter(|k| !k.is_empty()).collect();
+    Ok(keys.into_iter().collect())
 }
 
 // ---------------------------------------------------------------- MusicBrainz

@@ -232,11 +232,13 @@ pub struct ProtectedRef {
     pub lidarr_id: Option<i64>,
     /// Lidarr's folder for it, when Lidarr has the artist.
     pub lidarr_path: Option<String>,
+    /// That folder is apart from everything curated.
+    pub beside: bool,
 }
 
 impl From<&super::modes::ArtistMode> for ProtectedRef {
     fn from(m: &super::modes::ArtistMode) -> Self {
-        Self { name: m.name.clone(), mbid: m.mbid.clone(), folder: m.folder.clone(), lidarr_id: m.lidarr_id, lidarr_path: m.lidarr_path.clone() }
+        Self { name: m.name.clone(), mbid: m.mbid.clone(), folder: m.folder.clone(), lidarr_id: m.lidarr_id, lidarr_path: m.lidarr_path.clone(), beside: m.beside }
     }
 }
 
@@ -604,14 +606,21 @@ pub fn evaluate(plex: &PlexIndex, lidarr: &LidarrSnapshot, ctx: &CheckContext) -
     let mut in_plex: Vec<String> = Vec::new();
     let mut under_root: Vec<String> = Vec::new();
     let mut any_under_root: Vec<String> = Vec::new();
+    let mut beside: Vec<String> = Vec::new();
     for p in &ctx.protected {
         let lidarr_path = p.lidarr_path.as_deref().filter(|x| !x.trim().is_empty());
         if let Some(lp) = lidarr_path
             && let Some(loc) = inside_any(lp, plex_locs.iter().copied())
         {
-            in_plex.push(format!("{} ({lp}, inside {loc})", p.name));
+            if p.beside {
+                beside.push(format!("{} ({lp})", p.name));
+            } else {
+                in_plex.push(format!("{} ({lp}, inside {loc})", p.name));
+            }
         }
-        if let Some(f) = p.folder.as_deref()
+        // What Lidarr itself put in that folder is its own to manage.
+        let own = p.beside && p.folder.as_deref().zip(lidarr_path).is_some_and(|(f, lp)| NormPath::parse(f) == NormPath::parse(lp));
+        if let Some(f) = p.folder.as_deref().filter(|_| !own)
             && let Some(root) = inside_any(&to_server(f, &ctx.share), root_paths.iter().copied())
         {
             any_under_root.push(p.name.clone());
@@ -620,6 +629,15 @@ pub fn evaluate(plex: &PlexIndex, lidarr: &LidarrSnapshot, ctx: &CheckContext) -
             }
         }
     }
+    if !beside.is_empty() {
+        ok.push(Finding::new(
+            "protectedBeside",
+            Level::Ok,
+            "New releases by protected artists have a folder of their own",
+            format!("{}. It's apart from the protected files, so Lidarr can add what you don't have there without reaching them.", list_names(&beside, 3)),
+            None,
+        ));
+    }
     if !in_plex.is_empty() {
         red.push(
             Finding::new(
@@ -627,7 +645,7 @@ pub fn evaluate(plex: &PlexIndex, lidarr: &LidarrSnapshot, ctx: &CheckContext) -
                 Level::Red,
                 if in_plex.len() == 1 { "Lidarr has a protected artist in your Plex music".to_string() } else { format!("Lidarr has {} protected artists in your Plex music", in_plex.len()) },
                 format!(
-                    "{}. Lidarr imports, renames and upgrades in that folder, so curated files could change. Protected artists only ever live in Lidarr's staging folder.",
+                    "{}. Lidarr imports, renames and upgrades in that folder, so curated files could change. A protected artist in Lidarr needs a folder that is clearly apart from the files you look after, or one in the staging folder.",
                     list_names(&in_plex, 3)
                 ),
                 Some("In Lidarr, edit each artist and set its path to a folder inside the staging root, or remove the artist (Artist > Delete, leave the files). Platter never moves or removes artists itself.".into()),

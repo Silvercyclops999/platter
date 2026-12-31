@@ -261,6 +261,8 @@ fn only_artists_with_a_folder_apart_are_beside() {
         excluded: true,
         beside,
         release_groups: vec![format!("RG-{name}")],
+        titles: Vec::new(),
+        songs: None,
     };
     let mut l = LeftOut::default();
     l.add_beside(&[mode("Low Tide", true), mode("Nova", false)]);
