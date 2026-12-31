@@ -60,6 +60,85 @@ pub fn time_plain(plain: &[String], heard: &[Segment]) -> Option<Vec<Line>> {
     Some(place(&lines, &at))
 }
 
+/// One piece's words as a second listener wrote them (`text`), on the times
+/// the first one heard (`heard`, times from the piece's start at 0 to its
+/// `end`). How sure each phrase is: the share of its words both heard.
+/// Empty when they have nothing in common to go by.
+pub fn agree(text: &str, heard: &[Segment], end: u32) -> Vec<Segment> {
+    let phrases = phrases(text);
+    let heard_words: Vec<Word> = heard.iter().flat_map(|s| s.words.iter().cloned()).collect();
+    let tokens = |words: &[String], li: usize| -> Vec<Token> {
+        words.iter().enumerate().flat_map(|(wi, w)| fold_text(w).into_iter().map(move |t| Token { text: t, at: (li, wi) })).collect()
+    };
+    let told: Vec<Token> = phrases.iter().enumerate().flat_map(|(li, ws)| tokens(ws, li)).collect();
+    let sung: Vec<Token> =
+        heard_words.iter().enumerate().flat_map(|(i, w)| fold_text(&w.text).into_iter().map(move |t| Token { text: t, at: (i, 0) })).collect();
+    if told.is_empty() || sung.is_empty() || told.len() > MOST_WORDS || sung.len() > MOST_WORDS {
+        return Vec::new();
+    }
+    let mut at: Vec<Vec<Option<(u32, u32)>>> = phrases.iter().map(|ws| vec![None; ws.len()]).collect();
+    let pairs = align(&told, &sung);
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    for (l, s) in pairs {
+        let (li, wi) = told[l].at;
+        let w = &heard_words[sung[s].at.0];
+        at[li][wi].get_or_insert((w.start_ms.min(end), w.end_ms.clamp(w.start_ms.min(end) + 1, end.max(w.start_ms.min(end) + 1))));
+    }
+    let mut lines = place(&phrases, &at);
+    squeeze(&mut lines, &at, end);
+    lines
+        .into_iter()
+        .zip(&at)
+        .map(|(l, at)| Segment {
+            sure: Some(at.iter().flatten().count() as f32 / at.len().max(1) as f32),
+            words: l.words.into_iter().map(|w| Word { text: format!(" {}", w.text), ..w }).collect(),
+        })
+        .collect()
+}
+
+/// A text's phrases: up to each full stop, question or exclamation mark, or
+/// the end of a line.
+fn phrases(text: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut cur: Vec<String> = Vec::new();
+        for w in line.split_whitespace() {
+            cur.push(w.to_owned());
+            if w.ends_with(['.', '?', '!', '\u{3002}', '\u{ff1f}', '\u{ff01}']) {
+                out.push(std::mem::take(&mut cur));
+            }
+        }
+        out.push(cur);
+    }
+    out.retain(|p| !p.is_empty());
+    out
+}
+
+/// The words after the last one with a known time share what's left up to
+/// `end` when they'd run past it.
+fn squeeze(lines: &mut [Line], at: &[Vec<Option<(u32, u32)>>], end: u32) {
+    let flat: Vec<bool> = at.iter().flatten().map(Option::is_some).collect();
+    let tail = flat.iter().rev().take_while(|known| !**known).count();
+    let last = lines.last().map_or(0, |l| l.end_ms);
+    if tail == 0 || last <= end {
+        return;
+    }
+    let mut words: Vec<&mut Word> = lines.iter_mut().flat_map(|l| l.words.iter_mut()).collect();
+    let first = words.len() - tail;
+    let from = words[first].start_ms.min(end);
+    let step = (end - from) / tail as u32;
+    for (k, w) in words[first..].iter_mut().enumerate() {
+        w.start_ms = from + step * k as u32;
+        w.end_ms = w.start_ms + step.max(1);
+    }
+    for l in lines {
+        l.start_ms = l.words.first().map_or(l.start_ms, |w| w.start_ms);
+        l.end_ms = l.words.last().map_or(l.end_ms, |w| w.end_ms);
+    }
+}
+
 /// The best in-order pairing of lyric and heard tokens, as index pairs.
 fn align(lyric: &[Token], sung: &[Token]) -> Vec<(usize, usize)> {
     const RUN: i32 = 3;
@@ -320,6 +399,35 @@ mod tests {
         assert_eq!(lines[2].start_ms, 2_300);
         let words: Vec<(u32, u32)> = lines.iter().flat_map(|l| l.words.iter().map(|w| (w.start_ms, w.end_ms))).collect();
         assert!(words.windows(2).all(|p| p[0].1 <= p[1].0.max(p[0].0 + 1)), "{words:?}");
+    }
+
+    #[test]
+    fn a_second_listeners_words_take_the_first_ones_times() {
+        let got = agree("Paper boats are sailing. Out to the grey sea!", &[heard("paper goats are sailing out to the sea", 1000)], 20_000);
+        let words: Vec<(&str, u32)> = got.iter().flat_map(|s| s.words.iter().map(|w| (w.text.trim(), w.start_ms))).collect();
+        assert_eq!(words.iter().map(|w| w.0).collect::<Vec<_>>().join(" "), "Paper boats are sailing. Out to the grey sea!");
+        // Three of four, then four of five: the first heard "goats", and no "grey".
+        assert_eq!(got.iter().map(|s| s.sure.unwrap()).collect::<Vec<_>>(), [0.75, 0.8]);
+        let first = heard("paper goats are sailing out to the sea", 1000);
+        assert_eq!(words[0].1, first.words[0].start_ms);
+        assert_eq!(words[8].1, first.words[7].start_ms);
+        assert!(words.windows(2).all(|w| w[0].1 <= w[1].1), "{words:?}");
+        assert!(words[1].1 >= first.words[0].end_ms && words[1].1 <= first.words[2].start_ms);
+    }
+
+    #[test]
+    fn words_after_the_last_heard_one_stay_in_their_piece() {
+        let got = agree("one two three four five six seven eight nine ten", &[heard("one two", 1000)], 2_500);
+        let ends: Vec<u32> = got.iter().flat_map(|s| s.words.iter().map(|w| w.end_ms)).collect();
+        assert!(ends.iter().all(|e| *e <= 2_501), "{ends:?}");
+        assert!(ends.is_sorted());
+    }
+
+    #[test]
+    fn two_listeners_with_nothing_in_common_give_nothing() {
+        assert!(agree("red green blue", &[heard("one two three", 0)], 9000).is_empty());
+        assert!(agree("", &[heard("one", 0)], 9000).is_empty());
+        assert!(agree("one", &[], 9000).is_empty());
     }
 
     #[test]

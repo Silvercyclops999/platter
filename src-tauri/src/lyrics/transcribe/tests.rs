@@ -323,6 +323,48 @@ fn specs() -> Vec<ModelSpec> {
     vec![spec(ModelKind::Small, "small.bin"), spec(ModelKind::Medium, "medium.bin"), spec(ModelKind::Turbo, "turbo.bin")]
 }
 
+/// The second listener: the same words for every piece. Not there unless a
+/// test says so.
+#[derive(Default)]
+struct FakeEar {
+    ready: AtomicBool,
+    says: Mutex<String>,
+    fail: AtomicBool,
+    block: AtomicBool,
+    runs: AtomicUsize,
+    /// The model and whether the graphics card was asked for.
+    asked: Mutex<Vec<(String, bool)>>,
+}
+
+impl second::SecondEar for FakeEar {
+    fn ready(&self) -> bool {
+        self.ready.load(Ordering::SeqCst)
+    }
+
+    fn hear(&self, ask: &second::Ask, stop: &Stop, heard: &dyn Fn(usize)) -> Result<Vec<second::Told>, second::SecondError> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        self.asked.lock().push((ask.model.file_name().unwrap().to_string_lossy().into_owned(), ask.gpu));
+        while self.block.load(Ordering::SeqCst) && !stop.is_set() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if stop.is_set() {
+            return Err(second::SecondError::Cancelled);
+        }
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(second::SecondError::Failed("no memory".into()));
+        }
+        heard(ask.pieces.len());
+        Ok(ask.pieces.iter().map(|_| Some(self.says.lock().clone())).collect())
+    }
+}
+
+fn second_specs() -> Vec<ModelSpec<second::Size>> {
+    let body = model_body();
+    [(second::Size::Full, "full.gguf"), (second::Size::Compact, "compact.gguf")]
+        .map(|(kind, file)| ModelSpec { kind, file: file.into(), url: format!("https://models.invalid/{file}"), size: body.len() as u64, sha256: sha256_hex(&body) })
+        .into()
+}
+
 struct Fx {
     t: Transcriber,
     db: DbHandle,
@@ -338,6 +380,8 @@ struct Fx {
     gpu: Arc<gpu::Gpu>,
     sep: Arc<FakeSeparator>,
     voice_models: ModelStore<voice::Voice>,
+    ear: Arc<FakeEar>,
+    second_models: ModelStore<second::Size>,
     dir: tempfile::TempDir,
 }
 
@@ -442,6 +486,8 @@ fn fx_setup(fetch: Arc<FakeFetch>, over: Option<Arc<dyn Recognizer>>, gpu: Arc<g
     let load = FakeLoad::new(5.0);
     let sep = Arc::new(FakeSeparator::default());
     let voice_models = ModelStore::new(dir.path().join("models"), voice_specs(), Arc::new(|_: &Path| None));
+    let ear = Arc::new(FakeEar::default());
+    let second_models = ModelStore::new(dir.path().join("models"), second_specs(), Arc::new(|_: &Path| None));
     let t = Transcriber::new(Deps {
         db: db.clone(),
         models: models.clone(),
@@ -456,11 +502,12 @@ fn fx_setup(fetch: Arc<FakeFetch>, over: Option<Arc<dyn Recognizer>>, gpu: Arc<g
         gpu: gpu.clone(),
         speeds: Arc::new(speed::Speeds::load(Some(dir.path().join("speeds.json")))),
         voice: voiced.then(|| VoiceDeps { separator: sep.clone(), models: voice_models.clone() }),
+        second: Some(SecondDeps { ear: ear.clone(), models: second_models.clone() }),
         setup,
     });
     t.set_options(true, Some(ModelKind::Small));
     t.spawn();
-    Fx { t, db, models, fetch, rec, songs, other, cond, events, load, free, gpu, sep, voice_models, dir }
+    Fx { t, db, models, fetch, rec, songs, other, cond, events, load, free, gpu, sep, voice_models, ear, second_models, dir }
 }
 
 fn fx() -> Fx {
@@ -1605,6 +1652,95 @@ async fn on_a_bridge_a_playing_song_gets_quick_words_and_then_better_ones() {
     assert!(own.text.contains("Better"), "{}", own.text);
     assert_eq!(heard_as(&f, "801"), Some(store::HEARD_BOTH_PIECES));
     assert_eq!(f.t.redo_old().await, 0, "nothing left to do better");
+}
+
+/// A Bridge that listens twice, with every model.
+async fn fx_twice() -> Fx {
+    let f = fx_bridge().await;
+    f.ear.ready.store(true, Ordering::SeqCst);
+    *f.ear.says.lock() = "Hollow there, second lines.".into();
+    f.second_models.download(second::Size::Compact, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
+    f
+}
+
+/// The saved lyrics' words, without their times.
+fn saved_words(f: &Fx, id: &str) -> String {
+    let text = f.db.read(|c| user::get(c, id)).unwrap().unwrap().text.to_lowercase();
+    text.split('<').map(|w| w.split_once('>').map_or("", |w| w.1)).collect()
+}
+
+#[tokio::test]
+async fn the_second_listeners_words_are_kept_on_the_heard_times() {
+    let f = fx_twice().await;
+    f.t.transcribe_background(vec!["801".into()]).unwrap();
+    until(&f.t, "801", |s| idle(s) && f.events.done.lock().len() == 1).await;
+    let text = saved_words(&f, "801");
+    assert!(text.contains("hollow there, second lines") && !text.contains("hello"), "{text}");
+    assert_eq!(*f.ear.asked.lock(), [("compact.gguf".to_owned(), false)]);
+    assert_eq!(heard_as(&f, "801"), Some(store::HEARD_SECOND));
+    assert_eq!(f.t.redo_old().await, 0, "nothing left to do better");
+}
+
+#[tokio::test]
+async fn when_the_second_listener_fails_the_first_ones_words_stand() {
+    let f = fx_twice().await;
+    f.ear.fail.store(true, Ordering::SeqCst);
+    f.t.transcribe_background(vec!["801".into(), "802".into()]).unwrap();
+    until(&f.t, "both", |s| idle(s) && f.events.done.lock().len() == 2).await;
+    let text = saved_words(&f, "801");
+    assert!(text.contains("hello there"), "{text}");
+    assert_eq!(f.ear.runs.load(Ordering::SeqCst), 1, "it isn't tried again for every song");
+    assert_eq!((heard_as(&f, "801"), heard_as(&f, "802")), (Some(store::HEARD_BOTH_PIECES), Some(store::HEARD_BOTH_PIECES)));
+    assert_eq!(f.t.redo_old().await, 0, "no going round in circles while it's off");
+    // A day later it works.
+    f.ear.fail.store(false, Ordering::SeqCst);
+    *f.t.inner.second.off.lock() = None;
+    assert!(f.t.redo_old().await > 0);
+    until(&f.t, "done better", |s| idle(s) && heard_as(&f, "802") == Some(store::HEARD_SECOND)).await;
+}
+
+#[tokio::test]
+async fn with_listening_twice_off_the_second_listener_isnt_used_or_fetched() {
+    let f = fx_bridge().await;
+    f.ear.ready.store(true, Ordering::SeqCst);
+    f.t.set_second(false);
+    f.t.transcribe_background(vec!["801".into()]).unwrap();
+    until(&f.t, "801", |s| idle(s) && f.events.done.lock().len() == 1).await;
+    assert_eq!(f.t.redo_old().await, 0);
+    assert_eq!(f.ear.runs.load(Ordering::SeqCst), 0);
+    assert!(!f.t.inner.second.fetching.load(Ordering::SeqCst) && f.second_models.installed(second::Size::Compact).is_none());
+    // Turned on, its model is fetched and the song is heard again.
+    *f.ear.says.lock() = "Hollow there, second lines.".into();
+    f.t.set_second(true);
+    f.t.redo_old().await;
+    until_true("its model", || f.second_models.installed(second::Size::Compact).is_some()).await;
+    assert_eq!(f.t.redo_old().await, 1);
+    until(&f.t, "801 again", |s| idle(s) && heard_as(&f, "801") == Some(store::HEARD_SECOND)).await;
+}
+
+#[tokio::test]
+async fn a_song_given_up_on_stops_the_second_listener() {
+    let f = fx_twice().await;
+    f.ear.block.store(true, Ordering::SeqCst);
+    f.t.transcribe_background(vec!["801".into()]).unwrap();
+    until_true("listening", || f.ear.runs.load(Ordering::SeqCst) == 1).await;
+    f.t.cancel(None);
+    until(&f.t, "stopped", idle).await;
+    assert!(f.events.done.lock().is_empty());
+    assert!(!f.t.off(&f.t.inner.second), "being stopped isn't a failure");
+}
+
+#[tokio::test]
+async fn a_graphics_card_gets_the_whole_model() {
+    let f = fx_voice();
+    install(&f).await;
+    f.ear.ready.store(true, Ordering::SeqCst);
+    *f.ear.says.lock() = "Hollow there, second lines.".into();
+    f.voice_models.download(voice::Voice::Demucs, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
+    f.second_models.download(second::Size::Full, &*f.fetch, &AtomicBool::new(false), &|_, _| {}).await.unwrap();
+    f.t.transcribe_track("801").unwrap();
+    until(&f.t, "801", |s| idle(s) && heard_as(&f, "801") == Some(store::HEARD_SECOND)).await;
+    assert_eq!(*f.ear.asked.lock(), [("full.gguf".to_owned(), true)]);
 }
 
 #[tokio::test]
@@ -2847,6 +2983,26 @@ fn real_voice_before_after() {
     }
 }
 
+/// What the second listener hears in the whole mix: `PLATTER_HEAR` is the
+/// program and `PLATTER_HEAR_MODEL` its model. Kept in the results folder.
+#[cfg(feature = "transcribe")]
+fn told_by_the_second(stem: &str, out: Option<&Path>, mix: &[f32], cuts: &[(u32, u32)], threads: usize) -> Option<(Vec<second::Told>, f32)> {
+    use second::SecondEar;
+    let model = std::path::PathBuf::from(std::env::var("PLATTER_HEAR_MODEL").ok()?);
+    let kept = out.map(|o| o.join(format!("{stem}.{}.json", model.file_stem().unwrap().to_string_lossy())));
+    if let Some(b) = kept.as_ref().and_then(|p| std::fs::read(p).ok()) {
+        return Some(serde_json::from_slice(&b).unwrap());
+    }
+    let started = std::time::Instant::now();
+    let ask = second::Ask { model: &model, pcm: mix, pieces: cuts, threads, gpu: std::env::var("PLATTER_SPEECH_GPU").is_ok_and(|g| g == "1") };
+    let told = second::Program::at(std::env::var("PLATTER_HEAR").ok()?.into()).hear(&ask, &Stop::new(), &|_| {}).unwrap();
+    let all = (told, started.elapsed().as_secs_f32());
+    if let Some(p) = kept {
+        std::fs::write(p, serde_json::to_vec(&all).unwrap()).unwrap();
+    }
+    Some(all)
+}
+
 /// How close each way of writing songs down gets to their real lyrics.
 /// `PLATTER_TEST_AUDIO`: a folder of songs, each with its lyrics next to it
 /// as a .txt of the same name ("Artist - Title.flac" and "Artist -
@@ -2857,7 +3013,8 @@ fn real_voice_before_after() {
 /// `PLATTER_BENCH_WAYS`: "cw" when not set; letters for each way to try (c:
 /// cut in pieces, w: never music signs, t: told the title), as "c,cw,t";
 /// `PLATTER_BENCH_THREADS`; `PLATTER_VOICE_THREADS`: separate the voice on
-/// the processor with this many; `PLATTER_BENCH_OUT`: a folder for every
+/// the processor with this many; `PLATTER_HEAR` and `PLATTER_HEAR_MODEL`: the
+/// second listener, on top of both; `PLATTER_BENCH_OUT`: a folder for every
 /// transcription, separated voice and what the model heard, which is used
 /// again rather than heard again: rules for tidying lines can be tried in
 /// seconds. Graphics card
@@ -2987,7 +3144,11 @@ fn real_lyrics_accuracy() {
                         let (_, v, quiet, _) = &heard[1];
                         got.push(("voice", lines::keep_sure(quiet::drop_made_up(voice.0.clone(), quiet), &hints.prompt), voice.1));
                         let cuts = if cuts.is_empty() { vec![(0, u32::MAX)] } else { cuts };
-                        got.push(("both", pieces::both(&cuts, v, voice.0.clone(), mix.0.clone(), &hints.prompt), voice.1 + mix.1));
+                        let both = pieces::both(&cuts, v, voice.0.clone(), mix.0.clone(), &hints.prompt);
+                        if let Some((told, secs)) = told_by_the_second(&stem, out.as_deref(), &heard[0].1, &cuts, threads) {
+                            got.push(("second", quiet::drop_made_up(second::agree(&cuts, both.clone(), &told), quiet), voice.1 + mix.1 + secs));
+                        }
+                        got.push(("both", both, voice.1 + mix.1));
                     }
                     if let Some(mix) = raw.first() {
                         got.push(("mix", lines::keep_sure(mix.0.clone(), &hints.prompt), mix.1));

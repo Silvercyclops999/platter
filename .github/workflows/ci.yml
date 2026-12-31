@@ -66,6 +66,24 @@ jobs:
           PLATTER_SPEECH_GPU=1 target/debug/platter --speech-probe | tee probe.txt
           grep -qx '\[\]' probe.txt
 
+  # The second listener, a program of its own next to the app (hear).
+  hear:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: hear
+      - name: cargo clippy
+        working-directory: hear
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo test
+        working-directory: hear
+        run: cargo test --locked
+
   # Every phone page in the browser mock at 390, 430 and 440 px, in both looks:
   # no text spilling sideways or cut off, no clipped icons, no tap target under 44 px.
   phone-layout:
@@ -177,7 +195,7 @@ jobs:
       # built with nightly Rust, and every Platter build uses stable. Drop it once
       # spake2 has a release on curve25519-dalek 5.1.
       - name: cargo audit
-        run: cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369 --ignore RUSTSEC-2026-0381 --ignore RUSTSEC-2026-0429 --ignore RUSTSEC-2026-0545 --ignore RUSTSEC-2026-0546 --ignore RUSTSEC-2026-0547 --ignore RUSTSEC-2026-0548 --ignore RUSTSEC-2026-0620
+        run: cargo audit --file hear/Cargo.lock && cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369 --ignore RUSTSEC-2026-0381 --ignore RUSTSEC-2026-0429 --ignore RUSTSEC-2026-0545 --ignore RUSTSEC-2026-0546 --ignore RUSTSEC-2026-0547 --ignore RUSTSEC-2026-0548 --ignore RUSTSEC-2026-0620
       - uses: actions/setup-node@v4
         with:
           node-version: 22

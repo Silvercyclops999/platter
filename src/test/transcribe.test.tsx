@@ -145,6 +145,7 @@ describe("Settings", () => {
   it("lists whisper.cpp and the model source in the notices", async () => {
     const { NOTICES, SOURCE_NOTICES } = await import("../pages/SettingsPage");
     expect(NOTICES.some((n) => n.name.startsWith("whisper.cpp") && n.licence === "MIT")).toBe(true);
+    expect(NOTICES.some((n) => n.name.startsWith("Qwen3-ASR") && n.licence === "Apache-2.0")).toBe(true);
     expect(SOURCE_NOTICES.some((n) => n.name.startsWith("Hugging Face"))).toBe(true);
   });
 
@@ -163,6 +164,17 @@ describe("Settings", () => {
       expect(settingRow(key)).toHaveTextContent("This device only.");
     }
     await mock.settingsSet({ transcribePauseBusy: true });
+  });
+
+  it("can leave out the second listener", async () => {
+    expect(DEFAULT_SETTINGS.transcribeTwice).toBe(true);
+    await turnOn();
+    render(<SettingsPage />);
+    const twice = within(await waitFor(() => settingRow("transcribeTwice"))).getByRole("switch", { name: "Listen twice for better words" });
+    expect(twice).toBeChecked();
+    await userEvent.click(twice);
+    await waitFor(async () => expect((await mock.settingsGet()).transcribeTwice).toBe(false));
+    await mock.settingsSet({ transcribeTwice: true });
   });
 
   it("tells each model's speed from this computer's own runs when there are some", () => {

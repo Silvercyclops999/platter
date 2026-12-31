@@ -93,7 +93,10 @@ jobs:
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: swatinem/rust-cache@v2
-        with: { workspaces: src-tauri }
+        with:
+          workspaces: |
+            src-tauri
+            hear
       - run: npm ci
       # The Stream Deck plugin (Node 20 or newer), packed to
       # streamdeck/dist/app.platter.streamdeck.streamDeckPlugin for the app to bundle.
@@ -138,6 +141,10 @@ jobs:
         run: |
           echo "WHISPER_DONT_GENERATE_BINDINGS=1" >> "$GITHUB_ENV"
           echo "MACOSX_DEPLOYMENT_TARGET=10.15" >> "$GITHUB_ENV"
+      # The second listener, a small program of its own next to Platter's
+      # (tauri.hear.conf.json bundles and signs it).
+      - name: The second listener
+        run: node scripts/build-hear.mjs
       # Mac signing and notarization switch on only when every Apple secret is
       # set; without them the Mac build stays unsigned, as before. Tauri signs
       # with the hardened runtime, notarizes and staples when these are present.
@@ -193,7 +200,7 @@ jobs:
           includeUpdaterJson: true
           # Written notes go out as they are, without the commit list.
           generateReleaseNotes: ${{ !inputs.notes }}
-          args: ${{ matrix.args }} --config src-tauri/tauri.streamdeck.conf.json
+          args: ${{ matrix.args }} --config src-tauri/tauri.streamdeck.conf.json --config src-tauri/tauri.hear.conf.json
       # The plugin as a release asset too, for people who install it by hand.
       # Both builds try; the second finds it there already.
       - name: Upload the Stream Deck plugin

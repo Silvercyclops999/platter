@@ -61,23 +61,25 @@ fn worth(segments: &[Segment]) -> f32 {
     sure.powi(3) * words.sqrt()
 }
 
+/// Each piece's segments. A segment goes by its middle: a piece's first word
+/// is often timed a moment before the cut, which would put its line in the
+/// piece before.
+pub fn split(pieces: &[(u32, u32)], segments: Vec<Segment>) -> Vec<Vec<Segment>> {
+    let mut out: Vec<Vec<Segment>> = vec![Vec::new(); pieces.len()];
+    for s in segments {
+        let at = s.words.first().zip(s.words.last()).map_or(0, |(a, b)| a.start_ms.midpoint(b.end_ms));
+        let i = pieces.partition_point(|p| p.0 <= at).max(1) - 1;
+        if let Some(p) = out.get_mut(i) {
+            p.push(s);
+        }
+    }
+    out
+}
+
 /// One song heard twice over the same pieces (its voice and its whole mix):
 /// for each piece, the better hearing.
 pub fn better(pieces: &[(u32, u32)], a: Vec<Segment>, b: Vec<Segment>) -> Vec<Segment> {
-    let split = |segments: Vec<Segment>| {
-        let mut out: Vec<Vec<Segment>> = vec![Vec::new(); pieces.len()];
-        for s in segments {
-            // By its middle: a piece's first word is often timed a moment
-            // before the cut, which would put its line in the piece before.
-            let at = s.words.first().zip(s.words.last()).map_or(0, |(a, b)| a.start_ms.midpoint(b.end_ms));
-            let i = pieces.partition_point(|p| p.0 <= at).max(1) - 1;
-            if let Some(p) = out.get_mut(i) {
-                p.push(s);
-            }
-        }
-        out
-    };
-    split(a).into_iter().zip(split(b)).flat_map(|(a, b)| if worth(&b) > worth(&a) { b } else { a }).collect()
+    split(pieces, a).into_iter().zip(split(pieces, b)).flat_map(|(a, b)| if worth(&b) > worth(&a) { b } else { a }).collect()
 }
 
 /// The song's lines from its voice (`pcm`, its quiet parts hushed) and its

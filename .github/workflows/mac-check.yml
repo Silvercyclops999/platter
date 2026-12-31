@@ -12,6 +12,8 @@ on:
       - "src-tauri/Cargo.lock"
       - "src-tauri/.cargo/**"
       - "src-tauri/src/lyrics/transcribe/**"
+      - "hear/**"
+      - "scripts/build-hear.mjs"
   workflow_dispatch:
 
 concurrency:
@@ -36,7 +38,9 @@ jobs:
           components: clippy
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            hear
       - run: npm ci
       - run: npm run build
       - name: cargo clippy
@@ -63,3 +67,13 @@ jobs:
           WHISPER_DONT_GENERATE_BINDINGS: 1
           MACOSX_DEPLOYMENT_TARGET: "10.15"
         run: cargo build --features transcribe
+      # The second listener for both kinds of Mac, as the release bundles it.
+      # It starts, and says so when its model isn't there.
+      - name: The second listener
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "10.15"
+        run: |
+          node scripts/build-hear.mjs
+          lipo -info src-tauri/binaries/platter-hear-universal-apple-darwin
+          echo '{"model":"none.gguf","threads":1,"gpu":false,"pieces":[],"samples":0}' | src-tauri/binaries/platter-hear-universal-apple-darwin | tee said.txt
+          grep -q '^{"failed":' said.txt

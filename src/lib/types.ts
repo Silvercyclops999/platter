@@ -1192,6 +1192,8 @@ export interface Settings {
   transcribeLyrics: boolean;
   /** The speech model transcription uses (this device only). Null: the default for this computer (Turbo on a graphics card, else Small). */
   transcribeModel: TranscribeModel | null;
+  /** A bigger model listens after it and says what the words are. */
+  transcribeTwice: boolean;
   /** Speech-model work on the graphics card when there's a usable one (this device only). */
   transcribeGpu: TranscribeGpu;
   /** How hard speech-model work may use the processor (this device only). */
@@ -1931,6 +1933,7 @@ export const DEFAULT_SETTINGS: Settings = {
   dragAndDrop: true,
   transcribeLyrics: true,
   transcribeModel: null,
+  transcribeTwice: true,
   transcribeGpu: "auto",
   transcribeProcessor: "light",
   transcribePauseBusy: true,

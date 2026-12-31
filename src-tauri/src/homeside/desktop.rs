@@ -841,6 +841,7 @@ impl Desktop {
             upgrades_ask: s.upgrades_ask,
             lyrics: Some(s.bridge_lyrics),
             lyrics_hours: s.bridge_lyrics_hours,
+            lyrics_twice: Some(s.transcribe_twice),
             utc_offset_s: crate::lidarr::waves::local_offset(&self.d.db, self.now_s()),
             lrclib: s.lyrics_lrclib,
             lidarr: Some(s.bridge_lidarr),

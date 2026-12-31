@@ -43,6 +43,8 @@ pub const HEARD_VOICE: i64 = 4;
 /// for the voice to be separated is noted as the second: it won't get better.
 pub const HEARD_MIX_PIECES: i64 = 5;
 pub const HEARD_BOTH_PIECES: i64 = 6;
+/// As above, with the words from the second listener ([`super::second`]).
+pub const HEARD_SECOND: i64 = 7;
 
 /// How good a way of hearing is, the best highest. The numbers above are
 /// in the order they came to be; the voice apart, even the older way, goes
@@ -63,9 +65,10 @@ pub fn quality(model: &str, heard: i64) -> (usize, i64) {
 }
 
 /// How well a computer hears songs now with its model, with the voice
-/// apart or not.
-pub fn heard_now(kind: super::ModelKind, voice: bool) -> i64 {
+/// apart or not, and then with the second listener or not.
+pub fn heard_now(kind: super::ModelKind, voice: bool, second: bool) -> i64 {
     match (voice, kind.mix_in_pieces()) {
+        (true, _) if second => HEARD_SECOND,
         (true, _) => HEARD_BOTH_PIECES,
         (false, true) => HEARD_MIX_PIECES,
         (false, false) => HEARD_MIX,

@@ -1505,6 +1505,13 @@ pub fn run() {
                         separator: transcription.clone(),
                         models: tr::model::ModelStore::new(data_dir.join("models"), tr::voice::catalogue(), tr::model::os_free_space()),
                     }),
+                    second: cfg!(feature = "transcribe").then(|| tr::SecondDeps {
+                        ear: {
+                            let p = pacer.clone();
+                            Arc::new(tr::second::Program::here(Arc::new(move || p.light())))
+                        },
+                        models: tr::model::ModelStore::new(data_dir.join("models"), tr::second::catalogue(), tr::model::os_free_space()),
+                    }),
                     setup: None,
                 });
                 // Song analysis for Automix: at idle, with the same busy check.
@@ -1526,6 +1533,7 @@ pub fn run() {
                     });
                     app.manage(analyzer);
                 }
+                transcriber.set_second(initial.transcribe_twice);
                 transcriber.set_options(initial.transcribe_lyrics, initial.transcribe_model);
                 // A paired Bridge doing Lyrics for every song: the background batch waits.
                 transcriber.set_defer(Arc::new(move || bridge_for_lyrics.lyrics_takes_over()));
