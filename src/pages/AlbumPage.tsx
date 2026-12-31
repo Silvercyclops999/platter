@@ -397,6 +397,7 @@ function CatalogueAlbumView({ rgid }: { rgid: string }) {
   const guest = useIsGuest();
   const album = data?.album;
   useArtTint(null, album?.thumb ?? undefined);
+  usePageBar(album?.title);
   const { header, column, step, compact } = useTitleStep(album?.title);
   const owned = album?.libraryAlbumId;
   useEffect(() => {
@@ -412,6 +413,9 @@ function CatalogueAlbumView({ rgid }: { rgid: string }) {
     else if (data.album.artistMbid) nav.go({ name: "catalogueArtist", mbid: data.album.artistMbid });
   };
   const discs = new Set(data?.tracks.map((t) => t.disc ?? 1)).size > 1;
+  // Get is the one thing to do here: the wish list steps aside, and the shops wait under the songs.
+  const getFirst = lidarrReady && !album?.refusal;
+  const stores = data && <StoreLinks links={data.links} title={data.album.title} />;
   return (
     <div className="detail cat-page">
       <header ref={header} className={`detail-header ${compact ? "detail-header--compact" : ""}`}>
@@ -446,7 +450,7 @@ function CatalogueAlbumView({ rgid }: { rgid: string }) {
       <div className="detail-body">
         <div className="action-row cat-actions">
           {album && <CatalogueAction album={album} lidarrReady={lidarrReady} artistLibraryId={data?.artistLibraryId} onChanged={reload} size="md" />}
-          {album && <MissingButton album={album} onChanged={reload} />}
+          {album && (!getFirst || album.inMissing) && <MissingButton album={album} onChanged={reload} />}
           <IconButton
             label={`More options for ${album?.title ?? "album"}`}
             size="lg"
@@ -471,7 +475,7 @@ function CatalogueAlbumView({ rgid }: { rgid: string }) {
           {album && !lidarrReady && lidarrSays && !guest && !album.refusal && <span className="cat-actions__note">{lidarrSays}</span>}
         </div>
         {album?.refusal && <p className="cat-actions__note">{album.refusal}</p>}
-        {data && <StoreLinks links={data.links} title={data.album.title} />}
+        {!getFirst && stores}
         {data ? (
           data.tracks.length > 0 ? (
             <ol className="cat-tracks" aria-label={`${data.album.title} songs, ${NOT_IN_LIBRARY.toLowerCase()}`}>
@@ -496,6 +500,7 @@ function CatalogueAlbumView({ rgid }: { rgid: string }) {
             ))}
           </TrackList>
         )}
+        {getFirst && stores}
         {data && <AlbumFooter released={data.released} studio={data.label} year={data.album.year} />}
       </div>
     </div>

@@ -229,11 +229,12 @@ describe("every page can be reached", () => {
     await waitFor(() => expect(route()).toMatchObject({ name: "help", slug: "getting-started" }));
   });
 
-  it("from an artist: radio, eras, the discography, Appears on and Fans also like", async () => {
+  it("from an artist: their menu, eras, the discography, Appears on and Fans also like", async () => {
     render(<PhoneShell />);
     act(() => useRouter.getState().navigate({ name: "artist", id: "190" }));
-    await opens("artist", "Vesper Lowe radio", { name: "radio", seed: "artist:190" });
-    act(() => useRouter.getState().navigate({ name: "artist", id: "190" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More for Vesper Lowe" }, SLOW));
+    expect(usePhoneUi.getState().sheets.slice(-1)[0]).toMatchObject({ kind: "artist", artist: { id: "190", title: "Vesper Lowe" } });
+    act(() => phone.closeSheets());
     const eras = await screen.findByRole("region", { name: "Eras" }, SLOW);
     fireEvent.click(within(eras).getAllByRole("button")[0]);
     await waitFor(() => expect(route().name).toBe("era"));

@@ -207,12 +207,20 @@ describe("dragging rows", () => {
 });
 
 describe("reordering a playlist on the phone", () => {
-  it("Edit shows each song's handle; a drag moves it at once and tells the server where", async () => {
+  /** The page's own three dots offer Change the order; the sheet itself is drawn by the shell. */
+  async function changeOrder() {
+    fireEvent.click((await screen.findAllByRole("button", { name: /^More for / }, { timeout: 6000 }))[0]);
+    const sheet = usePhoneUi.getState().sheets.slice(-1)[0];
+    if (sheet?.kind !== "playlist" || !sheet.onReorder) throw new Error("no Change the order");
+    act(() => (phone.closeSheets(), sheet.onReorder!()));
+  }
+
+  it("Change the order shows each song's handle; a drag moves it at once and tells the server where", async () => {
     const page = await backend.playlistPage("500");
     const move = vi.spyOn(backend, "playlistMove").mockResolvedValue(undefined);
     render(<PhonePlaylist id="500" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }, { timeout: 6000 }));
-    const list = screen.getByRole("list", { name: "Songs, in Edit" });
+    await changeOrder();
+    const list = screen.getByRole("list", { name: "Songs, to put in order" });
     const handle = within(list).getByRole("button", { name: `Move ${page.tracks[0].title}` });
     down(handle, 300, 100);
     moveTo(handle, 300, 230);
@@ -220,20 +228,23 @@ describe("reordering a playlist on the phone", () => {
     expect(move).toHaveBeenCalledWith("500", [page.itemIds[0]], page.itemIds[2]);
     const titles = within(list).getAllByRole("button", { name: /^Move / }).map((b) => b.getAttribute("aria-label"));
     expect(titles.slice(0, 3)).toEqual([`Move ${page.tracks[1].title}`, `Move ${page.tracks[2].title}`, `Move ${page.tracks[0].title}`]);
-    // Done: the songs play on tap again.
+    // The songs have the page to themselves until Done; then they play on tap again, and focus is back on the menu.
+    expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
+    expect(screen.queryByRole("button", { name: /^Play / })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(screen.queryByRole("list", { name: "Songs, in Edit" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Songs, to put in order" })).toBeNull();
+    expect(screen.getByRole("button", { name: `More for ${page.playlist.title}` })).toHaveFocus();
   });
 
   it("a move the server refuses goes back, and says so", async () => {
     const page = await backend.playlistPage("500");
     vi.spyOn(backend, "playlistMove").mockRejectedValue({ kind: "network", message: "offline" });
     render(<PhonePlaylist id="500" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }, { timeout: 6000 }));
-    const list = screen.getByRole("list", { name: "Songs, in Edit" });
+    await changeOrder();
+    const list = screen.getByRole("list", { name: "Songs, to put in order" });
     fireEvent.keyDown(within(list).getByRole("button", { name: `Move ${page.tracks[0].title}` }), { key: "ArrowDown" });
     await waitFor(() => expect(useToasts.getState().toasts.map((t) => t.message).join(" ")).toMatch(/Couldn't move the song/));
-    const first = within(screen.getByRole("list", { name: "Songs, in Edit" })).getAllByRole("button", { name: /^Move / })[0];
+    const first = within(screen.getByRole("list", { name: "Songs, to put in order" })).getAllByRole("button", { name: /^Move / })[0];
     expect(first).toHaveAccessibleName(`Move ${page.tracks[0].title}`);
   });
 });
