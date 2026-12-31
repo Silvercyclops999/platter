@@ -211,6 +211,13 @@ fn push() {
     }
     send_state(&state);
     let key = state.cover_key.clone();
+    // The phone drops the cover once the state moves off it, so a cover sent
+    // before must be sent again when its song comes back.
+    with_now(|n| {
+        if n.cover_sent != key {
+            n.cover_sent = None;
+        }
+    });
     let wants_cover = with_now(|n| key.is_some() && n.cover_sent != key);
     if let (true, Some(key), Some(app)) = (wants_cover, key, APP.get()) {
         let art = app.state::<ArtCache>().inner().clone();
@@ -319,6 +326,15 @@ fn answer(text: &str) -> String {
     // watch send the press again.)
     if let Some(code) = req.button() {
         super::widgets::REMOTE.lock().press(code);
+        // A press that changed nothing sends no event: tell the watch
+        // anyway in a moment, so it doesn't keep its guess.
+        if APP.get().is_some() {
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                with_now(|n| n.pusher.reset());
+                push();
+            });
+        }
         return w::NOTHING.to_string();
     }
     let Some(app) = APP.get().cloned() else { return w::error(w::STARTING) };
