@@ -318,5 +318,5 @@ async fn correction_applies_and_ab_bypasses_it() {
     let bypassed = play(&mut r, t.clone()).await;
     assert!((peak(&bypassed) - peak(&plain)).abs() < 1e-3);
     r.engine.set_correction_bypass(false);
-    assert_eq!(r.engine.dsp(), with);
+    assert_eq!(r.engine.dsp().correction, with.correction);
 }

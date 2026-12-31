@@ -195,6 +195,8 @@ struct Segment {
     lg_step: f32,
     /// Highest level this track reaches after its target gain.
     peak: f32,
+    /// A gain (and peak) waiting for the chain's correction swap.
+    held: Option<(f32, f32)>,
     /// Whether to crossfade into the next track has been decided.
     xf_decided: bool,
     /// The Automix blend into the next segment (by its key).
@@ -206,6 +208,17 @@ struct Segment {
     bl_decided: bool,
     /// Decoding stopped before the end of the track (reported with its end).
     early: Option<AppError>,
+}
+
+/// How a leveling gain change reaches songs already playing.
+#[derive(Clone, Copy)]
+enum Change {
+    /// Over the setting ramp.
+    Ramp,
+    /// At the bottom of the chain's dip for a correction swap.
+    AtSwap,
+    /// At once (nothing is playing).
+    Now,
 }
 
 /// Most samples an A-B loop keeps for gapless replay (about a minute of
@@ -278,6 +291,7 @@ impl Segment {
             lg_target: 1.0,
             lg_step: 0.0,
             peak: dsp::UNKNOWN_PEAK,
+            held: None,
             xf_decided: false,
             blend: None,
             blend_kit: None,
@@ -288,6 +302,7 @@ impl Segment {
 
     /// Sets the leveling gain: at once, or ramped over `frames`.
     fn set_gain(&mut self, g: f32, peak: f32, frames: usize) {
+        self.held = None;
         self.lg_target = g;
         self.peak = peak;
         if frames == 0 || self.lg == g {
@@ -557,6 +572,8 @@ struct Mix {
     album_ctx: Option<String>,
     /// Loudest the EQ curve gets (linear), for the limiter's skip test.
     eq_max: f32,
+    /// Segments hold a gain for the chain's correction swap.
+    holding_gains: bool,
     /// The settings asked for; `dsp` is what runs (nothing while
     /// bit-perfect, no correction during an A/B comparison).
     user_dsp: DspSettings,
@@ -647,6 +664,7 @@ impl Mix {
         if self.corr_bypass {
             d.correction = None;
         }
+        d.boost_db = dsp::boost_db(&d, self.format.sample_rate);
         d
     }
 
@@ -656,20 +674,37 @@ impl Mix {
         let s = self.effective_dsp();
         let old = self.dsp;
         self.dsp = s;
-        if old.leveling != s.leveling || old.preamp_db != s.preamp_db {
-            self.update_gains(true);
-        }
         let live = live_ok && self.output_open && self.playing;
+        let corr_changes = old.correction != s.correction || self.chain.correction() != s.correction;
+        let lim_changes = old.limiter != s.limiter;
+        if old.leveling != s.leveling
+            || old.level != s.level
+            || lim_changes
+            || old.preamp_db != s.preamp_db
+            || old.boost_db != s.boost_db
+            || old.correction.map(|c| c.preamp_db) != s.correction.map(|c| c.preamp_db)
+        {
+            // A correction coming or going changes the gain that makes up
+            // for its preamp, and the limiter switching changes how far Loud
+            // may go: both wait for the swap at the bottom of the chain's
+            // dip, so the level never jumps and nothing clips meanwhile.
+            let hold = (corr_changes || lim_changes || self.chain.swap_pending()) && live && !self.segments.is_empty();
+            self.holding_gains = hold;
+            self.update_gains(true, if hold { Change::AtSwap } else if live { Change::Ramp } else { Change::Now });
+        }
         if old.eq != s.eq {
             let target = s.eq.unwrap_or([0.0; dsp::EQ_BANDS]);
             let ramp = if live { self.chain.ramp_frames() } else { 0 };
             self.chain.eq.set_target(target, ramp);
         }
-        if old.correction != s.correction || self.chain.correction() != s.correction {
+        if corr_changes {
             self.chain.set_correction(s.correction, live && !self.segments.is_empty());
         }
         if old.limiter != s.limiter {
             self.chain.set_limiter(s.limiter, live && !self.segments.is_empty());
+        }
+        if !self.chain.swap_pending() {
+            self.take_held_gains();
         }
         self.refresh_eq_max(Some(old));
     }
@@ -707,7 +742,7 @@ impl Mix {
     /// Recomputes leveling gains: on every segment (a setting changed;
     /// audible ones ramp), or only on those not audible yet (the context
     /// changed, which applies from the next track).
-    fn update_gains(&mut self, all: bool) {
+    fn update_gains(&mut self, all: bool, change: Change) {
         let ramp = self.chain.ramp_frames();
         let dsp = self.dsp;
         let ctx = self.album_ctx.as_deref();
@@ -718,7 +753,22 @@ impl Mix {
             }
             let album = ctx.is_some_and(|c| c == s.track.album_id);
             let (g, peak) = level_gain(s.audio.as_ref(), &dsp, album);
-            s.set_gain(g, peak, if s.started { ramp } else { 0 });
+            match change {
+                Change::AtSwap if s.started => s.held = Some((g, peak)),
+                Change::Ramp if s.started => s.set_gain(g, peak, ramp),
+                _ => s.set_gain(g, peak, 0),
+            }
+        }
+    }
+
+    /// Gains held for a correction swap: they apply now, at the bottom of
+    /// the dip.
+    fn take_held_gains(&mut self) {
+        let fading = self.fading.as_mut().map(|f| &mut f.seg);
+        for s in self.segments.iter_mut().chain(fading) {
+            if let Some((g, peak)) = s.held.take() {
+                s.set_gain(g, peak, 0);
+            }
         }
     }
 
@@ -1235,6 +1285,7 @@ impl Mix {
         let ramp = (self.format.sample_rate as usize * ESTIMATE_GLIDE_MS / 1000).max(self.chain.ramp_frames());
         let dsp = self.dsp;
         let ctx = self.album_ctx.clone();
+        let holding = self.holding_gains;
         let Some(s) = self.seg_mut(key) else { return };
         // An estimate from the song's opening outlives data that still knows nothing.
         let info = info.map(|mut i| {
@@ -1254,7 +1305,12 @@ impl Mix {
                 level_source(i)
             );
         }
-        s.set_gain(g, peak, if s.started { ramp } else { 0 });
+        if holding && s.started {
+            // Waits for the chain's switch like the other gains.
+            s.held = Some((g, peak));
+        } else {
+            s.set_gain(g, peak, if s.started { ramp } else { 0 });
+        }
     }
 
     /// A first play of a song nothing is known about: its loudness over the
@@ -1265,6 +1321,7 @@ impl Mix {
         let glide = self.format.sample_rate as usize * ESTIMATE_GLIDE_MS / 1000;
         let dsp = self.dsp;
         let ctx = self.album_ctx.clone();
+        let holding = self.holding_gains;
         let Some(s) = self.seg_mut(key) else { return };
         let Some(mut info) = s.audio else { return };
         if !info.knows_nothing() {
@@ -1280,7 +1337,11 @@ impl Mix {
             20.0 * g.max(1e-6).log10(),
             if s.started { " (gliding there)" } else { "" }
         );
-        s.set_gain(g, peak, if s.started { glide } else { 0 });
+        if holding && s.started {
+            s.held = Some((g, peak));
+        } else {
+            s.set_gain(g, peak, if s.started { glide } else { 0 });
+        }
     }
 
     /// Measured silence for a segment (output frames).
@@ -1472,6 +1533,10 @@ impl Renderer for Core {
                 m.chain.flush(o);
             } else {
                 m.chain.process(o, quiet);
+                if m.holding_gains && !m.chain.swap_pending() {
+                    m.holding_gains = false;
+                    m.take_held_gains();
+                }
             }
             // After the sound settings, before the pause ramp and volume:
             // a read-only copy, so the picture keeps its size at any volume.
@@ -1613,6 +1678,7 @@ impl Engine {
                 fading: None,
                 album_ctx: None,
                 eq_max: 1.0,
+                holding_gains: false,
                 user_dsp: DspSettings::default(),
                 bit_perfect: false,
                 corr_bypass: false,
@@ -1813,7 +1879,7 @@ impl Engine {
         let mut m = self.core().mix.lock();
         if m.album_ctx != album_id {
             m.album_ctx = album_id;
-            m.update_gains(false);
+            m.update_gains(false, Change::Ramp);
         }
     }
 

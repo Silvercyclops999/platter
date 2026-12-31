@@ -127,8 +127,8 @@ export function phoneRows(s: Settings | null): RowDef[] {
       key: "phoneMobileQuality",
       section: "Downloads and devices",
       group: GROUP,
-      title: "Stream quality on mobile data",
-      description: "Automatic keeps lossless files under 1.5 Mbps, else 320 kbps. This device only.",
+      title: "Stream quality away from home",
+      description: "On mobile data or someone else's Wi-Fi. Automatic plays CD-quality lossless files as they are and bigger ones at 320 kbps. This device only.",
       control: (ids) =>
         s ? (
           <Select value={s.phoneMobileQuality} options={MOBILE_QUALITY} onChange={(v) => updateSettings({ phoneMobileQuality: v })} labelledBy={ids.title} describedBy={ids.desc} />

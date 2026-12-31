@@ -17,6 +17,7 @@ import { usePlayer } from "../stores/player";
 import { nav } from "../stores/router";
 import { useSettings } from "../stores/settings";
 import { closeSignal, loadSignal, openSignal, useSignal } from "../stores/signalPath";
+import { usePhoneForm } from "../phone/form";
 import { streamQuality } from "./streamQuality";
 import "./signal-path.css";
 
@@ -141,8 +142,9 @@ export function useStreamLabel(): string | null {
   // quality below the setting for a while.
   const kbps = useSignal((s) => (s.path?.source?.transcoded ? s.path.source.bitrate : null));
   const remote = usePlayer((s) => !!s.remote);
+  const phone = usePhoneForm((s) => s.phone);
   if (track && kbps && !remote) return `MP3 ${kbps}`;
-  return track ? streamQuality(track, connection, settings) : null;
+  return track ? streamQuality(track, connection, settings, phone) : null;
 }
 
 /** Player bar: the playing song's format; opens the signal path. */

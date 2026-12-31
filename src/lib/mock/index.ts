@@ -2881,6 +2881,7 @@ export class MockBackend implements Backend {
       automixWhere: d.automixWhere,
       automixStyle: d.automixStyle,
       leveling: d.leveling,
+      loudnessLevel: d.loudnessLevel,
       preampDb: d.preampDb,
       limiter: d.limiter,
       eqEnabled: d.eqEnabled,
@@ -3435,7 +3436,9 @@ export class MockBackend implements Backend {
       const exact = hifi.modelMatch(name);
       const words = name.replace(/\(\d\)|\b(bluetooth|stereo|headphones)\b|[()]/gi, " ").trim();
       const near = words ? hifi.search(words.split(/\s+/)[0]).filter((h) => h.path !== exact?.path) : [];
-      return { outputName: name, matches: [...(exact ? [exact] : []), ...near].slice(0, 5) };
+      const family = name.replace(/^.*?'s /, "").replace(/^apple /i, "").trim().toLowerCase();
+      const unmeasured = family === "airpods pro" ? "AirPods Pro 3" : null;
+      return { outputName: name, matches: [...(exact ? [exact] : []), ...near].slice(0, 5), unmeasured };
     });
   }
   headphoneSearch(query: string) {

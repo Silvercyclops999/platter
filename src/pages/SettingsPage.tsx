@@ -359,6 +359,11 @@ const LEVELING = [
   { value: "album", label: "Album" },
   { value: "off", label: "Off" },
 ] as const satisfies SelectOption<Settings["leveling"]>[];
+const LOUDNESS = [
+  { value: "quiet", label: "Quiet" },
+  { value: "normal", label: "Normal" },
+  { value: "loud", label: "Loud" },
+] as const satisfies SelectOption<Settings["loudnessLevel"]>[];
 
 /** Where the app lives while its window is closed. */
 const TRAY = platform === "mac" ? "menu bar" : "tray";
@@ -2755,6 +2760,16 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       description: "Plays songs at a similar volume. Smart keeps an album's own dynamics.",
       more: "Plays songs at a similar volume by turning each one up or down, never by squashing it. It uses your server's loudness analysis and each song's own loudness, which Platter also measures as songs play when the server has none. Smart keeps an album's own dynamics while you play it in order and levels each song otherwise.",
       control: (ids) => select(s, (x) => x.leveling, LEVELING, ids, (v) => updateSettings({ leveling: v })),
+    },
+    {
+      key: "loudnessLevel",
+      section: "Playback and sound",
+      group: "Sound",
+      title: "How loud songs play",
+      description: "Normal is about as loud as other music apps. Loud is for the car and noisy places. This device only.",
+      more: "Normal brings songs to about the same loudness as other music apps and turns a quiet song up only as far as its loudest moment allows, so nothing is squashed or distorted. Loud goes a few steps further: quiet songs are turned up more and their very loudest moments are held back a little. Quiet leaves more room for soft passages. Headphone correction and the equalizer make the room they need song by song, so they don't turn everything down. This device only.",
+      note: s?.leveling === "off" ? "Turn on Level loudness between songs to use this." : undefined,
+      control: (ids) => select(s, (x) => x.loudnessLevel ?? "normal", LOUDNESS, ids, (v) => updateSettings({ loudnessLevel: v })),
     },
     {
       key: "preampDb",
