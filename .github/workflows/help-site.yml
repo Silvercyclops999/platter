@@ -1,11 +1,12 @@
 name: help-site
 
 # Builds the public help pages from docs/help (the same Markdown the app
-# bundles) and publishes them with GitHub Pages. Fails on a broken link.
+# bundles) and the listening session join page (src/join, under /join/), and
+# publishes them with GitHub Pages. Fails on a broken link.
 on:
   push:
     branches: [main]
-    paths: ['docs/help/**', 'src/help/**', 'scripts/build-help-site.ts', '.github/workflows/help-site.yml']
+    paths: ['docs/help/**', 'src/help/**', 'src/join/**', 'src/design/tokens.css', 'vite.join.config.ts', 'scripts/build-help-site.ts', '.github/workflows/help-site.yml']
   workflow_dispatch:
 
 permissions:
@@ -26,6 +27,8 @@ jobs:
         with:
           node-version: 22
       - run: node --experimental-strip-types scripts/build-help-site.ts site
+      - run: npm ci
+      - run: npx vite build --config vite.join.config.ts --outDir site/join
       - run: node scripts/check-bundle.mjs site
       - uses: actions/upload-pages-artifact@v3
         with:

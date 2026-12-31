@@ -1758,3 +1758,70 @@ async fn sixteen_people_fit_and_the_seventeenth_is_turned_away() {
     let st = pages[MAX_GUESTS - 1].next(|m| if let Msg::State(st) = m { Some(st) } else { None }).await;
     assert_eq!(st.ppl.len(), MAX_GUESTS + 1);
 }
+
+// ---- the join page speaks the same (src/join/protocol.ts) ---------------------------
+// The page's test (src/test/join-protocol.test.ts) opens what this side sealed;
+// this one opens what the page sealed. Fixed keys, so both can be checked.
+
+const PAGE_SECRET: [u8; 32] = {
+    let mut s = [0u8; 32];
+    let mut i = 0;
+    while i < 32 {
+        s[i] = i as u8 + 1;
+        i += 1;
+    }
+    s
+};
+const PAGE_SEALED: &str = "1.AAECAwQFBgcICQoLR7KivRQijvVb0wkha84pT9WqDaZnxAdbXSA5Tdo1eOYwzFDNUIX_JCMd40aAlKzWgqduWD5sPqotJVcDHM7jp4Zui-Hgknl6Xfi-p2Pe7dgqtsHtyJCIH4pz89cGSN0USQMC54VFeFxqcD3yUTGUIlaiRhRgvOgI";
+const PAGE_X25519_PUBLIC: &str = "u1D_noKldM-_gg6X9g-5wUPsdBXPUU-M_Zjv9Z4FlhQ";
+
+fn page_guest_secret() -> [u8; 32] {
+    std::array::from_fn(|i| ((i * 7 + 3) & 255) as u8)
+}
+
+#[test]
+fn what_the_join_page_seals_opens_here() {
+    let ch = Channel::new(&PAGE_SECRET, "invite up");
+    assert_eq!(ch.topic, "37225933683c695694af276fab7bab6367d30117");
+    let env = seal::open(&ch, PAGE_SEALED, 4102444800000 - 60_000, None).unwrap();
+    assert_eq!((env.r, env.f.as_str(), env.c), (Sender::Guest, "webnonce", 7));
+    assert_eq!(env.m, Msg::Hi { n: "webnonce".into(), x: "AAAA".into(), name: "Robin".into() });
+    // The page's X25519 key from its secret is the same here.
+    let p = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(page_guest_secret()));
+    assert_eq!(seal::b64(p.as_bytes()), PAGE_X25519_PUBLIC);
+}
+
+/// Prints what the page's test opens (run with --nocapture to refresh it).
+#[test]
+fn what_this_side_seals_for_the_join_page() {
+    let seed: Vec<u8> = (0u8..32).map(|i| 100 + i).collect();
+    let guest_pub = seal::unb64(PAGE_X25519_PUBLIC).unwrap();
+    let (host_pub, key) = seal::web_host_with(&seed, &guest_pub, [9; 32]).unwrap();
+    let welcome = Welcome { id: "0011223344556677".into(), g: seal::b64(&[5; 32]), b: seal::b64(&[6; 32]), e: 0, host: Person { id: "host".into(), name: "Sam".into(), av: None, rm: false }, srv: "abc".into() };
+    let sealed = seal::seal_with(&key, &welcome_aad("n1"), &serde_json::to_vec(&welcome).unwrap()).unwrap();
+    let bcast = Channel::new(&[6; 32], "broadcast");
+    let (_, _, tag) = guest_channels(&[5; 32]);
+    let st = State {
+        srv: "abc".into(),
+        t: Some("a".into()),
+        ts: Some(Song { n: Some("Night Drive".into()), a: Some("The Band".into()), d: 200_000, ..Default::default() }),
+        tby: None,
+        p: 30_000,
+        d: 200_000,
+        pl: true,
+        q: vec![Queued { k: "b".into(), by: Some("0011223344556677".into()), s: None }],
+        ctl: true,
+        ppl: vec![Person { id: "host".into(), name: "Sam".into(), av: None, rm: false }],
+        at: 1_700_000_000_000,
+    };
+    let env = Envelope { r: Sender::Host, f: "host".into(), c: 3, x: 4102444800000, m: Msg::State(st) };
+    let state = seal::seal(&bcast, &env, &[[1; 32], tag]).unwrap();
+    let found = Envelope { r: Sender::Host, f: "host".into(), c: 4, x: 4102444800000, m: Msg::Found { q: "ni".into(), r: vec![wire::Hit { k: "a".into(), s: Song { n: Some("Night Drive".into()), a: Some("The Band".into()), d: 200_000, ..Default::default() } }] } };
+    let found = seal::seal(&guest_channels(&[5; 32]).1, &found, &[]).unwrap();
+    let cmd = serde_json::to_string(&Msg::Cmd(Op::Add { ids: vec!["a".into()], songs: vec![Song { n: Some("x".into()), ..Default::default() }] })).unwrap();
+    println!("HOST_PUBLIC={}\nWELCOME={sealed}\nSTATE={state}\nFOUND={found}\nCMD={cmd}\nKEY={}", seal::b64(&host_pub), seal::b64(&key));
+    // The page's own key agreement takes the same key.
+    let mut g = page_guest_secret();
+    let shared = x25519_dalek::StaticSecret::from(std::mem::take(&mut g)).diffie_hellman(&x25519_dalek::PublicKey::from(host_pub));
+    assert_eq!(seal::derive(&[seed.as_slice(), shared.as_bytes()].concat(), "web join"), key);
+}

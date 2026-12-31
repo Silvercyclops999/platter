@@ -346,8 +346,13 @@ pub fn web_guest_finish(state: WebGuest, invite_secret: &[u8], host_pub: &[u8]) 
 
 /// The host's answer to a web guest's key, and the key both now share.
 pub fn web_host(invite_secret: &[u8], guest_pub: &[u8]) -> AppResult<([u8; 32], [u8; 32])> {
+    web_host_with(invite_secret, guest_pub, random32())
+}
+
+/// [`web_host`] with the host's secret key given (the cross-language test).
+pub(crate) fn web_host_with(invite_secret: &[u8], guest_pub: &[u8], host_secret: [u8; 32]) -> AppResult<([u8; 32], [u8; 32])> {
     let guest: [u8; 32] = guest_pub.try_into().map_err(|_| AppError::Invalid("bad join message".into()))?;
-    let s = x25519_dalek::StaticSecret::from(random32());
+    let s = x25519_dalek::StaticSecret::from(host_secret);
     let mine = x25519_dalek::PublicKey::from(&s).to_bytes();
     let shared = s.diffie_hellman(&x25519_dalek::PublicKey::from(guest));
     if !shared.was_contributory() {
