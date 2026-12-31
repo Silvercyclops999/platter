@@ -183,7 +183,7 @@ async fn until(rx: &mut UnboundedReceiver<EngineEvent>, stop: impl Fn(&EngineEve
 }
 
 fn drained(e: &EngineEvent) -> bool {
-    matches!(e, EngineEvent::Drained)
+    matches!(e, EngineEvent::Drained { .. })
 }
 
 /// Every sound setting on, loud, plus a volume well under full.

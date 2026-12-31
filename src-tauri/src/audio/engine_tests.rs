@@ -130,7 +130,7 @@ async fn collect_until(
 }
 
 fn is_drained(e: &EngineEvent) -> bool {
-    matches!(e, EngineEvent::Drained)
+    matches!(e, EngineEvent::Drained { .. })
 }
 
 fn assert_same(got: &[f32], want: &[f32]) {
@@ -165,7 +165,7 @@ async fn gapless_back_to_back_is_sample_exact() {
         .filter_map(|e| match e {
             EngineEvent::Started { key, .. } => Some(format!("start{key}")),
             EngineEvent::Ended { key, .. } => Some(format!("end{key}")),
-            EngineEvent::Drained => Some("drained".into()),
+            EngineEvent::Drained { .. } => Some("drained".into()),
             _ => None,
         })
         .collect();
@@ -188,6 +188,27 @@ async fn gapless_back_to_back_is_sample_exact() {
         })
         .collect();
     assert_eq!(listened, vec![1003, 681]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn running_dry_says_which_songs_came_before_it() {
+    // The player may read a "nothing left" after it has started another
+    // song. The keys tell the two apart: songs that played before it are
+    // below the mark, a song loaded after it isn't.
+    let mut r = rig().await;
+    let a = wav_tone(RATE, 2, 4_000, 440.0, 0.5);
+    r.server.add("/t/a", Route { body: a.clone(), ..Default::default() });
+    r.server.add("/t/b", Route { body: a, ..Default::default() });
+    let key = r.engine.load(t("a"), "ia".into(), 0, true).unwrap();
+    let next_key = r.engine.set_next(Some((t("b"), "ib".into())), key).unwrap();
+    let ev = collect_until(&mut r.events, is_drained, Duration::from_secs(20)).await;
+    let Some(EngineEvent::Drained { keys_before }) = ev.last() else { panic!("{ev:?}") };
+    assert!(key < *keys_before && next_key < *keys_before, "{key} {next_key} {keys_before}");
+    let later = r.engine.load(t("a"), "ia2".into(), 0, true).unwrap();
+    assert!(later >= *keys_before, "{later} {keys_before}");
+    let ev = collect_until(&mut r.events, is_drained, Duration::from_secs(20)).await;
+    let Some(EngineEvent::Drained { keys_before: again }) = ev.last() else { panic!("{ev:?}") };
+    assert!(later < *again);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

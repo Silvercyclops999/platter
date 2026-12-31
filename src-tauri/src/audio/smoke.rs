@@ -95,7 +95,7 @@ async fn engine_plays_two_generated_tracks_gaplessly_on_the_default_device() {
     let started = std::time::Instant::now();
     loop {
         match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-            Ok(Some(EngineEvent::Drained)) => break,
+            Ok(Some(EngineEvent::Drained { .. })) => break,
             Ok(Some(e)) => println!("{:>6} ms  {e:?}", started.elapsed().as_millis()),
             other => panic!("unexpected: {other:?}"),
         }

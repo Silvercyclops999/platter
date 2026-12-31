@@ -3033,9 +3033,11 @@ impl Actor {
                 }
                 return;
             }
-            EngineEvent::Drained => {
-                // Stale if something has been loaded since.
-                if self.cur_key.is_none() || self.engine.position().is_some() {
+            EngineEvent::Drained { keys_before } => {
+                // Stale if something has been loaded since: a song started
+                // after it was sent (and maybe already failed, so the engine
+                // is empty again) isn't the one that ran dry.
+                if self.cur_key.is_none_or(|k| k >= keys_before) || self.engine.position().is_some() {
                     return;
                 }
                 self.continue_after_gap();

@@ -104,8 +104,10 @@ pub enum EngineEvent {
     /// The track could not be played (after the transcode fallback).
     /// `at_ms` is where it was meant to start.
     Failed { key: u64, tag: String, track_id: String, error: AppError, at_ms: u64 },
-    /// Nothing left to play.
-    Drained,
+    /// Nothing left to play. Every key below `keys_before` had been given
+    /// out by then: a segment with a key from later was loaded after this
+    /// was sent.
+    Drained { keys_before: u64 },
     /// Output underran while playing (true) / recovered (false).
     Buffering(bool),
     /// The output device went away; the engine has paused. `fell_back_from`
@@ -561,6 +563,9 @@ struct Mix {
     /// before an underrun and back in after, instead of cutting.
     starve_gain: f32,
     drained_sent: bool,
+    /// The key the next segment gets. Given out under the mix lock, so a
+    /// `Drained` sent before a load always carries a lower value than its key.
+    next_key: u64,
     handoff: Option<Handoff>,
     /// Crossfade, leveling, EQ and limiter settings.
     dsp: DspSettings,
@@ -590,6 +595,12 @@ struct Mix {
 }
 
 impl Mix {
+    fn alloc_key(&mut self) -> u64 {
+        let key = self.next_key;
+        self.next_key += 1;
+        key
+    }
+
     fn ch(&self) -> usize {
         self.format.channels as usize
     }
@@ -1510,7 +1521,7 @@ impl Renderer for Core {
                     Fetch::Empty => {
                         if m.next.is_none() && !m.drained_sent {
                             m.drained_sent = true;
-                            events.push(EngineEvent::Drained);
+                            events.push(EngineEvent::Drained { keys_before: m.next_key });
                         }
                         break;
                     }
@@ -1644,7 +1655,6 @@ pub struct EnginePosition {
 pub struct Engine {
     env: Arc<Env>,
     output: GuardedOutput,
-    next_key: AtomicU64,
     /// The output stream is held still while nothing plays.
     output_idle: AtomicBool,
 }
@@ -1672,6 +1682,7 @@ impl Engine {
                 refill: false,
                 starve_gain: 1.0,
                 drained_sent: true,
+                next_key: 1,
                 handoff: None,
                 dsp: DspSettings::default(),
                 chain: Chain::new(48_000, 2),
@@ -1705,7 +1716,6 @@ impl Engine {
             Self {
                 env,
                 output: GuardedOutput::new(deps.output, device_timeout),
-                next_key: AtomicU64::new(1),
                 output_idle: AtomicBool::new(false),
             },
             rx,
@@ -1989,9 +1999,6 @@ impl Engine {
         Ok(())
     }
 
-    fn alloc_key(&self) -> u64 {
-        self.next_key.fetch_add(1, Ordering::SeqCst)
-    }
 
     /// Flushes everything and starts `track` at `start_ms`. Returns the key.
     pub fn load(&self, track: Track, tag: String, start_ms: u64, play: bool) -> AppResult<u64> {
@@ -2002,10 +2009,11 @@ impl Engine {
                 return Err(e);
             }
         }
-        let key = self.alloc_key();
+        let key;
         let ctl;
         {
             let mut m = self.core().mix.lock();
+            key = m.alloc_key();
             m.make_tail(&self.core().cfg);
             m.cancel_all();
             m.next = None;
@@ -2090,7 +2098,7 @@ impl Engine {
                         s.ctl.cancel.store(true, Ordering::SeqCst);
                     }
                     spawn = None;
-                    let key = self.alloc_key();
+                    let key = m.alloc_key();
                     m.next = Some(Pending { key, tag, track });
                     m.drained_sent = false;
                     result = Some(key);

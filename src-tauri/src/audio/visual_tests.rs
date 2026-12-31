@@ -90,7 +90,7 @@ async fn play(r: &mut Rig, t: Track) -> (Vec<f32>, Vec<Spectrum>) {
             frames.push(s);
         }
         match tokio::time::timeout(Duration::from_millis(15), r.events.recv()).await {
-            Ok(Some(EngineEvent::Drained)) => break,
+            Ok(Some(EngineEvent::Drained { .. })) => break,
             Ok(Some(_)) | Err(_) => {}
             Ok(None) => panic!("engine gone"),
         }
