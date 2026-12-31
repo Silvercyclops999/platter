@@ -431,8 +431,8 @@ enum Answer {
 }
 
 impl Separator for Helper {
-    fn vocals(&self, weights: &Path, song: &[f32], stop: Stop, progress: Progress) -> Result<Vec<f32>, VoiceError> {
-        let req = |lowest| Request::Separate { weights: weights.to_path_buf(), frames: song.len() / 2, lowest };
+    fn vocals(&self, weights: &Path, song: &[f32], threads: Option<usize>, stop: Stop, progress: Progress) -> Result<Vec<f32>, VoiceError> {
+        let req = |lowest| Request::Separate { weights: weights.to_path_buf(), threads, frames: song.len() / 2, lowest };
         // A crash while separating isn't the speech model's: transcription
         // stays on the card (the queue stops separating instead).
         match self.exchange(req, &song[..song.len() / 2 * 2], &stop, &progress, false, false) {

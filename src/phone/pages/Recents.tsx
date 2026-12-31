@@ -12,20 +12,24 @@ import type { RecentsEntry } from "../../lib/types";
 import { useLoad } from "../../lib/useLoad";
 import { entryKey, entryLines, groupByDay } from "../../pages/recents";
 import { player, usePlayer } from "../../stores/player";
-import { PageFailed, SongRow } from "./common";
+import { holdRef } from "../gestures";
+import { holdForRoute } from "../holdMenus";
+import { PageFailed, SongRow, itemInfo } from "./common";
 import { Empty, GhostRows, PageFrame } from "./kit";
 import { recentInfo } from "./You";
 
 function EntryRow({ e }: { e: RecentsEntry }) {
   const [open, setOpen] = useState(false);
   const info = recentInfo(e);
+  const about = e.item ? itemInfo(e.item) : null;
+  const hold = about ? holdForRoute(about.route, about) : undefined;
   const { title, sub } = entryLines(e);
   const ids = [...e.tracks].reverse().map((t) => t.id);
   const name = title ?? info.title;
   return (
     <li className="ph-recent">
       <div className="ph-x__row">
-        <button type="button" className="ph-row" onClick={info.open}>
+        <button type="button" ref={holdRef(hold)} className="ph-row" onClick={info.open}>
           {info.liked ? <LikedCover size={48} /> : <Art path={info.thumb} size={48} round={info.round} kind={info.round ? "artist" : "album"} monogram={info.round ? info.title : undefined} />}
           <span className="ph-row__text">
             <span className="ph-row__title">{name}</span>

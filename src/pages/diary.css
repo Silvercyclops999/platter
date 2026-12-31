@@ -8,7 +8,7 @@
 .diary-page { max-width: 980px; container-type: inline-size; }
 
 .diary-head { margin-bottom: var(--space-6); }
-.diary-head__eyebrow { margin: 0 0 var(--space-2); }
+.lg-eyebrow.diary-head__eyebrow { margin: 0 0 var(--space-2); }
 .diary-head .diary-head__title { margin: 0 0 var(--space-4); }
 .diary-page > .page-title { margin-left: 0; }
 .diary-page--embedded { padding-top: var(--space-4); }

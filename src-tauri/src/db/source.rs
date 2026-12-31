@@ -79,6 +79,13 @@ pub trait LibrarySource: Send + Sync {
     /// Total items of a kind (`X-Plex-Container-Size=0` → `totalSize`).
     async fn count(&self, section_id: &str, kind: ItemKind) -> AppResult<u64>;
 
+    /// Whether [`count`](Self::count) is exactly the number of ids
+    /// [`all_ids`](Self::all_ids) lists, so a matching count can stand in
+    /// for reading every id. False: always read them.
+    fn exact_counts(&self) -> bool {
+        false
+    }
+
     /// Paged lists (`/library/sections/{id}/all?type=8|9|10`). Albums must
     /// come back with `format`/`subformats`/`section` already mapped (use
     /// [`release_section`](super::release_section)).

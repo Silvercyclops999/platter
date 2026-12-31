@@ -32,6 +32,8 @@ struct Fake {
     said: Mutex<Option<Arc<Said>>>,
     /// Whether each run had plain word times.
     plain: Mutex<Vec<bool>>,
+    /// Processor threads each separation was given (None: the graphics card).
+    sep_threads: Mutex<Vec<Option<usize>>>,
 }
 
 impl Recognizer for Fake {
@@ -115,7 +117,8 @@ struct Launches {
 
 /// Each stereo frame's average for the "vocals"; 13 frames crash it.
 impl Separator for Fake {
-    fn vocals(&self, _: &Path, song: &[f32], stop: Stop, progress: Progress) -> Result<Vec<f32>, VoiceError> {
+    fn vocals(&self, _: &Path, song: &[f32], threads: Option<usize>, stop: Stop, progress: Progress) -> Result<Vec<f32>, VoiceError> {
+        self.sep_threads.lock().push(threads);
         if song.len() == 26 {
             panic!("the graphics card fell over");
         }
@@ -497,8 +500,11 @@ fn the_voice_is_separated_in_the_helper_and_comes_back() {
     let f = fx(Duration::from_secs(60));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let s = seen.clone();
-    let v = f.helper.vocals(Path::new("v.safetensors"), &[1.0, 3.0, 0.5, 0.5], never(), Arc::new(move |p| s.lock().push(p))).unwrap();
+    let v = f.helper.vocals(Path::new("v.safetensors"), &[1.0, 3.0, 0.5, 0.5], None, never(), Arc::new(move |p| s.lock().push(p))).unwrap();
     assert_eq!(v, vec![2.0, 0.5]);
+    // On the processor with this many threads.
+    f.helper.vocals(Path::new("v.safetensors"), &[1.0, 1.0], Some(4), never(), Arc::new(|_| {})).unwrap();
+    assert_eq!(*f.rec.sep_threads.lock(), vec![None, Some(4)]);
     assert_eq!(*seen.lock(), vec![Step::Percent(50)]);
     // The same helper transcribes next.
     assert!(run(&f.helper, &[1.0], never()).0.is_ok());
@@ -512,7 +518,7 @@ fn a_crash_while_separating_keeps_transcription_on_the_card() {
     let gpu = gpu_with_card();
     let helper = Helper::new(Arc::new(ThreadLaunch { rec, n: n.clone() }), Arc::new(|| false), Duration::from_secs(60)).with_gpu(gpu.clone());
     for _ in 0..CRASH_LIMIT {
-        assert_eq!(helper.vocals(Path::new("v"), &[0.0; 26], never(), Arc::new(|_| {})), Err(VoiceError::Crashed));
+        assert_eq!(helper.vocals(Path::new("v"), &[0.0; 26], None, never(), Arc::new(|_| {})), Err(VoiceError::Crashed));
     }
     assert!(gpu.active().is_some(), "the speech model keeps the card");
     assert!(!helper.crashed_too_often(), "and isn't blamed for it");
@@ -525,5 +531,5 @@ fn a_cancelled_separation_says_so() {
     let f = fx(Duration::from_secs(60));
     let stop = Stop::new();
     stop.give_way();
-    assert_eq!(f.helper.vocals(Path::new("v"), &[1.0, 1.0], stop, Arc::new(|_| {})), Err(VoiceError::Cancelled));
+    assert_eq!(f.helper.vocals(Path::new("v"), &[1.0, 1.0], None, stop, Arc::new(|_| {})), Err(VoiceError::Cancelled));
 }

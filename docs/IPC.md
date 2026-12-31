@@ -1608,7 +1608,10 @@ song wasn't asked in the last half hour. Only a Bridge that answers and has
 Lyrics for every song on is asked. The Bridge leaves out songs it doesn't
 know yet (it reads the library again first, at most every two minutes) and
 songs with lyrics in Plex or LRCLIB, does the playing song straight away with
-all of its threads, whatever the hour, and the rest as the server allows. A
+all of its threads, whatever the hour, and the rest as the server allows.
+Songs asked for are heard as they are first, and once more with the singing
+taken apart once the next song has its quick words, so their words can come
+back twice, the second time better. A
 newer ask drops songs an older one left waiting. The words come back as the
 Bridge's other transcriptions do. `lyrics://asked` (the song ids) says an ask
 went; `lyrics_asked { trackId }` is true for ten minutes after a song was
@@ -4362,7 +4365,7 @@ The rest of the fields, with their defaults:
 | `showPlexAvatar` | bool, true | The app menu button shows the Plex profile picture (`AuthStatus.avatar`). Off shows the first letter of the username. This device only. |
 | `libraries` | string[], [] | Libraries included besides the connected server's main one, as `<machineId>/<sectionId>` (see More than one library). Changing it starts a sync. This device only. |
 | `serverView` | string, "all" | What the library shows with more than one server: "all" or a server's tag. This device only. |
-| `lyricsMode` | `"autoShow"\|"off"`, `"autoShow"` | Auto-show opens the expanded view in lyrics mode when a song with synced lyrics starts while now playing is open. Off shows lyrics only from the lyrics button. |
+| `lyricsMode` | `"autoShow"\|"off"`, `"autoShow"` | `autoShow` (When available) opens the expanded view in lyrics mode when a song with synced lyrics starts while now playing is open. Off shows lyrics only from the lyrics button. |
 | `lyricsLrclib` | bool, false | `lyrics_get` asks LRCLIB when Plex has no lyrics (sends artist, title, album and length; the search sends artist and title). Off sends nothing. |
 | `lyricsPreferOwn` | bool, false | Lyrics written in the app show ahead of Plex's for every song that has them. Off shows them only when Plex has none, or for songs saved with `prefer`. |
 | `lyricsLiveTiming` | bool, false | Live versions keep the timing of lyrics found by artist and title (still marked `borrowedTiming`). Off shows them unsynced. |

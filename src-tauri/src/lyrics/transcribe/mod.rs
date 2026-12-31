@@ -15,7 +15,8 @@
 //! - [`gpu`]    the graphics card: finding one, the setting, the check's route
 //! - [`speed`]  how fast each model has been here, per device
 //! - [`pace`]   threads, the busy pause and the breather between songs
-//! - [`voice`]  the singing separated from the music first, on a graphics card
+//! - [`voice`]  the singing separated from the music first
+//! - `voice_processor` the same without a graphics card (on a Bridge)
 //! - [`setup`]  how songs are written down on each kind of device
 //! - [`quiet`]  the separated voice's quiet parts, hushed and checked
 //! - [`align`]  lyrics found without timing, lined up to what was heard
@@ -39,6 +40,8 @@ pub mod setup;
 pub mod speed;
 pub mod store;
 pub mod voice;
+#[cfg(feature = "transcribe")]
+pub mod voice_processor;
 
 #[cfg(test)]
 mod tests;
@@ -62,6 +65,7 @@ use crate::lyrics::user;
 use audio::AudioError;
 use engine::{RecognizeError, Recognizer, Step, Stop};
 use model::{DownloadError, ModelFetch, ModelKind, ModelStore};
+use setup::VoiceOn;
 
 /// Progress events at most this often (state changes go out at once).
 const EMIT_GAP: Duration = Duration::from_millis(250);
@@ -340,6 +344,14 @@ struct Job {
     follow: bool,
 }
 
+impl Job {
+    /// First words for a song that's playing or coming up: they go before
+    /// better words for a song that has some.
+    fn first_words_ahead(&self) -> bool {
+        self.follow && !self.redo
+    }
+}
+
 struct Download {
     kind: ModelKind,
     done: u64,
@@ -351,6 +363,8 @@ struct Running {
     job: CurrentJob,
     /// Queued because it was playing or next, not asked for.
     follow: bool,
+    /// An old song done again in the background.
+    redoing: bool,
     /// Someone started waiting on it after it was taken from the queue.
     hurry: bool,
     /// How it's heard ([`store::set_heard`]), once that's known.
@@ -392,6 +406,37 @@ struct State {
     /// Songs following playback leaves alone this session: cancelled by the
     /// user, or failed. Asking for one again clears it.
     follow_skip: std::collections::HashSet<String>,
+    /// The next song coming up that had no words when last asked.
+    next_up: Option<String>,
+}
+
+impl State {
+    /// Queues better words for a song that has some. The next song's first
+    /// words are moved in front of them, wherever they were: better words
+    /// give way to those ([`Self::next_waits`]), so they must be what runs
+    /// next. `again`: it was being done and gave way, so it goes before the
+    /// other better ones.
+    fn put_better(&mut self, job: Job, again: bool) {
+        let mut at = self.queue.iter().position(|j| !j.now).unwrap_or(self.queue.len());
+        if let Some(pos) = self.queue.iter().position(|j| Some(&j.track_id) == self.next_up.as_ref() && j.first_words_ahead())
+            && pos > at
+            && let Some(j) = self.queue.remove(pos)
+        {
+            self.queue.insert(at, j);
+        }
+        if self.queue.get(at).is_some_and(Job::first_words_ahead) {
+            at += 1;
+        }
+        while !again && self.queue.get(at).is_some_and(|j| j.follow && j.redo) {
+            at += 1;
+        }
+        self.queue.insert(at, job);
+    }
+
+    /// The next song still waits for its first words.
+    fn next_waits(&self) -> bool {
+        self.next_up.as_ref().is_some_and(|n| self.queue.iter().any(|j| j.track_id == *n && j.first_words_ahead()))
+    }
 }
 
 /// A song's audio kept for later.
@@ -430,7 +475,7 @@ pub struct Deps {
     pub gpu: Arc<gpu::Gpu>,
     /// How fast each model has been here.
     pub speeds: Arc<speed::Speeds>,
-    /// The voice separated from the music first, on a graphics card.
+    /// The voice separated from the music first, where the setup says so.
     pub voice: Option<VoiceDeps>,
     /// How songs are written down here (None: as [`setup::Setup::here`] says).
     pub setup: Option<setup::Setup>,
@@ -447,8 +492,15 @@ pub struct VoiceDeps {
 const REDO_BATCH: usize = 25;
 /// After a failed voice model download, the next try waits this long.
 const VOICE_RETRY: Duration = Duration::from_secs(10 * 60);
+/// On a processor, the voice is tried again this long after separating it
+/// went wrong (a Bridge runs for months; a computer tries next session).
+const VOICE_AGAIN: Duration = Duration::from_secs(24 * 3600);
 /// Of the transcribing percent, the part the voice separation takes.
 const VOICE_SHARE: u8 = 30;
+/// A song being done with the voice apart is finished that way when someone
+/// starts waiting on it past this percent; before it, its first words are
+/// written down quickly instead.
+const NEARLY_DONE: u8 = 65;
 struct Inner {
     deps: Deps,
     st: Mutex<State>,
@@ -462,8 +514,9 @@ struct Inner {
 /// The voice separation this session.
 #[derive(Default)]
 struct VoiceState {
-    /// It went wrong once: the rest of the session hears the whole mix.
-    off: AtomicBool,
+    /// When it last went wrong: the whole mix is heard from then on
+    /// ([`Transcriber::voice_off`]).
+    off: Mutex<Option<Instant>>,
     fetching: AtomicBool,
     failed_at: Mutex<Option<Instant>>,
 }
@@ -657,13 +710,24 @@ impl Transcriber {
         ids.len()
     }
 
+    /// Nothing is running or queued but old songs being done again: songs
+    /// without words can be queued (they go first).
+    pub fn only_redoing(&self) -> bool {
+        let st = self.inner.st.lock();
+        st.queue.iter().all(|j| j.redo && j.batch) && st.current.as_ref().is_none_or(|r| r.redoing)
+    }
+
     /// Whether upkeep has work: old timing to move, songs due a look,
     /// songs to do again.
     async fn upkeep_due(&self, official: bool) -> (bool, bool, bool) {
         let before = now_s() - OFFICIAL_RECHECK_S;
-        let kind = self.model(&self.inner.st.lock());
-        let (best, model) = (store::heard_now(kind, self.voice_model().is_some()), model_name(kind));
-        let can = self.inner.deps.models.installed(kind).is_some();
+        let (kind, on) = {
+            let st = self.inner.st.lock();
+            (self.model(&st), st.enabled)
+        };
+        // Off, nothing is heard again (and the voice model isn't fetched).
+        let can = on && self.inner.deps.models.installed(kind).is_some();
+        let (best, model) = (store::heard_now(kind, can && self.voice_model().is_some()), model_name(kind));
         self.inner
             .deps
             .db
@@ -1152,7 +1216,9 @@ impl Transcriber {
                 if front {
                     fronts.push(job);
                 } else if background {
-                    st.queue.push_back(job);
+                    // Songs without words go before ones done again.
+                    let at = st.queue.iter().position(|j| j.redo && j.batch).unwrap_or(st.queue.len());
+                    st.queue.insert(at, job);
                 } else {
                     let at = st.queue.iter().position(|j| j.background).unwrap_or(st.queue.len());
                     st.queue.insert(at, job);
@@ -1219,7 +1285,7 @@ impl Transcriber {
     /// session): the words land on the beat better than from the mix.
     pub fn hears_voice(&self) -> bool {
         let d = &self.inner.deps;
-        self.writes_here() && d.voice.is_some() && self.setup().voice && !self.inner.voice.off.load(Ordering::Relaxed) && d.gpu.active().is_some()
+        self.writes_here() && d.voice.is_some() && self.setup().voice == VoiceOn::GraphicsCard && !self.voice_off(VoiceOn::GraphicsCard) && d.gpu.active().is_some()
     }
 
     async fn follow_as(&self, playing: Option<String>, next: Vec<String>, ahead: usize, rush: bool) {
@@ -1270,7 +1336,20 @@ impl Transcriber {
             let _ = self.enqueue_as(vec![id], false, true, true, false, true, rush);
         }
         if !next.is_empty() {
+            let first = next[0].clone();
             let _ = self.enqueue_as(next, false, true, false, false, true, false);
+            // The next song's first words go before better ones for songs
+            // that have some.
+            let mut st = self.inner.st.lock();
+            let better = st.queue.iter().position(|j| j.follow && j.redo);
+            let waits = st.queue.iter().position(|j| j.track_id == first && j.first_words_ahead());
+            if let (Some(better), Some(waits)) = (better, waits)
+                && better < waits
+                && let Some(j) = st.queue.remove(waits)
+            {
+                st.queue.insert(better, j);
+            }
+            st.next_up = Some(first);
         }
     }
 
@@ -1472,12 +1551,42 @@ impl Transcriber {
         })
     }
 
+    /// Separating the voice went wrong, so it isn't tried now: for the rest
+    /// of the session on a graphics card, for a day on a processor.
+    fn voice_off(&self, on: VoiceOn) -> bool {
+        self.inner.voice.off.lock().is_some_and(|t| on != VoiceOn::Processor || t.elapsed() < VOICE_AGAIN)
+    }
+
+    /// Whether this song's first words come from the song as it is: someone
+    /// is waiting on it (or will be soon), and hearing the voice apart takes
+    /// a while here. The better words follow ([`Self::add_better`]).
+    fn quick_first(&self, job: &Job) -> bool {
+        !job.redo && (job.now || job.follow) && self.setup().voice == VoiceOn::Processor && self.voice_model().is_some()
+    }
+
+    /// The song's first words are written down: it's heard again with the
+    /// voice apart. The next song's first words go before that, so it never
+    /// starts without any. Skipped past, it's left for the night.
+    fn add_better(&self, st: &mut State, track_id: &str) {
+        let job = Job { track_id: track_id.to_owned(), background: false, check_other: false, now: false, redo: true, better_only: true, batch: false, follow: true };
+        st.put_better(job, false);
+        st.batch.total += 1;
+    }
+
+    /// Threads for a song on the processor, and whether they're more than
+    /// usual because nobody's there. The better words for a song being
+    /// listened to get as many as its first ones did.
+    fn threads(&self, job: &Job) -> (usize, bool) {
+        self.inner.deps.pacer.threads_boosted(job.now || job.follow && job.redo)
+    }
+
     /// The voice model, when this song's voice should be separated. Starts
     /// its download when it's missing (that song is heard as it is).
     fn voice_model(&self) -> Option<std::path::PathBuf> {
         let d = &self.inner.deps;
-        let v = d.voice.as_ref().filter(|_| self.setup().voice)?;
-        if self.inner.voice.off.load(Ordering::Relaxed) || d.gpu.active().is_none() {
+        let on = self.setup().voice;
+        let v = d.voice.as_ref().filter(|_| on != VoiceOn::Nowhere)?;
+        if self.voice_off(on) || on == VoiceOn::GraphicsCard && d.gpu.active().is_none() {
             return None;
         }
         if let Some(p) = v.models.installed(voice::Voice::Demucs) {
@@ -1528,23 +1637,26 @@ impl Transcriber {
                 waiting_for_playback: false,
                 model: self.model(&st),
             };
-            st.current = Some(Running { job: current, follow: job.follow, hurry: false, heard: None, cancel: cancel.clone(), moved: Instant::now() });
+            st.current = Some(Running { job: current, follow: job.follow, redoing: job.redo && job.batch, hurry: false, heard: None, cancel: cancel.clone(), moved: Instant::now() });
         }
         self.emit(true);
         let started = Instant::now();
         let outcome = self.work(&job, &cancel).await;
         let ended = matches!(outcome, Outcome::Skipped | Outcome::Failed);
+        let quick_first = matches!(outcome, Outcome::Done) && self.quick_first(&job);
         let (kind, heard) = {
             let mut st = self.inner.st.lock();
             let ran = st.current.take();
+            let ran_id = job.track_id.clone();
             let how = ran.as_ref().map_or_else(|| (self.model(&st), None), |r| (r.job.model, r.heard));
             // Someone waits on it now: it goes back as a song asked for.
             let job = match ran.filter(|r| r.hurry) {
                 Some(r) => Job { background: false, now: true, batch: false, follow: r.follow, ..job.clone() },
                 None => job.clone(),
             };
-            // After the songs someone is waiting on.
-            let at = st.queue.iter().position(|j| !j.now).unwrap_or(st.queue.len());
+            // After the songs someone is waiting on (and, in the background,
+            // after the ones coming up next).
+            let at = st.queue.iter().position(|j| if job.background { j.background } else { !j.now }).unwrap_or(st.queue.len());
             if matches!(outcome, Outcome::Done) && !job.now {
                 let rest = self.inner.deps.pacer.timing().rest;
                 st.rest_until = Some(Instant::now() + rest);
@@ -1553,6 +1665,7 @@ impl Transcriber {
             }
             match outcome {
                 Outcome::Retry if !job.now => st.queue.push_back(job),
+                Outcome::Again if job.redo && job.follow && !job.now => st.put_better(job, true),
                 Outcome::Again | Outcome::Retry => st.queue.insert(at, job),
                 Outcome::Cancelled => {
                     // Its audio isn't needed again.
@@ -1566,6 +1679,11 @@ impl Transcriber {
                         st.follow_skip.insert(job.track_id.clone());
                     }
                 }
+            }
+            // Heard as it was: now with the voice apart. (It may have been
+            // heard that way already, from the audio kept.)
+            if quick_first && how.1.is_some_and(|h| store::heard_rank(h) < store::heard_rank(store::heard_now(how.0, true))) {
+                self.add_better(&mut st, &ran_id);
             }
             if matches!(outcome, Outcome::Failed) && self.inner.deps.recognizer.crashed_too_often() {
                 // Background work stops for the session; songs asked for still run.
@@ -1605,7 +1723,13 @@ impl Transcriber {
             let held_back = batch && self.deferring();
             let asked_for = {
                 let st = self.inner.st.lock();
-                st.user_paused || st.current.as_ref().is_some_and(|r| r.hurry) || st.queue.front().is_some_and(|j| j.now) || held_back && st.queue.iter().any(|j| !j.batch)
+                st.user_paused
+                    || st.current.as_ref().is_some_and(|r| r.hurry)
+                    || st.queue.front().is_some_and(|j| j.now)
+                    || held_back && st.queue.iter().any(|j| !j.batch)
+                    // The night's work, waiting for its hours, never holds
+                    // up a song that's coming up next.
+                    || battery && st.queue.iter().any(|j| !j.background)
             };
             if asked_for {
                 self.inner.st.lock().paused = None;
@@ -1655,6 +1779,11 @@ impl Transcriber {
         let again = Arc::new(AtomicBool::new(false));
         let boosted = Arc::new(AtomicBool::new(false));
         let watch = {
+            // Done with the voice apart when someone starts waiting on it:
+            // its first words can come sooner.
+            let quick = !job.now && !job.redo && !job.follow && self.setup().voice == VoiceOn::Processor && self.voice_model().is_some();
+            // Better words for a song that has some: the next song's first ones go before.
+            let better = !job.now && job.redo && job.follow;
             let (me, cancel, stop, again, boosted, now) =
                 (self.clone(), cancel.clone(), stop.clone(), again.clone(), boosted.clone(), job.now);
             tokio::spawn(async move {
@@ -1666,7 +1795,7 @@ impl Transcriber {
                     }
                     let asked_for = !now && {
                         let st = me.inner.st.lock();
-                        st.user_paused || st.queue.front().is_some_and(|j| j.now)
+                        st.user_paused || st.queue.front().is_some_and(|j| j.now) || st.current.as_ref().is_some_and(|r| r.job.percent < NEARLY_DONE && (quick && r.hurry || better && st.next_waits()))
                     } || !now && me.inner.deps.recognizer.wanted();
                     me.set_waiting(me.inner.deps.songs.yielding());
                     let back = boosted.load(Ordering::Relaxed) && !me.inner.deps.pacer.away();
@@ -1773,6 +1902,15 @@ impl Transcriber {
                 Waited::GiveWay => return Outcome::Again,
             }
         }
+        if job.better_only && self.setup().voice == VoiceOn::Processor && self.voice_model().is_none() {
+            // Queued for its voice, which can't be had now: hearing it the
+            // way it was heard before gives nothing new. It stays due.
+            let id = id.clone();
+            let was = d.db.read_async(move |c| store::heard(c, &id)).await.ok().flatten();
+            if was.is_some_and(|h| store::heard_rank(h) >= store::heard_rank(store::heard_now(kind, false))) {
+                return Outcome::Skipped;
+            }
+        }
         if job.check_other && d.other.has_lyrics(&id).await {
             return Outcome::Skipped;
         }
@@ -1790,8 +1928,21 @@ impl Transcriber {
             let mut st = self.inner.st.lock();
             if st.held.as_ref().is_some_and(|h| h.0 == id) { st.held.take().map(|h| h.1) } else { None }
         };
+        // Kept from a quick hearing, but the voice can be had apart now: read again.
+        let wants_voice = !self.quick_first(job) && self.setup().voice == VoiceOn::Processor && self.voice_model().is_some();
+        let held = held.filter(|h| match h {
+            Held::Heard(h) => h.voiced || h.best || !wants_voice,
+            Held::Song(_) => true,
+        });
         let song = match held {
-            Some(Held::Heard(h)) => Ok(h),
+            Some(Held::Heard(h)) => match h.mix.clone().filter(|_| self.quick_first(job)) {
+                // The voice waits for the second time round.
+                Some(mix) => {
+                    self.inner.st.lock().held = Some((id.clone(), Held::Heard(h)));
+                    Ok(Heard { pcm: mix, voiced: false, best: false, mix: None })
+                }
+                None => Ok(h),
+            },
             Some(Held::Song(d)) => self.hear(job, d, cancel).await,
             None => match self.read_song(job, cancel).await {
                 Ok(d) => self.hear(job, d, cancel).await,
@@ -1812,7 +1963,7 @@ impl Transcriber {
         // moment someone is (the song starts again). On the graphics card
         // the processor only feeds it: one or two threads.
         let on_gpu = d.gpu.active().is_some();
-        let (threads, boost) = if on_gpu { (d.pacer.gpu_threads(), false) } else { d.pacer.threads_boosted(job.now) };
+        let (threads, boost) = if on_gpu { (d.pacer.gpu_threads(), false) } else { self.threads(job) };
         boosted.store(boost, Ordering::Relaxed);
         let started = Instant::now();
         let seconds = pcm.len() / audio::RATE as usize;
@@ -1829,7 +1980,11 @@ impl Transcriber {
             Err(o) => {
                 // Stopped for a song asked for: keep the audio for later.
                 if matches!(o, Outcome::Cancelled) && !job.now {
-                    self.inner.st.lock().held = Some((id.clone(), Held::Heard(heard_as)));
+                    let mut st = self.inner.st.lock();
+                    // The voice kept for the second time round is worth more.
+                    if !st.held.as_ref().is_some_and(|h| h.0 == id && matches!(&h.1, Held::Heard(k) if k.voiced)) {
+                        st.held = Some((id.clone(), Held::Heard(heard_as)));
+                    }
                 }
                 return o;
             }
@@ -1957,7 +2112,7 @@ impl Transcriber {
         let pcm = {
             let cancel = cancel.flag().clone();
             let SongAudio { bytes, hint, .. } = song;
-            let stereo = self.voice_model().map(|_| (voice::RATE, voice::MAX_SECONDS));
+            let stereo = self.voice_model().filter(|_| !self.quick_first(job)).map(|_| (voice::RATE, voice::MAX_SECONDS));
             tokio::task::spawn_blocking(move || audio::decode(bytes, hint.as_deref(), &cancel, stereo)).await
         };
         match pcm {
@@ -1981,7 +2136,11 @@ impl Transcriber {
     /// separating means the mix (and the rest of the session skips it); a
     /// cancel keeps the decoded song for later.
     async fn hear(&self, job: &Job, song: audio::Decoded, cancel: &Stop) -> Result<Heard, Outcome> {
+        if self.quick_first(job) {
+            return Ok(Heard { pcm: Arc::new(song.speech), voiced: false, best: false, mix: None });
+        }
         let sep = self.inner.deps.voice.as_ref().map(|v| v.separator.clone());
+        let threads = (self.setup().voice == VoiceOn::Processor).then(|| self.threads(job).0);
         let (Some(sep), Some(weights), true) = (sep, self.voice_model(), song.stereo.is_some()) else {
             // Too long to separate is as good as it gets. Read before the
             // voice could be had, it's worth hearing again later.
@@ -1993,11 +2152,21 @@ impl Transcriber {
         self.set_stage(Stage::Transcribing, 0);
         let progress = self.helper_steps(0, VOICE_SHARE);
         let stop = cancel.clone();
-        let res = tokio::task::spawn_blocking(move || voice::voice_or_mix(Some((&*sep, &weights)), song, &stop, progress)).await;
+        let res = tokio::task::spawn_blocking(move || voice::voice_or_mix(Some((&*sep, &weights)), song, threads, &stop, progress)).await;
         match res {
             Ok(Ok((mut pcm, heard))) => {
                 if heard == voice::Heard::MixAfterTrouble {
-                    self.inner.voice.off.store(true, Ordering::Relaxed);
+                    *self.inner.voice.off.lock() = Some(Instant::now());
+                    if job.better_only && self.setup().voice == VoiceOn::Processor {
+                        // It keeps the words it has. At night it's noted as
+                        // tried: else it would come first again and turn the
+                        // voice off for every other song each time.
+                        if job.batch
+                            && let Some(r) = self.inner.st.lock().current.as_mut() {
+                            r.heard = Some(store::heard_now(r.job.model, true));
+                        }
+                        return Err(Outcome::Skipped);
+                    }
                 }
                 let voiced = heard == voice::Heard::Voice;
                 if voiced {
@@ -2014,7 +2183,7 @@ impl Transcriber {
             }
             Err(e) => {
                 tracing::warn!("voice task failed: {e}");
-                self.inner.voice.off.store(true, Ordering::Relaxed);
+                *self.inner.voice.off.lock() = Some(Instant::now());
                 self.fail(&job.track_id, "Transcription failed.");
                 Err(Outcome::Failed)
             }

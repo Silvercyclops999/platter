@@ -25,6 +25,13 @@ export interface InPlaylist {
   order: string[];
 }
 
+/** What a sheet needs to know of an artist. */
+export interface ArtistRef {
+  id: string;
+  title: string;
+  thumb: string | null;
+}
+
 export type Sheet =
   | { kind: "queue" }
   | { kind: "sleep" }
@@ -32,7 +39,9 @@ export type Sheet =
   /** `queueItemId`: opened from a queue row, so the sheet offers Remove from queue. */
   | { kind: "track"; track: Track; inPlaylist?: InPlaylist; queueItemId?: string }
   | { kind: "album"; album: Album }
-  | { kind: "playlist"; playlist: Playlist }
+  /** `onReorder`: opened from the playlist's own page, which can put its songs in another order. */
+  | { kind: "playlist"; playlist: Playlist; onReorder?: () => void }
+  | { kind: "artist"; artist: ArtistRef }
   | { kind: "addTo"; track: Track }
   /** Every version of a song in the library, each playable. */
   | { kind: "versions"; track: Track }
@@ -43,7 +52,7 @@ export type Sheet =
   /** What happens to the sound between the file and the output. */
   | { kind: "signal" }
   /** A followed artist: get their new albums or just show them, or unfollow. */
-  | { kind: "following"; artist: { id: string; title: string; thumb: string | null } }
+  | { kind: "following"; artist: ArtistRef }
   /** Change the mood: the next songs lean toward a mood picked here. */
   | { kind: "turn"; track: Track; choices: TurnChoice[] };
 

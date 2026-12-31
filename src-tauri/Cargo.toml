@@ -1,6 +1,6 @@
 [package]
 name = "platter"
-version = "0.2.45"
+version = "0.2.46"
 description = "Platter — a desktop music player for your Plex library"
 authors = ["Adam"]
 edition = "2024"
@@ -30,7 +30,7 @@ path = "src/main.rs"
 # On-device lyrics transcription with whisper.cpp, and the voice separated
 # from the music first. Off in plain builds so they don't need CMake; CI and
 # release builds turn it on.
-transcribe = ["dep:whisper-rs", "dep:demucs-core", "dep:burn", "dep:cubecl", "dep:pollster"]
+transcribe = ["dep:whisper-rs", "dep:demucs-core", "dep:burn", "dep:cubecl", "dep:pollster", "dep:rten", "dep:rten-tensor", "dep:safetensors", "dep:half"]
 # The headless Platter Bridge binary (docker/bridge).
 bridge = []
 
@@ -93,6 +93,11 @@ demucs-core = { git = "https://github.com/nikhilunni/demucs-rs", rev = "805d6f72
 burn = { version = "0.20.1", optional = true, default-features = false, features = ["std", "wgpu", "autotune", "fusion"] }
 cubecl = { version = "0.9", optional = true, default-features = false }
 pollster = { version = "0.4", optional = true }
+# The same separation on the processor, for a Platter Bridge.
+rten = { version = "0.28", optional = true, default-features = false, features = ["onnx_format"] }
+rten-tensor = { version = "0.28", optional = true }
+safetensors = { version = "0.5", optional = true }
+half = { version = "2", optional = true }
 tauri-plugin-clipboard-manager = "2.5.0"
 # Song analysis for Automix: real FFTs (MIT or Apache-2.0; rubato uses it already).
 realfft = "3.5"

@@ -25,6 +25,7 @@ import { player } from "../../stores/player";
 import { nav, useRouter, type StatsTab } from "../../stores/router";
 import { useSettings } from "../../stores/settings";
 import { toast } from "../../stores/toasts";
+import { openAlbumSheet, openArtistSheet } from "../holdMenus";
 import { PageFailed, SongRow } from "./common";
 import { Empty, GhostRows, GoPill, LinkList, PageFrame, Pills, Row, ShowMore, TurnOn } from "./kit";
 
@@ -110,6 +111,7 @@ function Overview({ o, title, isAll, isYear }: { o: StatsOverview; title: string
                 title={`${i + 1}. ${a.name}`}
                 sub={<span className="lg-num">{`${formatPlays(a.plays)} · ${duration(a.ms)}`}</span>}
                 onOpen={a.artistId ? () => nav.go({ name: "artist", id: a.artistId! }) : undefined}
+                onHold={a.artistId ? () => openArtistSheet({ id: a.artistId!, title: a.name, thumb: a.thumb }) : undefined}
               />
             ))}
           </ul>
@@ -131,6 +133,7 @@ function Overview({ o, title, isAll, isYear }: { o: StatsOverview; title: string
                   </>
                 }
                 onOpen={a.albumId ? () => nav.go({ name: "album", id: a.albumId! }) : undefined}
+                onHold={a.albumId ? () => openAlbumSheet(a.albumId!) : undefined}
               />
             ))}
           </ul>

@@ -3,10 +3,11 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { Button } from "../components/Button";
 import { Shelf, ShelfItem } from "../components/Shelf";
 import { FilterChips } from "../components/Tabs";
-import { artUrl, backend } from "../lib/backend";
+import { artUrl } from "../lib/backend";
 import { headerColorsFromImageUrl, headerColorsFromServer, lightHeader } from "../lib/color";
 import { useThemeBase } from "../stores/theme";
 import type { HomeItem, MixSummary } from "../lib/types";
+import { homeData } from "../lib/firstHome";
 import { useLoad } from "../lib/useLoad";
 import { useAppOpenSpeed } from "../lib/useOpenSpeed";
 import { useApp } from "../stores/app";
@@ -126,7 +127,7 @@ function MixShelf({ title, mixes }: { title: string; mixes: MixSummary[] }) {
 }
 
 export function HomePage() {
-  const { data: full, error, retry } = useLoad(() => backend.home(), []);
+  const { data: full, error, retry } = useLoad(homeData, []);
   useAppOpenSpeed(!!full);
   const cachedOnly = useApp((s) => !!s.health?.cachedOnly);
   const { lib, failed: libFailed, retry: retryLib } = useCachedLibrary();

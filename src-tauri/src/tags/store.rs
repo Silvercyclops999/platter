@@ -50,6 +50,14 @@ pub struct Pending {
 
 pub fn save(c: &Connection, part_key: &str, status: Status, t: &FileTags, now: i64) -> AppResult<()> {
     let p = provenance::resolve(t, &provenance::config());
+    // The app can be closed before the rest catches up with these tags; the
+    // next sync does it then. A file that can't be read, again, says nothing.
+    let was_read: bool = c
+        .prepare_cached("SELECT 1 FROM file_tags WHERE part_key = ?1 AND status = 'ok'")?
+        .exists([part_key])?;
+    if status == Status::Ok || was_read {
+        crate::db::store::touched(c)?;
+    }
     c.execute(
         "INSERT OR REPLACE INTO file_tags
              (part_key, status, explicit, version, era, quality, date, edition, grp, source, flags, scanned_at,
@@ -195,6 +203,7 @@ pub fn restatus(c: &Connection) -> AppResult<bool> {
 pub fn restatus_soon(db: &crate::db::DbHandle) {
     let db = db.clone();
     std::thread::spawn(move || {
+        futures::executor::block_on(crate::platform::foreground::wait_opened());
         if let Err(e) = db.write(|c| crate::archive::in_tx(c, |c| restatus(c).map(|_| ()))) {
             tracing::warn!("file status refresh failed: {e}");
         }
@@ -261,6 +270,9 @@ pub fn prune(c: &Connection) -> AppResult<usize> {
     let n = c.execute("DELETE FROM file_tags WHERE part_key NOT IN (SELECT part_key FROM tracks)", [])?;
     c.execute("DELETE FROM tag_credits WHERE part_key NOT IN (SELECT part_key FROM file_tags)", [])?;
     c.execute("DELETE FROM file_lyrics WHERE part_key NOT IN (SELECT part_key FROM file_tags)", [])?;
+    if n > 0 {
+        crate::db::store::touched(c)?;
+    }
     Ok(n)
 }
 
