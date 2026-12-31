@@ -13,7 +13,7 @@ struct PlayingScreen: View {
             if let s = model.state, s.signedOut {
                 Message(title: "Sign in on your iPhone", detail: "Open Platter there once.", action: nil)
             } else if let s = model.state, s.hasSong {
-                Playing(state: s, cover: model.cover, away: !model.reachable && model.demo == nil)
+                Playing(state: s, cover: model.cover, away: !model.reachable)
             } else if model.state == nil && !model.reachable && model.demo == nil {
                 Message(title: "Open Platter on your iPhone", detail: "Your watch plays what's there.", action: nil)
             } else {
