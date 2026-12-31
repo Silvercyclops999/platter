@@ -569,6 +569,10 @@ pub struct MbCached {
     /// How long an answer is kept (seconds): [`CACHE_TTL`] for requests,
     /// shorter for the release radar's daily look.
     pub ttl: i64,
+    /// Someone is waiting on its searches (the Search page): a busy answer
+    /// is worth one more ask after a short wait. Background work (requests,
+    /// the radar) tries again later on its own and never holds things up.
+    pub waited_on: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -606,7 +610,7 @@ impl MbGet for MbCached {
             // servers are often busy for a moment: wait out a short pause
             // and ask once more.
             let wait = self.limiter.paused_for().unwrap_or(SEARCH_RETRY_GAP);
-            if is_search(url) && !tried_again && wait <= SEARCH_PATIENCE {
+            if self.waited_on && is_search(url) && !tried_again && wait <= SEARCH_PATIENCE {
                 tracing::info!(ms = wait.as_millis() as u64, "musicbrainz search {why}; asking again");
                 tried_again = true;
                 tokio::time::sleep(wait).await;

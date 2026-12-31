@@ -240,7 +240,8 @@ export function useRowSwipe(actions: SwipeActions, enabled = true) {
     };
     document.addEventListener(HELD_EVENT, held);
     return () => document.removeEventListener(HELD_EVENT, held);
-  });
+    // `reset` only touches refs and state setters, so the first one does.
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
     // One finger at a time: a second one while a press is live is ignored. A

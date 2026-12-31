@@ -102,7 +102,8 @@ impl Limiter {
         let mut s = self.state.lock();
         s.failures = s.failures.saturating_add(1);
         let wait = match retry_after {
-            Some(secs) => Duration::from_secs(secs).min(self.max),
+            // The source's own word on how long stands, up to the longest pause.
+            Some(secs) => Duration::from_secs(secs).min(BACKOFF_MAX),
             None => self.first.saturating_mul(1 << (s.failures - 1).min(10)).min(self.max),
         };
         s.paused_until = Some(Instant::now() + wait);
@@ -179,8 +180,8 @@ mod tests {
             l.throttled(None);
         }
         assert_eq!(l.throttled(None), Duration::from_secs(120));
-        assert_eq!(l.throttled(Some(600)), Duration::from_secs(120));
-        tokio::time::advance(Duration::from_secs(121)).await;
+        assert_eq!(l.throttled(Some(600)), Duration::from_secs(600), "Retry-After stands");
+        tokio::time::advance(Duration::from_secs(601)).await;
         assert_eq!(l.paused_for(), None);
     }
 

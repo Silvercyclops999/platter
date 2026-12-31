@@ -521,7 +521,7 @@ fn named(db: &DbHandle, ask: &SiriAsk, name: &str, at: &Situation, how: Match) -
             at.offline.as_ref().is_none_or(|k| k.plays(&CarAction::Play(context(ContextKind::Album, &a.id))))
         };
         // The song on the album asked for, else the song.
-        // The very name first: "Led Zeppelin" isn't "Led Zeppelin II",
+        // The very name first: "Northlight" isn't "Northlight II",
         // however much more that one is played.
         let very = |title: &str| [&bare_name, name].iter().any(|n| is_named(title, n));
         let find_song = || {
@@ -1776,24 +1776,24 @@ mod tests {
 
     #[tokio::test]
     async fn the_very_name_plays_over_a_more_played_sequel() {
-        // "Watch the Throne 2", played far more, has every word of the name.
+        // "Harbor Lights 2", played far more, has every word of the name.
         let mut lib = FakeLibrary { sections: fake::generated(0, 0, 0).sections, ..Default::default() };
-        let ye = fake::artist("10", "Kanye West");
-        let one = fake::album("20", "Watch the Throne", &ye, 2011, Some("album"), &[]);
-        let mut two = fake::album("29", "Watch the Throne 2", &ye, 2025, Some("album"), &[]);
+        let mara = fake::artist("10", "Mara Venn");
+        let one = fake::album("20", "Harbor Lights", &mara, 2011, Some("album"), &[]);
+        let mut two = fake::album("29", "Harbor Lights 2", &mara, 2025, Some("album"), &[]);
         two.view_count = 500;
         two.last_viewed_at = Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64);
-        lib.tracks.push(fake::track("30", "Otis", &one, 1, 1));
+        lib.tracks.push(fake::track("30", "Low Tide", &one, 1, 1));
         let mut t = fake::track("39", "Lift Off", &two, 1, 1);
         t.view_count = 500;
         lib.tracks.push(t);
         lib.albums = vec![one, two];
-        lib.artists = vec![ye];
+        lib.artists = vec![mara];
         let dir = tempfile::tempdir().unwrap();
         let db = DbHandle::open(dir.path().join("library.db")).unwrap();
         db.sync_once(Arc::new(FakeSource::new(lib)) as Arc<dyn LibrarySource>, true).await.unwrap();
-        assert_eq!(played(&db, &ask("Watch the Throne", SiriKind::Album)).context, context(ContextKind::Album, "20"));
-        assert_eq!(played(&db, &ask("Watch the Throne 2", SiriKind::Album)).context, context(ContextKind::Album, "29"));
+        assert_eq!(played(&db, &ask("Harbor Lights", SiriKind::Album)).context, context(ContextKind::Album, "20"));
+        assert_eq!(played(&db, &ask("Harbor Lights 2", SiriKind::Album)).context, context(ContextKind::Album, "29"));
     }
 
     #[tokio::test]

@@ -352,9 +352,9 @@ export function installLongPress(root: HTMLElement): () => void {
         // What it landed on went away mid-press (a cover that finished
         // loading): its lift went there too, so whether it's still held
         // can't be told. Better no menu than one after a plain tap.
-        if (was?.target && !was.target.isConnected) return;
         // The press light goes out: the row isn't being tapped.
         root.querySelectorAll(`.${PRESSED}`).forEach((el) => el.classList.remove(PRESSED));
+        if (was?.target && !was.target.isConnected) return;
         tap("medium", true);
         run();
         document.dispatchEvent(new Event(HELD_EVENT));

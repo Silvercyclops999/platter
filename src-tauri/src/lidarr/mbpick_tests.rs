@@ -408,7 +408,7 @@ async fn musicbrainz_answers_are_cached_and_paced() {
     http.route("musicbrainz.org/ws/2/release-group/", 200, &group_json());
     let now = Arc::new(Mutex::new(1_000_i64));
     let n = now.clone();
-    let mb = MbCached { http: http.clone(), limiter: Arc::new(Limiter::per_second(100.0)), db, clock: Arc::new(move || *n.lock()), ttl: CACHE_TTL };
+    let mb = MbCached { http: http.clone(), limiter: Arc::new(Limiter::per_second(100.0)), db, clock: Arc::new(move || *n.lock()), ttl: CACHE_TTL, waited_on: false };
     let url = group_url(RG_SECOND);
     assert!(mb.get(&url).await.unwrap().is_some());
     assert!(mb.get(&url).await.unwrap().is_some());
@@ -547,7 +547,7 @@ fn busy_mb(busy: u32, status: u16) -> (MbCached, Arc<BusyThen>, tempfile::TempDi
     let db = DbHandle::open(dir.path().join("b.db")).unwrap();
     let http = Arc::new(BusyThen { busy: Mutex::new(busy), status, calls: Mutex::new(0) });
     let limiter = Arc::new(Limiter::per_second(1.0).with_backoff(MB_BACKOFF_FIRST, MB_BACKOFF_MAX));
-    (MbCached { http: http.clone(), limiter, db, clock: Arc::new(|| 1_000), ttl: CACHE_TTL }, http, dir)
+    (MbCached { http: http.clone(), limiter, db, clock: Arc::new(|| 1_000), ttl: CACHE_TTL, waited_on: true }, http, dir)
 }
 
 #[tokio::test(start_paused = true)]
@@ -590,4 +590,19 @@ async fn a_busy_musicbrainz_pauses_seconds_not_minutes() {
     assert!(left <= std::time::Duration::from_secs(5), "{left:?}");
     tokio::time::advance(std::time::Duration::from_secs(6)).await;
     assert!(mb.get(&group_url(RG_SECOND)).await.unwrap().is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_background_search_doesnt_wait_on_a_busy_answer() {
+    let (mut mb, http, _d) = busy_mb(1, 503);
+    mb.waited_on = false;
+    let url = crate::discover::mb::artist_search_url("northlight");
+    assert!(mb.get(&url).await.is_err());
+    assert_eq!(*http.calls.lock(), 1, "a request or the radar tries again later on its own");
+}
+
+#[tokio::test(start_paused = true)]
+async fn musicbrainz_pauses_are_short_in_the_app() {
+    let l = crate::artistinfo::service::musicbrainz_pace();
+    assert_eq!(l.throttled(None), crate::artistinfo::limit::MB_BACKOFF_FIRST);
 }

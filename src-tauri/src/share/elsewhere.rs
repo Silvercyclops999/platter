@@ -106,13 +106,18 @@ fn lead_artist(credit: &str) -> &str {
 /// A title without featured artists or edition notes, which libraries tag
 /// in many ways: "Song (feat. X) - Remastered 2011" is "Song".
 fn plain_title(title: &str) -> String {
-    const NOTES: &[&str] = &["feat", "ft.", "with ", "remaster", "deluxe", "edition", "bonus", "explicit", "clean", "official", "lyric", "visualizer", "audio"];
-    // A version is another recording ("Taylor's Version", "Live Version")
+    const NOTES: &[&str] = &["feat", "ft.", "with ", "remaster", "deluxe", "edition", "bonus", "explicit", "clean"];
+    // A video's own notes ("Official Music Video", "Lyric Video"), only when
+    // that is all the brackets say: "Official Remix" is another recording.
+    const VIDEO_WORDS: &[&str] = &["official", "music", "video", "audio", "lyric", "lyrics", "visualizer", "visualiser", "hd", "hq", "4k", "mv"];
+    // A version is another recording ("Mara's Version", "Live Version")
     // unless it only says which release it's from.
     const SAME_VERSIONS: &[&str] = &["album version", "single version", "original version", "lp version"];
     let is_note = |part: &str| {
         let p = part.trim().to_lowercase();
-        NOTES.iter().any(|n| p.starts_with(n) || (n.len() > 4 && p.contains(n))) || SAME_VERSIONS.contains(&p.as_str()) || p == "mv"
+        NOTES.iter().any(|n| p.starts_with(n) || (n.len() > 4 && p.contains(n)))
+            || SAME_VERSIONS.contains(&p.as_str())
+            || p.split_whitespace().all(|w| VIDEO_WORDS.contains(&w))
     };
     let mut out = String::new();
     let mut rest = title;
@@ -425,17 +430,17 @@ mod tests {
     fn a_video_link_is_searched_by_the_song_a_store_lists() {
         let v: Value = serde_json::from_str(
             r#"{"entityUniqueId":"YOUTUBE_VIDEO::x","linksByPlatform":{"youtube":{"entityUniqueId":"YOUTUBE_VIDEO::x"},"appleMusic":{"entityUniqueId":"ITUNES_SONG::1"}},
-                "entitiesByUniqueId":{"YOUTUBE_VIDEO::x":{"type":"song","title":"Kanye West - Stronger (Official Music Video)","artistName":"KanyeWestVEVO"},
-                "ITUNES_SONG::1":{"type":"song","title":"Stronger","artistName":"Kanye West"}}}"#,
+                "entitiesByUniqueId":{"YOUTUBE_VIDEO::x":{"type":"song","title":"Mara Venn - Night Drive (Official Music Video)","artistName":"MaraVennVEVO"},
+                "ITUNES_SONG::1":{"type":"song","title":"Night Drive","artistName":"Mara Venn"}}}"#,
         )
         .unwrap();
-        assert_eq!(odesli_find(&v).unwrap().query, "Kanye West Stronger");
+        assert_eq!(odesli_find(&v).unwrap().query, "Mara Venn Night Drive");
         // Only the video: the channel and the title are cleaned up.
         let v: Value = serde_json::from_str(
-            r#"{"entityUniqueId":"Y::x","entitiesByUniqueId":{"Y::x":{"type":"song","title":"Kanye West - Stronger (Official Music Video)","artistName":"Kanye West - Topic"}}}"#,
+            r#"{"entityUniqueId":"Y::x","entitiesByUniqueId":{"Y::x":{"type":"song","title":"Mara Venn - Night Drive (Official Music Video)","artistName":"Mara Venn - Topic"}}}"#,
         )
         .unwrap();
-        assert_eq!(odesli_find(&v).unwrap().query, "Kanye West Stronger");
+        assert_eq!(odesli_find(&v).unwrap().query, "Mara Venn Night Drive");
     }
 
     #[test]
@@ -447,10 +452,13 @@ mod tests {
         // Brackets that are part of the name stay.
         assert_eq!(q("Ghost Town (Live)", "Kanye West"), "Kanye West Ghost Town (Live)");
         // Another recording keeps its name; a note on which release doesn't.
-        assert_eq!(q("Love Story (Taylor's Version)", "Taylor Swift"), "Taylor Swift Love Story (Taylor's Version)");
-        assert_eq!(q("Ghost Town - Acoustic Version", "Kanye West"), "Kanye West Ghost Town - Acoustic Version");
-        assert_eq!(q("Ghost Town (Album Version)", "Kanye West"), "Kanye West Ghost Town");
-        assert_eq!(q("Stronger (Official Music Video)", "Kanye West"), "Kanye West Stronger");
+        assert_eq!(q("Paper Hearts (Mara's Version)", "Mara Venn"), "Mara Venn Paper Hearts (Mara's Version)");
+        assert_eq!(q("Low Tide - Acoustic Version", "Mara Venn"), "Mara Venn Low Tide - Acoustic Version");
+        assert_eq!(q("Low Tide (Album Version)", "Mara Venn"), "Mara Venn Low Tide");
+        assert_eq!(q("Night Drive (Official Music Video)", "Mara Venn"), "Mara Venn Night Drive");
+        assert_eq!(q("Night Drive (Official Remix)", "Mara Venn"), "Mara Venn Night Drive (Official Remix)");
+        assert_eq!(q("Night Drive (Audiotree Live)", "Mara Venn"), "Mara Venn Night Drive (Audiotree Live)");
+        assert_eq!(q("Night Drive [Lyric Video]", "Mara Venn"), "Mara Venn Night Drive");
         assert_eq!(q("Simon & Garfunkel Song", "Simon & Garfunkel"), "Simon Simon & Garfunkel Song");
         assert_eq!(q("(feat. X)", "A"), "A (feat. X)");
         // Letters whose lower case is longer don't move the cut.
