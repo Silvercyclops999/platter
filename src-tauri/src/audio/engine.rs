@@ -676,16 +676,19 @@ impl Mix {
         self.dsp = s;
         let live = live_ok && self.output_open && self.playing;
         let corr_changes = old.correction != s.correction || self.chain.correction() != s.correction;
+        let lim_changes = old.limiter != s.limiter;
         if old.leveling != s.leveling
             || old.level != s.level
+            || lim_changes
             || old.preamp_db != s.preamp_db
             || old.boost_db != s.boost_db
             || old.correction.map(|c| c.preamp_db) != s.correction.map(|c| c.preamp_db)
         {
             // A correction coming or going changes the gain that makes up
-            // for its preamp: that waits for the swap at the bottom of the
-            // chain's dip, so the level never jumps.
-            let hold = corr_changes && live && !self.segments.is_empty();
+            // for its preamp, and the limiter switching changes how far Loud
+            // may go: both wait for the swap at the bottom of the chain's
+            // dip, so the level never jumps and nothing clips meanwhile.
+            let hold = (corr_changes || lim_changes || self.chain.swap_pending()) && live && !self.segments.is_empty();
             self.holding_gains = hold;
             self.update_gains(true, if hold { Change::AtSwap } else if live { Change::Ramp } else { Change::Now });
         }
@@ -697,11 +700,11 @@ impl Mix {
         if corr_changes {
             self.chain.set_correction(s.correction, live && !self.segments.is_empty());
         }
-        if !self.chain.swap_pending() {
-            self.take_held_gains();
-        }
         if old.limiter != s.limiter {
             self.chain.set_limiter(s.limiter, live && !self.segments.is_empty());
+        }
+        if !self.chain.swap_pending() {
+            self.take_held_gains();
         }
         self.refresh_eq_max(Some(old));
     }

@@ -606,8 +606,8 @@ export function onPhone(row: { key: string; page?: PageId }): boolean {
   return !DESKTOP_ONLY.has(row.key) && !PHONE_REPLACED.has(row.key) && !(row.page && DESKTOP_ONLY_PAGES.has(row.page));
 }
 
-/** Rows the phone shows its own way: Theme and Follow system become one Look row. */
-export const PHONE_REPLACED: ReadonlySet<string> = new Set(["theme", "followSystem"]);
+/** Rows the phone shows its own way: Theme and Follow system become one Look row, and the phone has its own away-from-home quality. */
+export const PHONE_REPLACED: ReadonlySet<string> = new Set(["theme", "followSystem", "qualityAway"]);
 
 /** A row's words said for a phone: "this computer" becomes "this phone". */
 export function phoneText(text: string): string {

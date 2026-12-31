@@ -615,6 +615,32 @@ async fn setting_changes_ramp_without_clicks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_the_limiter_off_on_loud_mid_song_never_clips() {
+    let mut r = rig(true).await;
+    // A quiet song (-24 LUFS) peaking at full scale: Loud raises it past its
+    // peak and the limiter holds the peaks back.
+    let amp = 0.9;
+    add(&r, "a", wav(secs(3.0), |i| (tone(i, amp), tone(i, amp))));
+    let info = TrackAudio { measured_lufs: Some(-24.0), measured_peak: Some(amp), target_lufs: Some(-21.0), ..Default::default() };
+    r.res.info.lock().insert("a".into(), info);
+    let loud = DspSettings { leveling: Leveling::Smart, level: dsp::LoudLevel::Loud, limiter: true, ..Default::default() };
+    r.engine.set_dsp(loud);
+    r.engine.load(tr("a", "x", 1, 3.0), "ia".into(), 0, true).unwrap();
+    while r.cap.len_frames(2) < secs(0.8) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    // Off: the song comes down to where its peak fits, at once.
+    r.engine.set_dsp(DspSettings { limiter: false, ..loud });
+    until(&mut r.events, drained).await;
+    let got = settled_samples(&r.cap, secs(3.0) * 2).await;
+    let loudest = got.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(loudest <= dsp::LIMIT_CEILING + 1e-3, "loudest {loudest}");
+    let end = &got[got.len() - secs(0.2) * 2..];
+    let peak = end.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!((peak - dsp::PEAK_ROOM).abs() < 0.02, "ends at {peak}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn switching_headphone_correction_mid_song_never_jumps_in_level() {
     let mut r = rig(true).await;
     let amp = 0.2;

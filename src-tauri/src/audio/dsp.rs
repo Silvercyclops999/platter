@@ -991,9 +991,9 @@ impl Chain {
         self.dip_phase = 1;
     }
 
-    /// A correction swap waits for the bottom of the dip.
+    /// A correction swap or a limiter switch waits for the bottom of the dip.
     pub fn swap_pending(&self) -> bool {
-        self.corr_pending
+        self.corr_pending || self.lim_on != self.lim_want
     }
 
     /// The correction in use (or about to be, after a dip).
