@@ -26,14 +26,34 @@ export function LinkAskDialog() {
         A link opened Platter. Going ahead will {w.does}, connecting through {relayName(ask.relay)}. Links don't say who made them, so only go ahead if
         you know who sent it.
       </p>
-      <div className="confirm__actions">
-        <Button ref={no} variant="ghost" onClick={declineLink}>
-          Not now
-        </Button>
-        <Button variant="primary" onClick={() => void confirmLink()}>
-          {w.yes}
-        </Button>
-      </div>
+      {ask.what === "join" ? (
+        <>
+          <p className="confirm__body link-ask__room">
+            Are you with them? Here with them, it plays on their speaker and this is a remote: see what's on, add songs and skip. Somewhere else, it
+            plays here too.
+          </p>
+          <div className="confirm__actions link-ask__actions">
+            <Button ref={no} variant="ghost" onClick={declineLink}>
+              Not now
+            </Button>
+            <Button variant="secondary" onClick={() => void confirmLink(undefined, { room: true })}>
+              Here with them
+            </Button>
+            <Button variant="primary" onClick={() => void confirmLink(undefined, { room: false })}>
+              Somewhere else
+            </Button>
+          </div>
+        </>
+      ) : (
+        <div className="confirm__actions">
+          <Button ref={no} variant="ghost" onClick={declineLink}>
+            Not now
+          </Button>
+          <Button variant="primary" onClick={() => void confirmLink()}>
+            {w.yes}
+          </Button>
+        </div>
+      )}
     </Dialog>
   );
 }

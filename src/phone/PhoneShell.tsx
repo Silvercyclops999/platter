@@ -14,6 +14,7 @@ import { ShellHosts } from "../shell/ShellHosts";
 import { startLyricsTrust } from "../shell/lyrics";
 import { useLibraryRecents } from "../shell/useLibrary";
 import { startDownloads } from "../stores/downloads";
+import { startSocial } from "../stores/social";
 import { loadOwnLyricsIds } from "../stores/lyricsEditor";
 import { useCurrentEntry, type HistoryEntry, type Route } from "../stores/router";
 import { usePlayer } from "../stores/player";
@@ -23,6 +24,7 @@ import { ACTION_LABEL, LibraryGuide, runBannerAction } from "../shell/HealthBann
 import { tap } from "./bits";
 import { LyricsScreen } from "./LyricsScreen";
 import { MiniPlayer } from "./MiniPlayer";
+import { SessionBar } from "./SessionSheet";
 import { CLOSE_MS, NowPlaying } from "./NowPlaying";
 import { PhoneAlbum } from "./pages/Album";
 import { PhoneArtist } from "./pages/Artist";
@@ -117,6 +119,8 @@ export function PhoneShell() {
   useEffect(() => void startDownloads(), []);
   useEffect(() => void followSleep(), []);
   useEffect(() => afterFirstPaint(() => void startLyricsTrust()), []);
+  // Follows, What's new and listening sessions follow the core here too.
+  useEffect(() => afterFirstPaint(() => void startSocial()), []);
   useEffect(() => followStatusBar(), []);
   // A page reached from elsewhere (a link in a sheet) lights its own tab.
   useEffect(() => {
@@ -130,6 +134,7 @@ export function PhoneShell() {
       </main>
       <div ref={dock} className="ph-dock" aria-hidden={covered || undefined} inert={inertUnder || undefined}>
         <HealthStrip />
+        <SessionBar />
         <MiniPlayer />
         <nav className="ph-tabs" aria-label="Tabs">
           {TABS.map((t) => {

@@ -3772,6 +3772,8 @@ export interface ListenPerson {
   cantHear: boolean;
   /** The host's view: where "Let them listen from my server" is for them. */
   offer?: ListenOffer | null;
+  /** In the room with the host: nothing plays on their device. */
+  room?: boolean;
 }
 
 /** "Let them listen from my server", for one guest (the host's view). */
@@ -3787,9 +3789,12 @@ export interface ListenMissing {
   unreleased: boolean;
 }
 
-/** An invite: a single-use link that runs out. */
+/** An invite: one link for everyone, until it runs out or a new one replaces it. */
 export interface ListenInvite {
+  /** The web link to share: opens the join page in any browser, which offers Platter to people who have it. */
   link: string;
+  /** The same invite as a platter:// link. */
+  appLink?: string;
   /** The link as a QR code: rows of "0" and "1" (dark). */
   qr: { size: number; rows: string[] } | null;
   /** Unix ms. */
@@ -3811,8 +3816,8 @@ export interface ListenView {
   guestsCanControl: boolean;
   /** Who added the song playing (a person id). */
   nowBy: string | null;
-  /** The shared up next, and who added each song. */
-  queue: { trackId: string; by: string | null }[];
+  /** The shared up next, who added each song, and who it is as the host sent it. */
+  queue: { trackId: string; by: string | null; title?: string | null; artist?: string | null }[];
   status: ListenStatus | null;
   relay: RelayHealth;
   /** Host: the names of guests who can't hear the song playing. */
@@ -3823,6 +3828,31 @@ export interface ListenView {
   anotherVersion: boolean;
   /** Host: "Let them listen from my server" can be offered. */
   offerServer?: boolean;
+  /** Guest: in the room with the host, so nothing plays here. */
+  room?: boolean;
+  /** Guest: the song playing in the session, as the host sent it. */
+  now?: ListenNow | null;
+}
+
+/** The song playing in a session (a guest in the room shows this). */
+export interface ListenNow {
+  trackId: string;
+  title: string | null;
+  artist: string | null;
+  unreleased: boolean;
+  /** Where the host was at `at` (unix ms here). */
+  positionMs: number;
+  at: number;
+  durationMs: number;
+  playing: boolean;
+}
+
+/** A song a search of the host's music found (`listen_find`). */
+export interface ListenFound {
+  trackId: string;
+  title: string;
+  artist: string;
+  durationMs: number;
 }
 
 // ---------------------------------------------------------------- sharing

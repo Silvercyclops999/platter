@@ -6,7 +6,7 @@
  */
 import { create } from "zustand";
 import { backend, type Backend } from "../lib/backend";
-import type { ActivityPanel, AppError, FollowedArtist, ListenOp, ListenView } from "../lib/types";
+import type { ActivityPanel, AppError, FollowedArtist, ListenFound, ListenOp, ListenView } from "../lib/types";
 import { useSettings } from "./settings";
 import { copyText, toast } from "./toasts";
 import type { MenuItem } from "./ui";
@@ -26,6 +26,8 @@ export const NO_SESSION: ListenView = {
   cantHear: [],
   missing: null,
   anotherVersion: false,
+  room: false,
+  now: null,
 };
 
 interface SocialState {
@@ -221,24 +223,59 @@ export async function endSession(b: Backend = backend): Promise<void> {
   }
 }
 
-export async function joinSession(link: string, b: Backend = backend): Promise<void> {
+export async function joinSession(link: string, b: Backend = backend, room = false): Promise<void> {
   try {
-    const v = await b.listenJoin(link);
+    const v = await b.listenJoin(link, room);
     useSocial.setState({ listen: v });
-    toast.info(`Listening along with ${v.hostName ?? "the host"}`);
+    toast.info(room ? `In ${v.hostName ?? "the host"}'s listening session. It plays on their speaker.` : `Listening along with ${v.hostName ?? "the host"}`);
   } catch (e) {
     toast.error(errText(e) || "Couldn't join the listening session");
   }
 }
 
 /** Songs into the session's queue. */
-export async function addToSession(ids: string[], b: Backend = backend): Promise<void> {
+export async function addToSession(ids: string[], b: Backend = backend): Promise<boolean> {
   try {
     await b.listenAdd(ids);
     toast.info(ids.length === 1 ? "Added to the session's queue" : `${ids.length} songs added to the session's queue`);
+    return true;
   } catch (e) {
     toast.error(errText(e) || "Couldn't add to the session");
+    return false;
   }
+}
+
+/** A guest: in the room with the host (nothing plays here) or somewhere else (play along). */
+export async function setRoom(room: boolean, b: Backend = backend): Promise<void> {
+  try {
+    useSocial.setState({ listen: await b.listenSetRoom(room) });
+    toast.info(room ? "It plays on the host's speaker now" : "Playing along here");
+  } catch (e) {
+    toast.error(errText(e) || "Couldn't change that");
+  }
+}
+
+/** Search the host's music (the host's own when hosting). */
+export async function findInSession(query: string, b: Backend = backend): Promise<ListenFound[]> {
+  return b.listenFind(query);
+}
+
+/** Share the invite: the system share sheet where there is one, else copy it. */
+export async function shareInvite(): Promise<void> {
+  const v = useSocial.getState().listen;
+  const link = v.invite?.link;
+  if (!link) return;
+  const nav = typeof navigator === "undefined" ? undefined : (navigator as Navigator & { share?: (d: ShareData) => Promise<void> });
+  if (nav?.share) {
+    try {
+      await nav.share({ title: "Listen along", text: `Listen along with ${v.hostName ?? "me"}`, url: link });
+      return;
+    } catch (e) {
+      // Closed without sharing: nothing to do.
+      if ((e as { name?: string })?.name === "AbortError") return;
+    }
+  }
+  copyText(link);
 }
 
 export function copyInvite() {

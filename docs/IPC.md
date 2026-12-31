@@ -2269,9 +2269,11 @@ old layout so the map doesn't flip over.
 | `whats_new_seen` | – | – |
 | `listen_state` | – | `ListenView` |
 | `listen_start` | – | `ListenView` with the first invite |
-| `listen_invite` | `{ fresh: bool }` | `ListenView` with an unused invite (a new one when `fresh`, or when the last was used or ran out). Host only |
+| `listen_invite` | `{ fresh: bool }` | `ListenView` with the session's invite (a new one when `fresh` or when the last ran out; a new one stops the old one working). Host only |
 | `listen_stop` | – | – (ends the session you host, or leaves the one you're in) |
-| `listen_join` | `{ link }` | `ListenView` (`connecting` until the host's first state arrives) |
+| `listen_join` | `{ link, room: bool \| null }` | `ListenView` (`connecting` until the host's first state arrives). `link` is a `platter://join/` link or the join page's web link. With `room`, nothing plays here: the host's speaker plays and this is a remote. Joining the session you're in again only sets `room` |
+| `listen_set_room` | `{ room: bool }` | `ListenView`. Guest only: in the room (nothing plays here) or somewhere else (play along) |
+| `listen_find` | `{ query }` | `FoundSong[]`, at most 12, from the host's library (the host searches its own). Unreleased songs are left out when the host hides unreleased titles. `network` when the host doesn't answer in time |
 | `listen_add` | `{ trackIds: string[] }` | – (a guest's go to the host) |
 | `listen_control` | `{ op: ListenOp }` | – (a guest's go to the host; refused when the host only lets others add) |
 | `listen_remove` | `{ personId }` | `ListenView`. Host only |
@@ -2284,7 +2286,19 @@ old layout so the map doesn't flip over.
 
 `WhatsNew = { following: bool, items: { album: Album, new: bool }[], unseen }`
 
-`ListenView = { role: "none"|"host"|"guest", sessionId?, hostName?, invite?: { link, qr?: { size, rows }, expiresAt (unix ms) }, people: { id, name, avatar?, host, me, cantHear }[], listeners: string[], guestsCanControl, nowBy?, queue: { trackId, by? }[], status?: "connecting"|"live"|"hostGone"|"ended"|"removed", relay: "connecting"|"ok"|"unreachable"|"limited", cantHear: string[], missing?: { title?, artist?, unreleased }, anotherVersion }`
+`ListenView = { role: "none"|"host"|"guest", sessionId?, hostName?, invite?: { link, appLink, qr?: { size, rows }, expiresAt (unix ms) }, people: { id, name, avatar?, host, me, cantHear, room? }[], listeners: string[], guestsCanControl, nowBy?, queue: { trackId, by?, title?, artist? }[], status?: "connecting"|"live"|"hostGone"|"ended"|"removed", relay: "connecting"|"ok"|"unreachable"|"limited", cantHear: string[], missing?: { title?, artist?, unreleased }, anotherVersion, room?, now?: { trackId, title?, artist?, unreleased, positionMs, at (unix ms), durationMs, playing } }`
+
+`FoundSong = { trackId, title, artist, durationMs }`
+
+The invite's `link` is the join page on the web, with the invite after the
+`#` so it never reaches the web server; `appLink` is the same invite as a
+`platter://join/` link and the QR code holds `link`. One invite lets anyone
+in until it runs out. Removing someone makes a new one. A guest's `now` is
+the song playing as the host sent it, with where the host was at `at` on
+this clock, so a guest in the room can show it without playing anything.
+A guest's added songs go with their title, artist and length, so a guest
+on another server can add its own copies: the host matches each to a copy
+of its own and says which it has none of.
 
 For the host, `cantHear` on a person and the `cantHear` names say who has no
 copy of the song playing. For a guest, `missing` says the host's song isn't

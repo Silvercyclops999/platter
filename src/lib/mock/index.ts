@@ -4143,8 +4143,14 @@ export class MockBackend implements Backend {
   listenStop() {
     return this.delay(() => this.social.stop());
   }
-  listenJoin(link: string) {
-    return this.delay(() => this.social.join(link));
+  listenJoin(link: string, room?: boolean) {
+    return this.delay(() => this.social.join(link, room ?? false));
+  }
+  listenSetRoom(room: boolean) {
+    return this.delay(() => this.social.setRoom(room));
+  }
+  listenFind(query: string) {
+    return this.delay(() => this.social.find(query));
   }
   listenAdd(trackIds: string[]) {
     return this.delay(() => this.social.add(trackIds));

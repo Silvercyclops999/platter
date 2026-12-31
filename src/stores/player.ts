@@ -344,7 +344,7 @@ export const player = {
       .catch(report),
   queueAdd: (trackIds: string[], at: QueueAt) =>
     // Listening along: the queue here is the host's, so add there.
-    guestLive() ? addToSession(trackIds) : backend.queueAdd(trackIds, at).catch(report),
+    guestLive() ? addToSession(trackIds).then(() => {}) : backend.queueAdd(trackIds, at).catch(report),
   /**
    * "Add to queue" from a menu: to the end of the queue, then a short toast
    * with the cover (the song's own for one song, else `thumb` when given).
@@ -352,7 +352,7 @@ export const player = {
   addToQueue: (tracks: { id: string; thumb: string | null }[], thumb?: string | null) => {
     if (!tracks.length) return Promise.resolve();
     // Listening along: into the shared queue, through the host.
-    if (guestLive()) return addToSession(tracks.map((t) => t.id));
+    if (guestLive()) return addToSession(tracks.map((t) => t.id)).then(() => {});
     return backend
       .queueAdd(
         tracks.map((t) => t.id),
