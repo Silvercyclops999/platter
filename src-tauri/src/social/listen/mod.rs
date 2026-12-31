@@ -3,8 +3,8 @@
 //!
 //! Everyone connects only to a relay (an ntfy server, [`relay`]), never to
 //! each other. Every message is sealed end to end ([`seal`]); the relay sees
-//! random topic names and ciphertext. Invites are random single-use tokens
-//! ([`invite`]). Guests play from their own access to the host's server, so
+//! random topic names and ciphertext. Invites are random tokens
+//! ([`invite`]), one link for everyone until it runs out or is replaced. Guests play from their own access to the host's server, so
 //! songs travel as rating keys, with who each song is (MusicBrainz id,
 //! title, artist, length) for guests without the host's copy, who play the
 //! same song from their own library when they have it ([`matching`]). No
@@ -12,9 +12,10 @@
 //!
 //! Channels (each a topic and a key from a secret only participants hold):
 //! - per invite: `invite up` (guest → host) and `invite down` (host →
-//!   guest), from the token. The first guest to answer agrees a key with the
-//!   host (SPAKE2 over the invite secret) and gets, sealed with it, its own
-//!   secret and the broadcast secret. The token is then used up.
+//!   guest), from the token. Each guest who answers agrees a key with the
+//!   host (SPAKE2 over the invite secret from Platter, X25519 from the join
+//!   web page) and gets, sealed with it, its own secret and the broadcast
+//!   secret.
 //! - per guest: `guest up` and `guest down`, from the guest's secret.
 //! - `broadcast` (host → all guests), from a secret that changes whenever
 //!   someone leaves or is removed, so they can't keep listening in.
@@ -304,6 +305,19 @@ pub fn target_at(st: &State, rtt_ms: u64, now_ms: u64) -> u64 {
     let since = if st.at > 0 && now_ms >= st.at && now_ms - st.at <= CLOCK_TRUST_MS { now_ms - st.at } else { rtt_ms / 2 };
     let at = if st.pl { st.p + since } else { st.p };
     if st.d > 0 { at.min(st.d) } else { at }
+}
+
+/// A state heard at `heard` (this clock) as it stands at `now`: the spot
+/// moved on while playing, stamped now. For catching up on an old state.
+pub fn aged(mut st: State, heard: u64, now: u64) -> State {
+    if heard == 0 || now <= heard {
+        return st;
+    }
+    let base = target_at(&st, 0, heard);
+    let at = if st.pl { base + (now - heard) } else { base };
+    st.p = if st.d > 0 { at.min(st.d) } else { at };
+    st.at = now;
+    st
 }
 
 /// [`target_at`] now.
@@ -602,10 +616,48 @@ struct HostInvite {
     /// Join attempts answered: each one's nonce and the answer (sent again
     /// if asked). One link lets anyone in until it runs out or is replaced.
     answers: Vec<(String, Msg)>,
+    /// New join attempts it may still answer now (refills over time), so
+    /// someone holding the link can't spend the relay's daily allowance.
+    joins: JoinBudget,
 }
+
+/// Turning down a request for going too fast. Not sent back: an answer to
+/// each would spend the relay's allowance just the same.
+const TOO_MANY: &str = "Too many requests at once. Try again in a moment.";
 
 /// Answers an invite remembers (a lost answer is sent again).
 const ANSWERS_KEPT: usize = 4 * MAX_GUESTS;
+
+/// New join attempts one link answers in a burst, and how often one more
+/// is allowed after that.
+pub const JOIN_BURST: f64 = 24.0;
+pub const JOIN_REFILL_MS: u64 = 30_000;
+
+/// A small token bucket for join attempts.
+#[derive(Debug, Clone, Copy)]
+pub struct JoinBudget {
+    left: f64,
+    at: u64,
+}
+
+impl JoinBudget {
+    pub fn new(now: u64) -> Self {
+        Self { left: JOIN_BURST, at: now }
+    }
+    /// Take one if there's one left.
+    pub fn take(&mut self, now: u64) -> bool {
+        if now > self.at {
+            self.left = (self.left + (now - self.at) as f64 / JOIN_REFILL_MS as f64).min(JOIN_BURST);
+            self.at = now;
+        }
+        if self.left >= 1.0 {
+            self.left -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 struct HostGuest {
     id: String,
@@ -1171,7 +1223,7 @@ impl ListenAlong {
         let (up, down) = invite_channels(&token);
         let link = token.web_link();
         let app_link = token.link();
-        h.invites.push(HostInvite { token, up, down, link, app_link, expires_ms, answers: Vec::new() });
+        h.invites.push(HostInvite { token, up, down, link, app_link, expires_ms, answers: Vec::new(), joins: JoinBudget::new(now_ms()) });
         h.refresh_topics();
     }
 
@@ -1221,10 +1273,15 @@ impl ListenAlong {
                 return;
             }
             let full = h.guests.len() >= MAX_GUESTS;
+            let cached = h.invites[idx].answers.iter().find(|(nonce, _)| *nonce == n).map(|(_, a)| a.clone());
+            // Past the budget, new attempts get no answer at all.
+            if cached.is_none() && !h.invites[idx].joins.take(now) {
+                return tracing::debug!("too many join attempts on one link; not answering");
+            }
             let inv = &h.invites[idx];
             let down = inv.down.clone();
-            if let Some((_, answer)) = inv.answers.iter().find(|(nonce, _)| *nonce == n) {
-                Some((down, answer.clone(), false))
+            if let Some(answer) = cached {
+                Some((down, answer, false))
             } else if inv.expires_ms <= now {
                 Some((down, Msg::Refused { n, why: Why::Expired }, false))
             } else if full {
@@ -1326,6 +1383,9 @@ impl ListenAlong {
             let then = match env.m {
                 Msg::Hello { name, rm } => {
                     let name = clean_name(&name);
+                    // A change is told to everyone, so it costs like a request.
+                    let changes = (!name.is_empty() && name != h.guests[i].name) || h.guests[i].room != rm;
+                    let (name, rm) = if changes && !self.guest_op_allowed(&gid) { (String::new(), h.guests[i].room) } else { (name, rm) };
                     if !name.is_empty() && name != h.guests[i].name {
                         h.guests[i].name = name;
                         renamed = true;
@@ -1398,7 +1458,9 @@ impl ListenAlong {
                 }
             }
             Then::Op(gid, op) => {
-                if let Err(msg) = self.run_op(&gid, op).await {
+                if let Err(msg) = self.run_op(&gid, op).await
+                    && msg != TOO_MANY
+                {
                     let down = match &*self.inner.mode.lock() {
                         Mode::Host(h) => h.guests.iter().find(|g| g.id == gid).map(|g| g.down.clone()),
                         _ => None,
@@ -1410,8 +1472,10 @@ impl ListenAlong {
                 self.inner.poke.notify_one();
             }
             Then::Find(gid, down, q) => {
+                let q: String = q.chars().take(FIND_TEXT_MAX).collect();
                 let msg = match self.find_here(&gid, &q).await {
                     Ok(r) => Msg::Found { q, r },
+                    Err(msg) if msg == TOO_MANY => return,
                     Err(msg) => Msg::Denied { msg },
                 };
                 self.send_host(generation, &relay, &down, msg, &[]).await;
@@ -1525,7 +1589,7 @@ impl ListenAlong {
     async fn run_op(&self, gid: &str, op: Op) -> Result<(), String> {
         let host = self.my_name();
         if gid != HOST_ID && !self.guest_op_allowed(gid) {
-            return Err("Too many requests at once. Try again in a moment.".into());
+            return Err(TOO_MANY.into());
         }
         if !self.can_control() && !matches!(op, Op::Add { .. }) {
             return Err(format!("{host} only lets others add songs."));
@@ -1589,7 +1653,7 @@ impl ListenAlong {
                     .ok_or_else(|| "That song isn't in the queue anymore.".to_string())?;
                 // Each step is a request: the one already counted, and the rest.
                 if gid != HOST_ID && !self.guest_ops_take(gid, steps.len().saturating_sub(1)) {
-                    return Err("Too many requests at once. Try again in a moment.".into());
+                    return Err(TOO_MANY.into());
                 }
                 p.queue_moves(steps).await.map_err(failed)
             }
@@ -1601,7 +1665,7 @@ impl ListenAlong {
     /// the host hides their titles. Err: why not, in words for them.
     async fn find_here(&self, gid: &str, q: &str) -> Result<Vec<Hit>, String> {
         if gid != HOST_ID && !self.guest_op_allowed(gid) {
-            return Err("Too many requests at once. Try again in a moment.".into());
+            return Err(TOO_MANY.into());
         }
         let q: String = q.chars().filter(|c| !c.is_control()).take(FIND_TEXT_MAX).collect::<String>().trim().to_string();
         if q.chars().count() < 2 {
@@ -1875,6 +1939,10 @@ impl ListenAlong {
                 return Err(AppError::Invalid("Joining was cancelled.".into()));
             }
             *mode = Mode::Guest(f);
+        }
+        if room {
+            // The host's speaker plays it; what was playing here stops.
+            self.pause_here().await;
         }
         tokio::spawn(self.clone().pump(generation, relay, topics_rx));
         tokio::spawn(self.clone().guest_tick(generation));
@@ -2275,16 +2343,16 @@ impl ListenAlong {
             Mode::Guest(f) => {
                 f.room = room;
                 f.told = None;
-                Some((self.inner.generation.load(Ordering::SeqCst), f.relay.clone(), f.up.clone(), f.me.clone(), f.last.clone()))
+                Some((self.inner.generation.load(Ordering::SeqCst), f.relay.clone(), f.up.clone(), f.me.clone(), f.last.clone().map(|st| aged(st, f.last_at, now_ms()))))
             }
             _ => return Err(AppError::Invalid("You're not in a listening session.".into())),
         };
         let Some((generation, relay, up, me, last)) = got else { return Ok(self.view()) };
         if room {
-            // The host's speaker plays it now.
-            if self.inner.deps.player.now().await.is_ok_and(|n| n.playing) {
-                let _ = self.inner.deps.player.pause().await;
-            }
+            // The host's speaker plays it now. Taken with the follow lock so
+            // a follow already under way can't start it again after.
+            let _one = self.inner.follow_lock.lock().await;
+            self.pause_here().await;
         }
         if let Err(e) = self.send(&relay, &up, Sender::Guest, &me, Msg::Hello { name: self.my_name(), rm: room }, &[]).await {
             self.set_health(generation, e.into());
@@ -2295,6 +2363,13 @@ impl ListenAlong {
             self.follow(generation, st).await;
         }
         Ok(self.view())
+    }
+
+    /// Pause this player if it's playing (a guest moving into the room).
+    async fn pause_here(&self) {
+        if self.inner.deps.player.now().await.is_ok_and(|n| n.playing) {
+            let _ = self.inner.deps.player.pause().await;
+        }
     }
 
     /// Search the host's music (a guest's search goes through the host; the
@@ -2434,5 +2509,21 @@ fn fit(st: &mut State, guests: usize) {
     while size(st) > seal::MAX_BODY && !st.q.is_empty() {
         let keep = st.q.len() / 2;
         st.q.truncate(keep);
+    }
+    // Long names of many people: shorter names, then pictures go.
+    for max in [16, 8] {
+        if size(st) <= seal::MAX_BODY {
+            return;
+        }
+        for p in &mut st.ppl {
+            if p.name.chars().count() > max {
+                p.name = p.name.chars().take(max).collect();
+            }
+        }
+    }
+    if size(st) > seal::MAX_BODY {
+        for p in &mut st.ppl {
+            p.av = None;
+        }
     }
 }

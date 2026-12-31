@@ -20,7 +20,10 @@ export class RelayError extends Error {
 
 const ok = (t: string) => /^[0-9a-f]{40}$/.test(t);
 
-export function ntfy(base: string, f: typeof fetch = (...a) => fetch(...a)): Relay {
+/** ntfy sends a keepalive about every 45 s; a stream quiet for longer than this died without saying so. */
+export const IDLE_MS = 120_000;
+
+export function ntfy(base: string, f: typeof fetch = (...a) => fetch(...a), idleMs = IDLE_MS): Relay {
   const root = base.replace(/\/+$/, "");
   return {
     async publish(topic, body) {
@@ -36,6 +39,13 @@ export function ntfy(base: string, f: typeof fetch = (...a) => fetch(...a)): Rel
     subscribe(topics, since, on) {
       const ctl = new AbortController();
       let closed = false;
+      let idle: ReturnType<typeof setTimeout> | null = null;
+      // A phone that slept can leave a stream open that never brings anything again.
+      const alive = () => {
+        if (idle) clearTimeout(idle);
+        idle = setTimeout(() => ctl.abort(), idleMs);
+      };
+      alive();
       void (async () => {
         try {
           if (!topics.every(ok)) throw new RelayError(false);
@@ -48,6 +58,7 @@ export function ntfy(base: string, f: typeof fetch = (...a) => fetch(...a)): Rel
           for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
+            alive();
             buf += dec.decode(value, { stream: true });
             let nl: number;
             while ((nl = buf.indexOf("\n")) >= 0) {
@@ -67,6 +78,7 @@ export function ntfy(base: string, f: typeof fetch = (...a) => fetch(...a)): Rel
         } catch {
           // Closed by us, or the connection dropped: said below.
         }
+        if (idle) clearTimeout(idle);
         if (!closed) on({ kind: "closed" });
       })();
       return {

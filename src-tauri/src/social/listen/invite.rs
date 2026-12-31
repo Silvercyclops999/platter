@@ -10,9 +10,10 @@
 //!
 //! Everything in it is random except the expiry, and the relay URL, which
 //! is there only when the host uses its own relay instead of the default.
-//! No IP, host, port, Plex address, machine id or token is ever in it. The
-//! secret is good once: the first person who answers it gets in, and the
-//! host turns away anyone else (see `seal::pake_host`).
+//! No IP, host, port, Plex address, machine id or token is ever in it.
+//! Anyone holding it can join until it runs out or the host makes a new
+//! one; each joiner agrees a key of their own with the host
+//! (`seal::pake_host`, `seal::web_host`).
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;

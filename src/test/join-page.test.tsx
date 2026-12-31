@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { JoinPage } from "../join/JoinPage";
 import * as P from "../join/protocol";
 import { FakeHost, FakeRelay } from "./joinFakes";
@@ -105,5 +105,26 @@ describe("joining from the web page", () => {
   it("explains a link that isn't an invite", () => {
     render(<JoinPage session={null} appLink={null} />);
     expect(screen.getByRole("heading", { name: "This link doesn't open a listening session" })).toBeTruthy();
+  });
+});
+
+describe("a phone that slept", () => {
+  it("joins again with the same name after a long quiet, since the host let the old guest go", async () => {
+    const relay = new FakeRelay();
+    const host = new FakeHost(relay);
+    const real = Date.now.bind(Date);
+    let ahead = 0;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
+    const s = new JoinSession(P.parseToken(host.link)!, relay, { ...FAST, awayMs: 8 * 60_000 }, memoryStore());
+    await s.join("Robin");
+    await waitFor(() => expect(s.snapshot.phase).toBe("live"));
+    expect(host.guests).toHaveLength(1);
+    // Nine minutes with no timers running, then the page wakes.
+    ahead = 9 * 60_000;
+    await waitFor(() => expect(host.guests).toHaveLength(2), { timeout: 3000 });
+    expect(host.guests[1].name).toBe("Robin");
+    await waitFor(() => expect(s.snapshot.phase).toBe("live"));
+    await s.leave();
+    spy.mockRestore();
   });
 });

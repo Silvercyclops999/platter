@@ -44,10 +44,16 @@ export interface Timing {
   /** The host sends at least this often while people listen, plus a grace. */
   hostGoneMs: number;
   pingMs: number;
+  /**
+   * Quiet this long (a locked phone runs no timers) and the host has likely
+   * let this guest go, so join again with the same name. Under the host's
+   * ten minutes.
+   */
+  awayMs?: number;
   retryMs: number;
 }
 
-const TIMING: Timing = { answerMs: 20_000, hostGoneMs: 210_000, pingMs: 180_000, retryMs: 2_000 };
+const TIMING: Timing = { answerMs: 20_000, hostGoneMs: 210_000, pingMs: 180_000, retryMs: 2_000, awayMs: 8 * 60_000 };
 
 export interface Store {
   get(k: string): string | null;
@@ -78,6 +84,7 @@ export class JoinSession {
   private hits = new Map<string, P.Song>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private pinged = 0;
+  private sent = 0;
   private state: P.SessionState | null = null;
   private arrived = 0;
   private readonly key: string;
@@ -215,6 +222,11 @@ export class JoinSession {
   }
 
   private tick() {
+    const away = this.t.awayMs;
+    if (away && this.kept && this.sent && this.now() - this.sent > away && (this.view.phase === "live" || this.view.phase === "hostGone")) {
+      void this.rejoin();
+      return;
+    }
     const live = this.view.phase === "live";
     if (live && this.now() - this.heard > this.t.hostGoneMs) this.set({ phase: "hostGone" });
     if ((live || this.view.phase === "hostGone") && this.now() - this.pinged > this.t.pingMs) {
@@ -293,6 +305,7 @@ export class JoinSession {
     this.kept = { ...this.kept, c: this.kept.c + 1 };
     this.save();
     const env: P.Envelope = { r: "g", f: this.kept.me, c: this.kept.c, x: this.now() + P.TTL_MS, m };
+    this.sent = this.now();
     try {
       await this.relay.publish(c.up.topic, P.seal(c.up, env));
     } catch (e) {
@@ -318,7 +331,12 @@ export class JoinSession {
       this.finds.set(text, list);
       setTimeout(() => reject(new Error("No answer from the host. Try again in a moment.")), this.t.answerMs);
     });
-    await this.send({ k: "cmd", op: "find", q: text });
+    try {
+      await this.send({ k: "cmd", op: "find", q: text });
+    } catch (e) {
+      got.catch(() => {});
+      throw e;
+    }
     return got;
   }
 
@@ -326,6 +344,21 @@ export class JoinSession {
   async add(hit: P.Hit): Promise<void> {
     this.set({ error: null });
     await this.send({ k: "cmd", op: "add", ids: [hit.k], songs: [this.hits.get(hit.k) ?? hit.s] });
+  }
+
+  /** Join again as someone new after a long sleep; the host forgot the old one. */
+  private async rejoin(): Promise<void> {
+    const name = this.kept?.name ?? "Guest";
+    this.listening?.close();
+    this.listening = null;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.store.remove(this.key);
+    this.kept = null;
+    this.chans = null;
+    this.since = null;
+    this.sent = 0;
+    await this.join(name);
   }
 
   async leave(): Promise<void> {

@@ -19,8 +19,9 @@
 //! when one of the tags is the one it computes itself.
 //!
 //! Joining uses SPAKE2 over the invite's secret ([`pake_guest_start`],
-//! [`pake_host`]): the first person to answer the invite and the host end up
-//! with a key nobody else who saw (or later gets) the invite can work out.
+//! [`pake_host`]), or X25519 from the join web page ([`web_host`]): each
+//! person who answers the invite and the host end up with a key of their
+//! own that nobody else who saw the exchange can work out.
 
 use std::collections::HashMap;
 

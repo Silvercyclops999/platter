@@ -88,7 +88,8 @@ export class FakeHost {
     await this.send(P.channel(this.bcastSecret, "broadcast"), { k: "state", ...st }, this.guests.map((g) => g.tag));
   }
   onGuest(id: string, body: string) {
-    const g = this.guests.find((x) => x.id === id)!;
+    const g = this.guests.find((x) => x.id === id);
+    if (!g) return;
     const env = P.open(g.up, body, Date.now());
     if (!env || env.f !== id) return;
     const m = env.m as P.Msg & Partial<P.Op>;

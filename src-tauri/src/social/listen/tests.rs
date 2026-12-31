@@ -1503,6 +1503,60 @@ fn a_relay_pause_follows_the_latest_reason_and_a_burst_counts_once() {
 // ---- everyone: one link, the room, the web page, searching the host -----------------
 
 #[test]
+fn one_link_answers_a_burst_of_joins_then_one_every_little_while() {
+    let t0 = 1_000_000;
+    let mut b = JoinBudget::new(t0);
+    for _ in 0..JOIN_BURST as usize {
+        assert!(b.take(t0));
+    }
+    // Someone hammering the link gets nothing more for now.
+    assert!(!b.take(t0 + 1));
+    assert!(b.take(t0 + JOIN_REFILL_MS + 1));
+    assert!(!b.take(t0 + JOIN_REFILL_MS + 2));
+    // A quiet while fills it back up, never past the burst.
+    let later = t0 + JOIN_REFILL_MS * 1000;
+    for _ in 0..JOIN_BURST as usize {
+        assert!(b.take(later));
+    }
+    assert!(!b.take(later));
+}
+
+#[test]
+fn sixteen_people_with_long_names_still_fit_in_one_message() {
+    let mut s = st(Some("a"), 1, true);
+    let long = "Ω".repeat(40);
+    s.ppl = std::iter::once(Person { id: HOST_ID.into(), name: long.clone(), av: None, rm: false })
+        .chain((0..MAX_GUESTS).map(|i| Person { id: format!("{i:016x}"), name: format!("{long}{i}"), av: None, rm: i % 2 == 0 }))
+        .collect();
+    fit(&mut s, MAX_GUESTS);
+    let plain = serde_json::to_vec(&Msg::State(s.clone())).unwrap().len() + 96;
+    let sealed = 2 + (12 + plain + 16).div_ceil(3) * 4 + 1 + (MAX_GUESTS * 16).div_ceil(3) * 4;
+    assert!(sealed <= seal::MAX_BODY, "{sealed}");
+    assert_eq!(s.ppl.len(), MAX_GUESTS + 1);
+    assert!(s.ppl.iter().all(|p| !p.name.is_empty()));
+}
+
+#[test]
+fn a_state_heard_minutes_ago_catches_up_to_now_before_playing_along() {
+    // Switching from the room to playing here uses the last state heard.
+    let mut s = st(Some("a"), 10_000, true);
+    s.d = 600_000;
+    s.at = 5_000_000 - 1_000;
+    let now = 5_000_000 + 90_000;
+    let a = aged(s.clone(), 5_000_000, now);
+    assert_eq!((a.p, a.at), (101_000, now));
+    // So the spot reads right at once.
+    assert_eq!(target_at(&a, 400, now), 101_000);
+    // Paused stays put; never past the end; nothing heard leaves it alone.
+    s.pl = false;
+    assert_eq!(aged(s.clone(), 5_000_000, now).p, 10_000);
+    s.pl = true;
+    s.d = 50_000;
+    assert_eq!(aged(s.clone(), 5_000_000, now).p, 50_000);
+    assert_eq!(aged(s.clone(), 0, now), s);
+}
+
+#[test]
 fn a_guest_works_out_the_hosts_spot_from_its_clock_when_the_clocks_agree() {
     let mut s = st(Some("a"), 10_000, true);
     // No stamp (a host from before it): half the round trip.
