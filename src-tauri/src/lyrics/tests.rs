@@ -233,7 +233,7 @@ async fn unreleased_songs_get_lyrics_matched_by_title() {
     f.http.route(
         "api/search",
         200,
-        &serde_json::json!([record("Test Artist", "Opening", 191.0, Some(SYNCED), None)]).to_string(),
+        &serde_json::json!([record("Test Artist", "Opening", 191.6, Some(SYNCED), None)]).to_string(),
     );
     // Found for another album: held back from an unreleased song...
     let s = f.svc.shown("801").await.unwrap().unwrap();

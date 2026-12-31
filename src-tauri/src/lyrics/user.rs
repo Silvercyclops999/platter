@@ -44,10 +44,12 @@ impl OwnLyrics {
 
 /// A transcription's text as lyrics.
 fn heard_lyrics(text: &str) -> Option<Lyrics> {
-    use crate::lyrics::transcribe::lines::{strip_music_symbols, without_loops};
+    use crate::lyrics::transcribe::lines::{guesses, strip_music_symbols, without_loops};
     // Saved before music symbols and loops were left out.
     let mut l = to_lyrics(&without_loops(&strip_music_symbols(text)))?;
     l.source = LyricsSource::Auto;
+    let guesses = guesses(text);
+    l.timed.iter_mut().for_each(|t| t.guess = guesses.contains(&t.start_ms) && !t.text.is_empty());
     Some(l)
 }
 

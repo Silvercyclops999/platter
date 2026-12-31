@@ -626,8 +626,10 @@ button.ph-credits__name::before { content: ""; position: absolute; inset: 0; }
 /* Reduced motion: the words light at once, no fade. */
 :root[data-reduced-motion="true"] :is(.ph-lyric, .ph-lyrics-card__line) .lyrics__word { transition: none; }
 @media (prefers-reduced-motion: reduce) { :is(.ph-lyric, .ph-lyrics-card__line) .lyrics__word { transition: none !important; } }
+/* Heard, and not surely right. */
+:is(.ph-lyric, .ph-lyrics-card__line).is-guess { font-style: italic; font-weight: 500; }
 .ph-lyric--gap { min-height: 1.28em; letter-spacing: 0.2em; }
-.ph-lyrics__none, .ph-lyrics__credit { margin: 24px 0 0; font-size: 13px; color: rgba(255, 250, 240, 0.7); }
+.ph-lyrics__none, .ph-lyrics__note, .ph-lyrics__credit { margin: 24px 0 0; font-size: 13px; color: rgba(255, 250, 240, 0.7); }
 /* After a hand scroll: back to the current line, just above the controls. */
 .ph-lyrics__follow {
   position: absolute;

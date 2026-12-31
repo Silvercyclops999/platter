@@ -789,7 +789,7 @@ async fn candidates_that_disagree_without_the_model_say_so() {
 async fn other_versions_wait_for_use_anyway_unless_the_audio_matches() {
     let f = fx();
     f.remove_model();
-    f.lrclib_search(serde_json::json!([hit("Crown Season", 205.0, &lrc(KING_A))]));
+    f.lrclib_search(serde_json::json!([hit("Crown Season", 206.6, &lrc(KING_A))]));
     // An unreleased take of KING: the album's lyrics are held back.
     let s = f.svc.shown("801").await.unwrap().unwrap();
     assert_eq!(s.notice, Some(Notice::VersionHeld));
@@ -801,7 +801,7 @@ async fn other_versions_wait_for_use_anyway_unless_the_audio_matches() {
     assert!(s.chosen && s.lyrics.synced && s.notice.is_none());
     // With the model, the recording decides.
     let f = fx();
-    f.lrclib_search(serde_json::json!([hit("Crown Season", 205.0, &lrc(KING_A))]));
+    f.lrclib_search(serde_json::json!([hit("Crown Season", 206.6, &lrc(KING_A))]));
     f.hears(timeline(KING_A, |t| t));
     // Shown at once while the recording decides.
     assert_eq!(f.svc.shown("801").await.unwrap().unwrap().check, Some(candidates::Note::Checking));
@@ -818,7 +818,7 @@ async fn other_versions_wait_for_use_anyway_unless_the_audio_matches() {
         200,
         &serde_json::json!([{
             "trackName": "Opening (Alternate Version)", "artistName": "Test Artist", "albumName": "Single",
-            "duration": 200.0, "syncedLyrics": lrc(KING_A)
+            "duration": 201.6, "syncedLyrics": lrc(KING_A)
         }])
         .to_string(),
     );

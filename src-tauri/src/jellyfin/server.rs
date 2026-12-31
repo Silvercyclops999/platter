@@ -1115,7 +1115,7 @@ pub fn lyrics_of(dto: LyricDto) -> Option<crate::plex::details::Lyrics> {
     let timed = if synced {
         dto.lyrics
             .iter()
-            .filter_map(|l| Some(LyricLine { start_ms: (l.start? / 10_000).min(u32::MAX as u64) as u32, text: l.text.clone(), words: Vec::new() }))
+            .filter_map(|l| Some(LyricLine { start_ms: (l.start? / 10_000).min(u32::MAX as u64) as u32, text: l.text.clone(), words: Vec::new(), guess: false }))
             .collect()
     } else {
         Vec::new()

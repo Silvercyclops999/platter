@@ -3723,7 +3723,7 @@ export function SettingsPage({ page: pageProp, section: sectionProp }: { page?: 
       group: "Lyrics",
       title: "Use released lyrics for other versions",
       description: "Other versions show the released version's lyrics without asking.",
-      more: "Unreleased songs, alternate versions, live takes and songs with a version tag show lyrics found for the released version without asking. Off asks first with Use anyway, unless the check finds they match the song.",
+      more: "Unreleased songs, alternate versions, live takes and songs with a version tag show lyrics found for the released version without asking. Off asks first with Use anyway, unless they match the song. Lines that match the singing always show.",
       control: (ids) => toggle(s, "lyricsReleasedForVersions", ids),
     },
     {
