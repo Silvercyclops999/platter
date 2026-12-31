@@ -110,7 +110,8 @@ export function PhoneSearch() {
     backend.searchRecentRemove(i.kind, i.id).catch(() => {});
   };
   const cantPlay = useCantPlay();
-  const cat = useCatalogueSearch(offline ? "" : q, "all");
+  const [attempt, setAttempt] = useState(0);
+  const cat = useCatalogueSearch(offline ? "" : q, "all", attempt);
   const all = res ? phoneResults(res) : [];
   const kinds = SEARCH_KINDS.filter((k) => k.id === "all" || all.some((h) => hitInfo(h)?.kind === k.id));
   // A pill picked for an earlier search that has none of its kind now, or
@@ -252,7 +253,14 @@ export function PhoneSearch() {
           {nothingAnywhere && <p className="ph-rows__note">Nothing in your library matches "{q}".</p>}
           {getNote && <p className="ph-rows__note">{getNote}</p>}
           <PhoneCatalogue c={cat} kind={shown} skipArtist={catTop?.mbid} getSpots={getSpots} />
-          {lookFailed && <p className="ph-rows__note">Couldn't look beyond your library just now. Try again in a moment.</p>}
+          {lookFailed && (
+            <p className="ph-rows__note">
+              Couldn't look beyond your library just now.{" "}
+              <button type="button" className="ph-link-btn" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </button>
+            </p>
+          )}
           {closeLast && hits.length > 0 && (
             <section aria-label="Close matches in your library" className="ph-search__catalogue">
               <h2 className="ph-section-title">Close matches in your library</h2>

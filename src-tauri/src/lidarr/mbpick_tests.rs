@@ -518,3 +518,76 @@ fn an_album_you_have_isnt_offered_under_a_longer_name_or_another_title() {
     matched.mbid = Some(RG_SECOND.to_ascii_lowercase());
     assert!(matches!(vet(&g, &want(), &[matched], true), Err(Refusal::TitleClash { unreleased: false, .. })));
 }
+
+/// MusicBrainz busy for the first `busy` asks, then answering.
+struct BusyThen {
+    busy: Mutex<u32>,
+    status: u16,
+    calls: Mutex<u32>,
+}
+
+#[async_trait]
+impl crate::artistinfo::http::InfoHttp for BusyThen {
+    async fn get(&self, _url: &str, _h: &[(&'static str, String)]) -> AppResult<crate::artistinfo::http::HttpResponse> {
+        *self.calls.lock() += 1;
+        let mut busy = self.busy.lock();
+        let status = if *busy > 0 {
+            *busy -= 1;
+            self.status
+        } else {
+            200
+        };
+        Ok(crate::artistinfo::http::HttpResponse { status, body: bytes::Bytes::from_static(b"{\"artists\":[]}"), ..Default::default() })
+    }
+}
+
+fn busy_mb(busy: u32, status: u16) -> (MbCached, Arc<BusyThen>, tempfile::TempDir) {
+    use crate::artistinfo::limit::{MB_BACKOFF_FIRST, MB_BACKOFF_MAX};
+    let dir = tempfile::tempdir().unwrap();
+    let db = DbHandle::open(dir.path().join("b.db")).unwrap();
+    let http = Arc::new(BusyThen { busy: Mutex::new(busy), status, calls: Mutex::new(0) });
+    let limiter = Arc::new(Limiter::per_second(1.0).with_backoff(MB_BACKOFF_FIRST, MB_BACKOFF_MAX));
+    (MbCached { http: http.clone(), limiter, db, clock: Arc::new(|| 1_000), ttl: CACHE_TTL }, http, dir)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_search_waits_out_a_busy_moment_and_asks_again() {
+    let (mb, http, _d) = busy_mb(1, 503);
+    let url = crate::discover::mb::artist_search_url("northlight");
+    assert!(mb.get(&url).await.unwrap().is_some(), "the second ask answered");
+    assert_eq!(*http.calls.lock(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_search_asks_again_only_once() {
+    let (mb, http, _d) = busy_mb(5, 503);
+    let url = crate::discover::mb::artist_search_url("northlight");
+    assert!(mb.get(&url).await.unwrap_err().to_string().contains(MB_DOWN));
+    assert_eq!(*http.calls.lock(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lookup_by_id_doesnt_wait_on_a_busy_answer() {
+    let (mb, http, _d) = busy_mb(1, 503);
+    assert!(mb.get(&group_url(RG_SECOND)).await.is_err());
+    assert_eq!(*http.calls.lock(), 1, "background lookups try again later on their own");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_search_doesnt_wait_out_a_long_pause() {
+    let (mb, http, _d) = busy_mb(1, 503);
+    mb.limiter.throttled(Some(60));
+    let url = crate::discover::mb::artist_search_url("northlight");
+    assert!(mb.get(&url).await.is_err());
+    assert_eq!(*http.calls.lock(), 0, "paused for a minute: says so at once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_musicbrainz_pauses_seconds_not_minutes() {
+    let (mb, _http, _d) = busy_mb(1, 503);
+    let _ = mb.get(&group_url(RG_SECOND)).await;
+    let left = mb.limiter.paused_for().unwrap();
+    assert!(left <= std::time::Duration::from_secs(5), "{left:?}");
+    tokio::time::advance(std::time::Duration::from_secs(6)).await;
+    assert!(mb.get(&group_url(RG_SECOND)).await.unwrap().is_some());
+}

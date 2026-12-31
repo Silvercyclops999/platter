@@ -32,7 +32,7 @@ use super::cache::{self, MBID_ROW};
 use super::fanart::Fanart;
 use super::http::InfoHttp;
 use super::lastfm::Lastfm;
-use super::limit::Limiter;
+use super::limit::{Limiter, MB_BACKOFF_FIRST, MB_BACKOFF_MAX};
 use super::listenbrainz::{KnownSong, LbStats, ListenBrainz};
 use super::mbdetails::{self, AlbumCredits, CreditsState, LibTrack, MbArtist, MbRelease};
 use super::merge::{self, PlexArtist, Sources};
@@ -188,8 +188,10 @@ impl Default for Limiters {
             // Paid TheAudioDB keys allow 100 a minute; stay well under.
             audiodb: Limiter::per_second(1.0),
             listenbrainz: Limiter::per_second(1.0),
-            // MusicBrainz allows one request a second.
-            musicbrainz: Arc::new(Limiter::per_second(1.0)),
+            // MusicBrainz allows one request a second. Its busy answers
+            // (mostly its search servers) pass in seconds, and searches
+            // share this pause, so it stays short.
+            musicbrainz: Arc::new(Limiter::per_second(1.0).with_backoff(MB_BACKOFF_FIRST, MB_BACKOFF_MAX)),
         }
     }
 }
