@@ -708,6 +708,9 @@ pub struct Settings {
     pub phone_mobile_quality: MobileQuality,
     /// Phone: a light tap of feedback on the player's controls (this device only).
     pub phone_haptics: bool,
+    /// Phone: the Home Screen and Lock Screen widgets show the song and
+    /// cover; off, they show only the buttons (this device only).
+    pub phone_widget_song: bool,
     /// CarPlay: play on where you left off when the car connects (this device only).
     pub carplay_resume: bool,
     /// CarPlay: with no signal, lists show only what's downloaded (this device only).
@@ -1361,6 +1364,7 @@ impl Default for Settings {
             phone_keep_recent: 50,
             phone_mobile_quality: MobileQuality::Auto,
             phone_haptics: true,
+            phone_widget_song: true,
             carplay_resume: true,
             carplay_offline_downloads: true,
             siri_dislike_hides: true,
@@ -1877,6 +1881,7 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "phoneKeepRecent",
     "phoneMobileQuality",
     "phoneHaptics",
+    "phoneWidgetSong",
     "carplayResume",
     "carplayOfflineDownloads",
     "notifyNewReleases",
@@ -2063,6 +2068,7 @@ pub struct SettingsPatch {
     pub phone_keep_recent: Option<u32>,
     pub phone_mobile_quality: Option<MobileQuality>,
     pub phone_haptics: Option<bool>,
+    pub phone_widget_song: Option<bool>,
     pub carplay_resume: Option<bool>,
     pub carplay_offline_downloads: Option<bool>,
     pub siri_dislike_hides: Option<bool>,
@@ -2469,6 +2475,7 @@ impl Settings {
         set(&mut self.phone_mobile_downloads, p.phone_mobile_downloads);
         set(&mut self.phone_mobile_quality, p.phone_mobile_quality);
         set(&mut self.phone_haptics, p.phone_haptics);
+        set(&mut self.phone_widget_song, p.phone_widget_song);
         set(&mut self.carplay_resume, p.carplay_resume);
         set(&mut self.carplay_offline_downloads, p.carplay_offline_downloads);
         set(&mut self.siri_dislike_hides, p.siri_dislike_hides);
@@ -2911,6 +2918,7 @@ impl Settings {
             close_to_tray: self.close_to_tray,
             launch_at_login: self.launch_at_login,
             go_offline: self.go_offline,
+            widget_song: self.phone_widget_song,
         }
     }
 
@@ -4984,7 +4992,7 @@ mod tests {
         assert!(!db.link_featured());
         assert_eq!(live.art_cap.load(Ordering::Relaxed), 512 * MB);
         // Media controls, tray and launch at login get the change at once.
-        assert_eq!(live.platform.get(), PlatformSettings { media_keys: false, media_session: false, close_to_tray: true, launch_at_login: true, go_offline: false });
+        assert_eq!(live.platform.get(), PlatformSettings { media_keys: false, media_session: false, close_to_tray: true, launch_at_login: true, go_offline: false, widget_song: true });
 
         // Partial patch leaves other fields alone.
         st.set(SettingsPatch { report_plays: Some(true), ..Default::default() }).await.unwrap();
@@ -5028,7 +5036,7 @@ mod tests {
         assert!(!s.media_keys && !s.media_session && s.close_to_tray && s.launch_at_login);
         assert_eq!(
             fresh.platform.get(),
-            PlatformSettings { media_keys: false, media_session: false, close_to_tray: true, launch_at_login: true, go_offline: false }
+            PlatformSettings { media_keys: false, media_session: false, close_to_tray: true, launch_at_login: true, go_offline: false, widget_song: true }
         );
         assert!(!s.ab_loop_handles && !s.up_next_line && !s.volume_percent && s.notify_track_change);
         assert!(!s.playlist_ask_duplicates);
@@ -5978,6 +5986,20 @@ mod tests {
         // Saved settings from before the phone keep their defaults.
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(old.phone_keep_recent, 50);
+    }
+
+    #[test]
+    fn widget_song_stays_on_this_device_and_reaches_the_widgets() {
+        let d = Settings::default();
+        assert!(d.phone_widget_song, "on by default");
+        assert!(d.platform().widget_song);
+        assert!(DEVICE_SETTINGS.contains(&"phoneWidgetSong") && !SYNCED_SETTINGS.contains(&"phoneWidgetSong"));
+        let mut s = Settings::default();
+        let p: SettingsPatch = serde_json::from_str(r#"{"phoneWidgetSong":false}"#).unwrap();
+        s.apply(&p).unwrap();
+        assert!(!s.phone_widget_song);
+        assert!(!s.platform().widget_song, "the widgets hear about it");
+        assert_eq!(serde_json::to_value(&s).unwrap()["phoneWidgetSong"], false);
     }
 
     #[test]

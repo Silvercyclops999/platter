@@ -28,7 +28,7 @@ export const KEEP_RECENT: SelectOption<string>[] = PHONE_KEEP_RECENT_CHOICES.map
 type Ids = { title: string; desc: string };
 const wait = <Skeleton width={40} height={24} radius="pill" />;
 
-type PhoneSwitch = "phoneMobileDownloads" | "phoneHaptics" | "carplayResume" | "carplayOfflineDownloads";
+type PhoneSwitch = "phoneMobileDownloads" | "phoneHaptics" | "phoneWidgetSong" | "carplayResume" | "carplayOfflineDownloads";
 
 function sw(s: Settings | null, key: PhoneSwitch, ids: Ids) {
   if (!s) return wait;
@@ -143,6 +143,16 @@ export function phoneRows(s: Settings | null): RowDef[] {
       title: "Haptics on controls",
       description: "A light tap when you press play, skip or switch tabs. This device only.",
       control: (ids) => sw(s, "phoneHaptics", ids),
+    },
+    {
+      key: "phoneWidgetSong",
+      section: "Downloads and devices",
+      group: GROUP,
+      title: "Song on widgets",
+      description: "Home Screen and Lock Screen widgets show the song and cover. This device only.",
+      more:
+        "Add Platter from the Home Screen's Edit button, the Lock Screen's Customize, or Control Center. Off: widgets show only play, pause and skip, so nobody sees what you're playing. This device only.",
+      control: (ids) => sw(s, "phoneWidgetSong", ids),
     },
     {
       key: "carplayResume",

@@ -11,6 +11,8 @@ pub mod audio_route;
 pub mod audio_session;
 #[cfg(target_os = "ios")]
 mod ios_session;
+#[cfg(target_os = "ios")]
+mod ios_widgets;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub mod route_move;
 #[cfg(target_os = "ios")]
@@ -40,6 +42,8 @@ pub mod thumbbar;
 #[cfg(desktop)]
 pub mod tray;
 pub mod visibility;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub mod widgets;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -66,11 +70,13 @@ pub struct PlatformSettings {
     pub launch_at_login: bool,
     /// Go offline (the menu bar's check follows it).
     pub go_offline: bool,
+    /// The iPhone's widgets show the song and cover (off: just the buttons).
+    pub widget_song: bool,
 }
 
 impl Default for PlatformSettings {
     fn default() -> Self {
-        Self { media_keys: true, media_session: true, close_to_tray: false, launch_at_login: false, go_offline: false }
+        Self { media_keys: true, media_session: true, close_to_tray: false, launch_at_login: false, go_offline: false, widget_song: true }
     }
 }
 
@@ -269,7 +275,7 @@ impl Platform {
         let set_keys = move |on: bool| keys::apply(&keys_app, on, keys_cmd.clone());
         let _ = std::thread::Builder::new()
             .name("platter-media".into())
-            .spawn(move || run_worker(controller, rx, worker_tx, art, cover_dir, rt, set_keys, db));
+            .spawn(move || run_worker(controller, rx, worker_tx, art, cover_dir, rt, set_keys, db, None, false));
 
         // Seed the worker with the restored queue (the player doesn't emit
         // until something changes).
@@ -382,12 +388,22 @@ impl Platform {
                 }
             });
         }
+        // The widgets' buttons, including any pressed while the app started.
+        let to_player: Arc<dyn Fn(OsCommand) + Send + Sync> = Arc::new(on_command.clone());
+        widgets::REMOTE.lock().connect(to_player);
         let controller = Controller::new(session_factory(app), Arc::new(on_command));
         let worker_tx = tx.clone();
         let rt = tauri::async_runtime::handle();
         let _ = std::thread::Builder::new()
             .name("platter-media".into())
-            .spawn(move || run_worker(controller, rx, worker_tx, art, cover_dir, rt, |_| {}, db));
+            .spawn({
+                // Known before the first song, so a hidden song is never written.
+                let widget_song = switches.get().widget_song;
+                move || {
+                    let feed = widgets::Feed::on_this_device();
+                    run_worker(controller, rx, worker_tx, art, cover_dir, rt, |_| {}, db, feed, widget_song)
+                }
+            });
         {
             let tx = tx.clone();
             tauri::async_runtime::spawn(async move {
@@ -425,9 +441,31 @@ fn run_worker(
     rt: tauri::async_runtime::RuntimeHandle,
     set_keys: impl Fn(bool),
     db: DbHandle,
+    mut widgets: Option<widgets::Feed>,
+    mut widget_song: bool,
 ) {
-    while let Ok(msg) = rx.recv() {
+    loop {
+        // With widgets, a short wait, so changes held back by fast skipping
+        // still get written when the player goes quiet.
+        let msg = if widgets.is_some() {
+            match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                Ok(m) => Some(m),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => break,
+            }
+        };
         let at = Instant::now();
+        let Some(msg) = msg else {
+            if let Some(w) = widgets.as_mut() {
+                w.tick(at);
+            }
+            continue;
+        };
         match msg {
             Msg::State(s) => {
                 let before = c.track_id().map(str::to_owned);
@@ -457,6 +495,7 @@ fn run_worker(
             }
             Msg::Position(p) => c.on_position(&p, at),
             Msg::Settings(s) => {
+                widget_song = s.widget_song;
                 c.set_enabled(s.media_session);
                 #[cfg(desktop)]
                 set_keys(keys::wants_shortcuts(&s, c.is_attached()));
@@ -464,6 +503,9 @@ fn run_worker(
                 set_keys(false);
             }
             Msg::Cover(id, path) => c.on_cover(&id, path),
+        }
+        if let Some(w) = widgets.as_mut() {
+            w.update(c.now(), c.playback(), widget_song, std::time::SystemTime::now(), at);
         }
     }
 }

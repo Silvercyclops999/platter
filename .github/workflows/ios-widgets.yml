@@ -1,0 +1,93 @@
+name: ios-widgets
+
+# Builds the iPhone widgets and the app's Swift side, and then the whole
+# app for the simulator with the widgets inside, so a break shows up here
+# instead of on the next phone build. Nothing is signed.
+on:
+  push:
+    branches: [main, "check/**"]
+    paths:
+      - "src-tauri/ios/**"
+      - "scripts/ios-widgets.mjs"
+      - "src-tauri/src/platform/widgets.rs"
+      - "src-tauri/src/platform/ios_widgets.rs"
+      - "src-tauri/Info.ios.plist"
+      - ".github/workflows/ios-widgets.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src-tauri/ios/**"
+      - "scripts/ios-widgets.mjs"
+      - "src-tauri/src/platform/widgets.rs"
+      - "src-tauri/src/platform/ios_widgets.rs"
+      - "src-tauri/Info.ios.plist"
+      - ".github/workflows/ios-widgets.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-widgets-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  widgets:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ios-sim
+      - run: npm ci
+      - run: xcodebuild -version
+      - run: brew install xcodegen
+      - name: Make the Xcode project
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        run: npm run tauri ios init -- --ci
+      - name: App icons
+        run: npm run tauri icon src-tauri/app-icon.svg
+      - name: Add the widgets
+        run: node scripts/ios-widgets.mjs
+      - name: Running the script again changes nothing
+        run: |
+          cp src-tauri/gen/apple/project.yml /tmp/project.yml
+          cp src-tauri/gen/apple/platter-widgets.yml /tmp/platter-widgets.yml
+          node scripts/ios-widgets.mjs --no-generate
+          diff /tmp/project.yml src-tauri/gen/apple/project.yml
+          diff /tmp/platter-widgets.yml src-tauri/gen/apple/platter-widgets.yml
+      - name: Build the widgets
+        run: >
+          xcodebuild -project src-tauri/gen/apple/platter.xcodeproj -target PlatterWidgets
+          -sdk iphonesimulator -configuration debug CODE_SIGNING_ALLOWED=NO build
+      - name: Build the app for the simulator
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        run: npm run tauri ios build -- --debug --target aarch64-sim --ci
+      - name: The widgets are inside the app, with the app's version
+        run: |
+          app=$(find src-tauri/gen/apple/build -name "Platter.app" -type d | head -1)
+          echo "app: $app"
+          test -n "$app"
+          appex="$app/PlugIns/PlatterWidgets.appex"
+          test -d "$appex"
+          plutil -p "$appex/Info.plist"
+          a=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Info.plist")
+          w=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$appex/Info.plist")
+          echo "app $a, widgets $w"
+          test "$a" = "$w"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$appex/Info.plist" | grep -q widgetkit-extension
+          # The Rust core's entry point for the widget buttons is linked in.
+          nm "$app/Platter" 2>/dev/null | grep -q platter_widget_command || nm "$app/Platter.debug.dylib" | grep -q platter_widget_command
+          # The bridge the Rust core looks up by name is there.
+          strings "$app/Platter"* | grep -q PlatterWidgetsBridge
