@@ -697,7 +697,9 @@ impl Lidarr {
         // The names could still be the same and the disks not: what Lidarr
         // sees in its folder mustn't be the curated albums.
         let seen = c.client.list_folder(&plan.artist.path).await?;
-        let names: Vec<String> = seen.directories.iter().map(|d| format!(" {} ", title_key(&d.name))).collect();
+        // For a folder that isn't there yet, Lidarr lists the one above it.
+        let inside = |p: &str| NormPath::parse(p).parent().is_some_and(|up| up == ap);
+        let names: Vec<String> = seen.directories.iter().filter(|d| inside(&d.path)).map(|d| format!(" {} ", title_key(&d.name))).collect();
         for m in &guards {
             let titles: std::collections::HashSet<String> = m.titles.iter().map(|t| title_key(t)).filter(|t| !t.is_empty()).collect();
             let there = titles.iter().filter(|t| names.iter().any(|n| n.contains(&format!(" {t} ")))).count();

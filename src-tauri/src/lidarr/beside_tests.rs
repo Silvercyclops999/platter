@@ -216,6 +216,35 @@ async fn a_folder_that_shows_the_curated_albums_under_another_name_gets_nothing(
     r.lidarr.request(input(RG_SECOND, "Second Wind", None)).await.unwrap();
 }
 
+/// Lidarr makes the folder with the first download. Until then it answers
+/// with what's above it, which says nothing about the artist's folder.
+#[tokio::test]
+async fn a_folder_that_isnt_there_yet_is_fine() {
+    let r = rig();
+    curate(&r, OWN);
+    {
+        let mut st = r.web.st.lock();
+        st.no_folder = true;
+        st.folders = vec!["First Light".into(), "Quiet Sketches".into()];
+    }
+    let rec = r.lidarr.request(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    assert_eq!(rec.state, RequestState::Searching, "{:?}", rec.message);
+    assert_eq!(rec.destination.as_deref(), Some(OWN));
+    writes(&r);
+}
+
+/// Where Lidarr keeps the artist is read for every request, not once.
+#[tokio::test]
+async fn the_folder_is_read_again_for_every_request() {
+    let r = rig();
+    curate(&r, OWN);
+    r.lidarr.request(input(RG_SECOND, "Second Wind", None)).await.unwrap();
+    let n = r.web.writes().len();
+    r.web.st.lock().artists[0]["path"] = json!(CURATED);
+    r.lidarr.request(input(RG_EP, "Small Hours", None)).await.unwrap_err();
+    assert_eq!(r.web.writes().len(), n, "seconds later, and nothing sent");
+}
+
 /// The artist's folder is moved onto the curated files after the request:
 /// no search goes out again, by hand or on its own.
 #[tokio::test]
