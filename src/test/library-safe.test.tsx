@@ -63,7 +63,9 @@ describe("the list of what left", () => {
   it("lists songs by day, marks them seen when opened, and a song looks for itself in search", async () => {
     const user = userEvent.setup();
     const now = Math.floor(Date.now() / 1000);
-    setGone([song(1, now - 60), song(2, now - 120)]);
+    // Both went today, even when the test runs just after midnight.
+    const midnight = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000);
+    setGone([song(1, Math.max(now - 60, midnight)), song(2, Math.max(now - 120, midnight))]);
     expect(await backend.librarySafety()).toEqual({ songs: 2, playlists: 0 });
     render(<PhoneGone />);
     const today = await screen.findByRole("region", { name: "Today" });
