@@ -23,7 +23,7 @@ import { dockInset } from "../phone/dockInset";
 import { PhoneShell } from "../phone/PhoneShell";
 import { CLOSE_MS } from "../phone/NowPlaying";
 import { phone, usePhoneUi } from "../phone/phoneUi";
-import { SIRI_PHRASES } from "../phone/phoneSettings";
+import { CAR_WORDS, SIRI_PHRASES } from "../phone/phoneSettings";
 import { dropIndex } from "../phone/Sheets";
 import { cancelSleep, sleepLabel, startSleep, useSleep } from "../stores/sleep";
 import { plateText, remaining } from "../phone/bits";
@@ -697,6 +697,21 @@ describe("phone settings", () => {
       expect(s.carplayResume).toBe(false);
       expect(s.carplayOfflineDownloads).toBe(false);
     });
+  });
+
+  it("words in the car start in the car, can change, and stay off the computer", async () => {
+    const { unmount } = render(<SettingsPage section="Downloads and devices" />);
+    expect(await screen.findByText("Words in the car")).toBeInTheDocument();
+    const row = document.querySelector('[data-setting="carplayWords"]') as HTMLElement;
+    expect(within(row).getByText("In the car")).toBeInTheDocument();
+    expect(CAR_WORDS.map((o) => o.label)).toEqual(["In the car", "Car and Lock Screen", "Off"]);
+    await backend.settingsSet({ carplayWords: "always" });
+    expect((await backend.settingsGet()).carplayWords).toBe("always");
+    unmount();
+    usePhoneForm.setState({ phone: false });
+    render(<SettingsPage />);
+    await screen.findAllByText("Download location");
+    expect(screen.queryByText("Words in the car")).not.toBeInTheDocument();
   });
 
   it("Siri has a row of things to say and a dislike choice that hides by default", async () => {

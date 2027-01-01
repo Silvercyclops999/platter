@@ -7,7 +7,7 @@
 import { Select, type SelectOption } from "../components/Select";
 import { Skeleton } from "../components/Skeleton";
 import { Switch } from "../components/Switch";
-import { PHONE_KEEP_RECENT_CHOICES, PHONE_WATCH_ROOM_CHOICES, type MobileQuality, type Settings } from "../lib/types";
+import { PHONE_KEEP_RECENT_CHOICES, PHONE_WATCH_ROOM_CHOICES, type CarWords, type MobileQuality, type Settings } from "../lib/types";
 import type { RowDef } from "../pages/SettingsPage";
 import { updateSettings } from "../stores/settings";
 
@@ -18,6 +18,12 @@ export const MOBILE_QUALITY: SelectOption<MobileQuality>[] = [
   { value: "256", label: "256 kbps" },
   { value: "192", label: "192 kbps" },
   { value: "128", label: "128 kbps" },
+];
+
+export const CAR_WORDS: SelectOption<CarWords>[] = [
+  { value: "car", label: "In the car" },
+  { value: "always", label: "Car and Lock Screen" },
+  { value: "off", label: "Off" },
 ];
 
 export const KEEP_RECENT: SelectOption<string>[] = PHONE_KEEP_RECENT_CHOICES.map((n) => ({
@@ -193,6 +199,23 @@ export function phoneRows(s: Settings | null): RowDef[] {
       description: "With no signal, CarPlay lists only what's downloaded. This device only.",
       more: "Off: everything stays listed, and what needs a connection says so. This device only.",
       control: (ids) => sw(s, "carplayOfflineDownloads", ids),
+    },
+    {
+      key: "carplayWords",
+      section: "Downloads and devices",
+      group: CARPLAY,
+      title: "Words in the car",
+      description: "The words of the playing song, line by line, as a card on CarPlay's Home screen. This device only.",
+      more:
+        "Needs iOS 26 or later. iPhone lets the card start only while Platter is open on the phone or the car's screen; after that it follows every song. " +
+        "You can also add the Words widget to CarPlay: on the iPhone open Settings, General, CarPlay, your car, Widgets. " +
+        "Car and Lock Screen: the card also shows away from the car, on the Lock Screen, whenever music plays. Off also stops the Words widget. With Song on widgets off, no words show. This device only.",
+      control: (ids) =>
+        s ? (
+          <Select value={s.carplayWords} options={CAR_WORDS} onChange={(v) => updateSettings({ carplayWords: v })} labelledBy={ids.title} describedBy={ids.desc} />
+        ) : (
+          wait
+        ),
     },
     {
       key: "siriPhrases",

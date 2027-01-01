@@ -127,6 +127,19 @@ impl MobileQuality {
     }
 }
 
+/// When the phone shows the playing song's words as a card in the car
+/// (a Live Activity; CarPlay shows it on its Home screen).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CarWords {
+    /// Only while CarPlay is connected.
+    #[default]
+    Car,
+    /// Also on the Lock Screen whenever a song plays.
+    Always,
+    Off,
+}
+
 /// How many recently played songs a phone may keep for offline play.
 pub const PHONE_KEEP_RECENT_CHOICES: [u32; 6] = [0, 25, 50, 100, 250, 500];
 /// Room for the songs kept on the Apple Watch, in GB.
@@ -723,6 +736,8 @@ pub struct Settings {
     pub carplay_resume: bool,
     /// CarPlay: with no signal, lists show only what's downloaded (this device only).
     pub carplay_offline_downloads: bool,
+    /// CarPlay: the playing song's words as a card in the car (this device only).
+    pub carplay_words: CarWords,
     /// Telling Siri "I don't like this song" hides it as well as skipping
     /// it; off only skips (synced).
     pub siri_dislike_hides: bool,
@@ -1377,6 +1392,7 @@ impl Default for Settings {
             phone_watch_room_gb: 2,
             carplay_resume: true,
             carplay_offline_downloads: true,
+            carplay_words: CarWords::Car,
             siri_dislike_hides: true,
             visualizer_cover_tap: true,
             visualizer_style: VisualizerStyle::Grooves,
@@ -1896,6 +1912,7 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "phoneWatchRoomGb",
     "carplayResume",
     "carplayOfflineDownloads",
+    "carplayWords",
     "notifyNewReleases",
     "identifyBySound",
     "soundIdScope",
@@ -2086,6 +2103,7 @@ pub struct SettingsPatch {
     pub phone_watch_room_gb: Option<u32>,
     pub carplay_resume: Option<bool>,
     pub carplay_offline_downloads: Option<bool>,
+    pub carplay_words: Option<CarWords>,
     pub siri_dislike_hides: Option<bool>,
     pub visualizer_cover_tap: Option<bool>,
     pub visualizer_style: Option<VisualizerStyle>,
@@ -2494,6 +2512,7 @@ impl Settings {
         set(&mut self.phone_widget_song, p.phone_widget_song);
         set(&mut self.carplay_resume, p.carplay_resume);
         set(&mut self.carplay_offline_downloads, p.carplay_offline_downloads);
+        set(&mut self.carplay_words, p.carplay_words);
         set(&mut self.siri_dislike_hides, p.siri_dislike_hides);
         set(&mut self.visualizer_cover_tap, p.visualizer_cover_tap);
         set(&mut self.visualizer_style, p.visualizer_style);
@@ -2941,6 +2960,7 @@ impl Settings {
             launch_at_login: self.launch_at_login,
             go_offline: self.go_offline,
             widget_song: self.phone_widget_song,
+            car_words: self.carplay_words,
         }
     }
 
@@ -5017,7 +5037,7 @@ mod tests {
         assert!(!db.link_featured());
         assert_eq!(live.art_cap.load(Ordering::Relaxed), 512 * MB);
         // Media controls, tray and launch at login get the change at once.
-        assert_eq!(live.platform.get(), PlatformSettings { media_keys: false, media_session: false, close_to_tray: true, launch_at_login: true, go_offline: false, widget_song: true });
+        assert_eq!(live.platform.get(), PlatformSettings { media_keys: false, media_session: false, close_to_tray: true, launch_at_login: true, go_offline: false, widget_song: true, car_words: CarWords::Car });
 
         // Partial patch leaves other fields alone.
         st.set(SettingsPatch { report_plays: Some(true), ..Default::default() }).await.unwrap();
@@ -5062,7 +5082,7 @@ mod tests {
         assert!(!s.media_keys && !s.media_session && s.close_to_tray && s.launch_at_login);
         assert_eq!(
             fresh.platform.get(),
-            PlatformSettings { media_keys: false, media_session: false, close_to_tray: true, launch_at_login: true, go_offline: false, widget_song: true }
+            PlatformSettings { media_keys: false, media_session: false, close_to_tray: true, launch_at_login: true, go_offline: false, widget_song: true, car_words: CarWords::Car }
         );
         assert!(!s.ab_loop_handles && !s.up_next_line && !s.volume_percent && s.notify_track_change);
         assert!(!s.playlist_ask_duplicates);
@@ -6041,6 +6061,25 @@ mod tests {
         assert!(!s.carplay_resume && !s.carplay_offline_downloads);
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(old.carplay_resume && old.carplay_offline_downloads, "saved settings from before CarPlay keep the defaults");
+    }
+
+    #[test]
+    fn words_in_the_car_start_in_the_car_and_stay_on_this_device() {
+        let d = Settings::default();
+        assert_eq!(d.carplay_words, CarWords::Car);
+        assert_eq!(d.platform().car_words, CarWords::Car);
+        assert!(DEVICE_SETTINGS.contains(&"carplayWords") && !SYNCED_SETTINGS.contains(&"carplayWords"));
+        let mut s = Settings::default();
+        let p: SettingsPatch = serde_json::from_str(r#"{"carplayWords":"always"}"#).unwrap();
+        s.apply(&p).unwrap();
+        assert_eq!(s.platform().car_words, CarWords::Always, "the phone hears about it");
+        assert_eq!(serde_json::to_value(&s).unwrap()["carplayWords"], "always");
+        let p: SettingsPatch = serde_json::from_str(r#"{"carplayWords":"off"}"#).unwrap();
+        s.apply(&p).unwrap();
+        assert_eq!(s.carplay_words, CarWords::Off);
+        assert!(serde_json::from_str::<SettingsPatch>(r#"{"carplayWords":"sometimes"}"#).is_err());
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.carplay_words, CarWords::Car, "saved settings from before keep the default");
     }
 
     #[test]

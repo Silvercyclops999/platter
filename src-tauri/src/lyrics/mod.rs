@@ -331,7 +331,7 @@ impl Shown {
         Self { notice: Some(n), pick, ..Default::default() }
     }
 
-    fn has_words(&self) -> bool {
+    pub(crate) fn has_words(&self) -> bool {
         self.notice.is_none()
     }
 }
