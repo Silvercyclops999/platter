@@ -42,7 +42,9 @@ permissions:
 jobs:
   widgets:
     runs-on: macos-latest
-    timeout-minutes: 60
+    # A changed Cargo.lock starts the Rust build from nothing, which takes
+    # most of an hour on its own.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
