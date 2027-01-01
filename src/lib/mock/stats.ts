@@ -120,6 +120,25 @@ export function seedStatsHistory(fx: Fixtures, now = Date.now(), sparse = false)
       at += ms + 2_000;
     }
   }
+  // Something played today, up to a moment ago, so the first day of a month
+  // or a year has this month and this year in it too.
+  if (!sparse) {
+    const today_ = rng(20270101);
+    const midnight = today.getTime();
+    let end = now - 1_000;
+    for (let i = 0; i < 5 && end > midnight; i++) {
+      const artist = artists[Math.floor(Math.pow(today_(), 1.6) * artists.length)];
+      const list = byArtist.get(artist.id) ?? [];
+      const t = list[Math.floor(today_() * list.length)];
+      if (!t) continue;
+      const full = Math.min(t.durationMs || 3 * MIN, 7 * MIN);
+      // Just after midnight there's only time for part of a song.
+      const at = Math.max(midnight, end - full);
+      out.push({ trackId: t.id, at, ms: Math.max(1, end - at), from: { kind: "album", id: t.albumId } });
+      end = at - 2_000;
+    }
+    out.sort((a, b) => a.at - b.at);
+  }
   return out.filter((p) => p.ms > 0 && p.at < now);
 }
 
