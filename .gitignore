@@ -47,3 +47,8 @@ CLAUDE.local.md
 .claude/
 *.tsbuildinfo
 /site/
+
+# Apple TV app: generated project and build output
+apple/tv/*.xcodeproj
+apple/PlatterKit/.build
+apple/PlatterKit/.swiftpm
