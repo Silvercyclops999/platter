@@ -150,10 +150,24 @@ final class WordsActivity {
         shown = nil
         // Long enough to end it even if Platter is about to be put to sleep.
         let app = UIApplication.shared
-        let task = app.beginBackgroundTask(withName: "End the words card")
+        let task = BackgroundTask()
+        task.id = app.beginBackgroundTask(withName: "End the words card") { task.finish(app) }
         Task {
             await a.end(nil, dismissalPolicy: .immediate)
-            if task != .invalid { app.endBackgroundTask(task) }
+            task.finish(app)
         }
+    }
+}
+
+/// A background task that is ended once, by whichever comes first: the card
+/// ending or iOS running out of time.
+@MainActor
+private final class BackgroundTask {
+    var id = UIBackgroundTaskIdentifier.invalid
+
+    func finish(_ app: UIApplication) {
+        guard id != .invalid else { return }
+        app.endBackgroundTask(id)
+        id = .invalid
     }
 }

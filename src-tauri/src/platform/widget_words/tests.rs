@@ -351,3 +351,37 @@ fn with_the_setting_off_nothing_is_looked_up() {
     f.update(Some(("1", &one)), Playback::Playing(2_000), true, CarWords::Always, secs(2_000), t0 + Duration::from_secs(2));
     assert_eq!(f.wants_lookup(t0 + Duration::from_secs(2)).as_deref(), Some("1"));
 }
+
+#[test]
+fn two_look_agains_that_find_nothing_drop_the_words() {
+    // "No lyrics" picked on this phone arrives with no event: the second
+    // empty answer in a row counts.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, _) = feed(dir.path());
+    let t0 = Instant::now();
+    playing_one(&mut f, t0);
+    assert!(f.wants_lookup(t0).is_some());
+    f.set_words("1", timed(&[(9_000, "Picked away")]), t0 + Duration::from_secs(1));
+    assert!(f.wants_lookup(t0 + LOOK_AGAIN).is_some());
+    f.set_words("1", Words::None, t0 + LOOK_AGAIN);
+    assert_eq!(read(dir.path())["state"], "timed", "one empty answer keeps them");
+    assert!(f.wants_lookup(t0 + LOOK_AGAIN * 2).is_some());
+    f.set_words("1", Words::None, t0 + LOOK_AGAIN * 2);
+    assert_eq!(read(dir.path())["state"], "none", "the second drops them");
+}
+
+#[test]
+fn a_change_whose_lookup_never_answers_stays_a_change_when_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut f, _) = feed(dir.path());
+    let t0 = Instant::now();
+    playing_one(&mut f, t0);
+    assert!(f.wants_lookup(t0).is_some());
+    f.set_words("1", timed(&[(9_000, "Old")]), t0 + Duration::from_secs(1));
+    f.words_changed(Some("1"));
+    assert!(f.wants_lookup(t0 + Duration::from_secs(2)).is_some());
+    // No answer; asked again after the timeout.
+    assert!(f.wants_lookup(t0 + Duration::from_secs(23)).is_some());
+    f.set_words("1", Words::None, t0 + Duration::from_secs(24));
+    assert_eq!(read(dir.path())["state"], "none", "the change goes through at once");
+}

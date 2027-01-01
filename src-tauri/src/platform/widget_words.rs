@@ -162,6 +162,8 @@ pub struct WordsFeed {
     dirty: bool,
     /// The lookup out now was asked for by such a change.
     out_forced: bool,
+    /// Answers in a row that found less than the timed words shown.
+    empty_streak: u8,
     shown: Option<Visible>,
     /// The playing song's start (`at - position`), or where it is paused,
     /// as last written.
@@ -186,6 +188,7 @@ impl WordsFeed {
             out: false,
             dirty: false,
             out_forced: false,
+            empty_streak: 0,
             shown: None,
             start_ms: None,
             paused_at: None,
@@ -232,7 +235,7 @@ impl WordsFeed {
     /// The words for a song came back. Words of a song no longer playing
     /// are dropped (fast skipping). Returns whether they were taken.
     pub fn set_words(&mut self, song: &str, words: Words, at: Instant) -> bool {
-        let mut forced = true;
+        let mut forced = false;
         if self.asked.as_ref().is_some_and(|(id, _)| id == song) && self.out {
             self.out = false;
             forced = std::mem::take(&mut self.out_forced);
@@ -240,16 +243,21 @@ impl WordsFeed {
         if self.song.as_ref().is_none_or(|(id, _)| id != song) {
             return false;
         }
-        if self.words.as_ref().is_some_and(|(id, w)| id == song && *w == words) {
-            return true;
+        let had_timed = self.words.as_ref().is_some_and(|(id, w)| id == song && matches!(w, Words::Timed(_)));
+        if matches!(words, Words::Timed(_)) || !had_timed {
+            self.empty_streak = 0;
+        } else {
+            // One answer with less than the timed words shown is more likely
+            // no signal than words that went away: keep them until a second
+            // says so too, or the words were changed on purpose (a check,
+            // a pick synced from another device).
+            self.empty_streak = self.empty_streak.saturating_add(1);
+            if !forced && self.empty_streak < 2 {
+                return true;
+            }
+            self.empty_streak = 0;
         }
-        // A look again that comes back with less than timed words is more
-        // likely no signal than words that went away: keep them, unless the
-        // words were changed on purpose (a pick, a check).
-        if !forced
-            && !matches!(words, Words::Timed(_))
-            && self.words.as_ref().is_some_and(|(id, w)| id == song && matches!(w, Words::Timed(_)))
-        {
+        if self.words.as_ref().is_some_and(|(id, w)| id == song && *w == words) {
             return true;
         }
         self.words = Some((song.to_owned(), words));
@@ -278,7 +286,8 @@ impl WordsFeed {
             return None;
         }
         let new_song = self.asked.as_ref().is_none_or(|(asked, _)| asked != id);
-        self.out_forced = self.dirty || new_song;
+        // A forced lookup that timed out stays forced when it's asked again.
+        self.out_forced = self.dirty || (!new_song && self.out && self.out_forced);
         self.dirty = false;
         self.asked = Some((id.clone(), at));
         self.out = true;
