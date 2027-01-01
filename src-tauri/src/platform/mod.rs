@@ -44,8 +44,12 @@ pub mod tray;
 pub mod visibility;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub mod apple_watch;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub mod apple_watch_keep;
 #[cfg(target_os = "ios")]
 pub mod apple_watch_ios;
+#[cfg(target_os = "ios")]
+pub mod apple_watch_keep_ios;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub mod widget_words;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]

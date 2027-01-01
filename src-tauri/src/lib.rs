@@ -1830,6 +1830,9 @@ pub fn run() {
             app.manage(audio::compare::CompareState::default());
             app.manage(app_settings);
             app.manage(live.platform.clone());
+            // The watch's own plays follow Private session and report plays.
+            #[cfg(target_os = "ios")]
+            app.manage(live.tracking.clone());
             // After the platform switches are managed: the watch follows "Song on widgets".
             #[cfg(target_os = "ios")]
             platform::apple_watch_ios::attach(app.handle());

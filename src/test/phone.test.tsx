@@ -657,6 +657,16 @@ describe("phone settings", () => {
     expect(screen.queryByText("Haptics on controls")).not.toBeInTheDocument();
   });
 
+  it("room on the watch starts at 2 GB and takes another size", async () => {
+    render(<SettingsPage section="Downloads and devices" />);
+    expect(await screen.findByText("Room on the watch")).toBeInTheDocument();
+    const row = document.querySelector(`[data-setting="phoneWatchRoomGb"]`) as HTMLElement;
+    expect(within(row).getByText("2 GB")).toBeInTheDocument();
+    expect((await backend.settingsGet()).phoneWatchRoomGb).toBe(2);
+    await backend.settingsSet({ phoneWatchRoomGb: 8 });
+    expect((await backend.settingsGet()).phoneWatchRoomGb).toBe(8);
+  });
+
   it("the song on widgets starts on, turns off, and stays off the computer", async () => {
     const { unmount } = render(<SettingsPage section="Downloads and devices" />);
     expect(await screen.findByText("Song on widgets")).toBeInTheDocument();

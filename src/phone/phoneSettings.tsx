@@ -7,7 +7,7 @@
 import { Select, type SelectOption } from "../components/Select";
 import { Skeleton } from "../components/Skeleton";
 import { Switch } from "../components/Switch";
-import { PHONE_KEEP_RECENT_CHOICES, type CarWords, type MobileQuality, type Settings } from "../lib/types";
+import { PHONE_KEEP_RECENT_CHOICES, PHONE_WATCH_ROOM_CHOICES, type CarWords, type MobileQuality, type Settings } from "../lib/types";
 import type { RowDef } from "../pages/SettingsPage";
 import { updateSettings } from "../stores/settings";
 
@@ -30,6 +30,8 @@ export const KEEP_RECENT: SelectOption<string>[] = PHONE_KEEP_RECENT_CHOICES.map
   value: String(n),
   label: n === 0 ? "None" : `${n} songs`,
 }));
+
+export const WATCH_ROOM: SelectOption<string>[] = PHONE_WATCH_ROOM_CHOICES.map((n) => ({ value: String(n), label: `${n} GB` }));
 
 type Ids = { title: string; desc: string };
 const wait = <Skeleton width={40} height={24} radius="pill" />;
@@ -159,6 +161,26 @@ export function phoneRows(s: Settings | null): RowDef[] {
       more:
         "Add Platter from the Home Screen's Edit button, the Lock Screen's Customize, or Control Center. Off: widgets and the watch show only play, pause and skip, so nobody sees what you're playing. This device only.",
       control: (ids) => sw(s, "phoneWidgetSong", ids),
+    },
+    {
+      key: "phoneWatchRoomGb",
+      section: "Downloads and devices",
+      group: GROUP,
+      title: "Room on the watch",
+      description: "How much the songs you keep on your Apple Watch may take. This device only.",
+      more: "In the watch's Library, swipe a playlist, album or mix and tap Keep on watch. It downloads on the iPhone too, then goes to the watch to play with AirPods when the phone isn't near.",
+      control: (ids) =>
+        s ? (
+          <Select
+            value={String(s.phoneWatchRoomGb)}
+            options={WATCH_ROOM}
+            onChange={(v) => updateSettings({ phoneWatchRoomGb: Number(v) })}
+            labelledBy={ids.title}
+            describedBy={ids.desc}
+          />
+        ) : (
+          wait
+        ),
     },
     {
       key: "carplayResume",

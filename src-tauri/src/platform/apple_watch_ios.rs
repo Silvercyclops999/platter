@@ -67,6 +67,10 @@ pub fn install() {
 }
 
 /// Whether a watch with Platter on it is paired and the session is up.
+pub(super) fn watch_here() -> bool {
+    has_watch()
+}
+
 fn has_watch() -> bool {
     let Some(class) = link() else { return false };
     // SAFETY: a class property of our Swift class.
@@ -129,6 +133,7 @@ pub fn attach(app: &AppHandle<Wry>) {
     }
     let out = signed_out(app);
     with_now(|n| n.signed_out = out);
+    super::apple_watch_keep_ios::attach(app);
 }
 
 /// What the player said. The answer asked for at launch (`from_event`
@@ -282,6 +287,7 @@ pub extern "C" fn platter_watch_reset() {
     });
     if APP.get().is_some() {
         push();
+        super::apple_watch_keep_ios::reset();
     }
 }
 
@@ -371,6 +377,17 @@ fn answer(text: &str) -> String {
                 play(&app, action).await.map_err(|_| w::WONT_PLAY.to_string())?;
                 Ok(state_json())
             }
+            Request::Keep { key } => {
+                let item = with_now(|n| n.library.keep(&key)).map_err(str::to_string)?;
+                super::apple_watch_keep_ios::keep_item(&app, item).await
+            }
+            Request::Unkeep { kind, id } => super::apple_watch_keep_ios::unkeep_item(&app, kind, id).await,
+            Request::Have { ids, rev } => {
+                super::apple_watch_keep_ios::have(ids, rev);
+                Ok(w::NOTHING.to_string())
+            }
+            Request::Played { plays } => super::apple_watch_keep_ios::played(&app, plays).await,
+            Request::SetLike { id, liked } => super::apple_watch_keep_ios::set_like(&app, id, liked).await,
             Request::Toggle | Request::Next | Request::Previous => Ok(w::NOTHING.to_string()),
         }
     };

@@ -954,6 +954,8 @@ export type MobileQuality = "auto" | StreamQuality;
 export type CarWords = "car" | "always" | "off";
 /** How many recently played songs a phone may keep for offline play (0 is off). */
 export const PHONE_KEEP_RECENT_CHOICES = [0, 25, 50, 100, 250, 500] as const;
+/** Room for the songs kept on the Apple Watch, in GB. */
+export const PHONE_WATCH_ROOM_CHOICES = [1, 2, 4, 8] as const;
 export type PopularSource = "global" | "myPlays";
 /**
  * The visualizer's picture: Grooves (the record in the cover's colours),
@@ -1249,6 +1251,8 @@ export interface Settings {
   phoneHaptics: boolean;
   /** Phone: the Home Screen and Lock Screen widgets and the Apple Watch show the song and cover; off, just the buttons. This device only. */
   phoneWidgetSong: boolean;
+  /** Phone: how much the songs kept on the Apple Watch may take, in GB. This device only. */
+  phoneWatchRoomGb: number;
   /** CarPlay: play on where you left off when the car connects. This device only. */
   carplayResume: boolean;
   /** CarPlay: with no signal, lists show only what's downloaded. This device only. */
@@ -1967,6 +1971,7 @@ export const DEFAULT_SETTINGS: Settings = {
   phoneMobileQuality: "auto",
   phoneHaptics: true,
   phoneWidgetSong: true,
+  phoneWatchRoomGb: 2,
   carplayResume: true,
   carplayOfflineDownloads: true,
   carplayWords: "car",

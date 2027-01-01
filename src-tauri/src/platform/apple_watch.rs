@@ -14,6 +14,7 @@ use crate::audio::events::PlayerStatus;
 use crate::audio::queue::QueueView;
 use crate::audio::source::PlayContext;
 use crate::carplay::{self, CarAction, CarItem, CarList, CarRow, View};
+use crate::downloads::ItemKind;
 use crate::error::AppResult;
 
 /// Bumped if what the watch is sent changes shape.
@@ -33,6 +34,7 @@ pub const STARTING: &str = "starting";
 pub const NOTHING: &str = "{}";
 pub const OLD_KEY: &str = "That list changed. Open Library again.";
 pub const WONT_PLAY: &str = "Couldn't play that.";
+pub const CANT_KEEP: &str = "That can't be kept on the watch.";
 
 /// What the watch can ask.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -50,6 +52,33 @@ pub enum Request {
     Library,
     /// Plays a Library row, by the key it was sent with.
     Play { key: String },
+    /// Keeps a Library row on the watch (and downloads it on the phone).
+    Keep { key: String },
+    /// Takes a kept item off the watch.
+    Unkeep { kind: ItemKind, id: String },
+    /// The songs the watch holds, and the manifest it has.
+    Have {
+        #[serde(default)]
+        ids: Vec<String>,
+        #[serde(default)]
+        rev: u64,
+    },
+    /// Songs played on the watch itself.
+    Played { plays: Vec<WatchPlay> },
+    /// A song liked (or not) on the watch itself.
+    SetLike { id: String, liked: bool },
+}
+
+/// A song the watch played from its own copy.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchPlay {
+    pub id: String,
+    /// Unix ms.
+    pub started_at: i64,
+    pub listened_ms: u64,
+    #[serde(default)]
+    pub completed: bool,
 }
 
 impl Request {
@@ -240,6 +269,9 @@ pub struct Row {
     pub subtitle: Option<String>,
     /// What to send back to play it.
     pub key: String,
+    /// It can be kept on the watch (an album, playlist, mix or Liked songs).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -255,7 +287,7 @@ pub fn queue_rows(q: &QueueView) -> Vec<Row> {
         .into_iter()
         .take(QUEUE_MAX)
         .filter_map(|i| match i.action {
-            CarAction::Jump(id) => Some(Row { title: i.title, subtitle: i.subtitle, key: id }),
+            CarAction::Jump(id) => Some(Row { title: i.title, subtitle: i.subtitle, key: id, keep: false }),
             _ => None,
         })
         .collect()
@@ -268,6 +300,8 @@ pub struct Library {
     pub rev: u32,
     pub sections: Vec<Section>,
     pub actions: Vec<CarAction>,
+    /// Each action's row title, for an item kept on the watch.
+    pub titles: Vec<String>,
 }
 
 impl Library {
@@ -280,11 +314,21 @@ impl Library {
         i.parse::<usize>().ok().and_then(|i| self.actions.get(i)).ok_or(OLD_KEY)
     }
 
+    /// The item a key keeps on the watch, with its title.
+    pub fn keep(&self, key: &str) -> Result<super::apple_watch_keep::Kept, &'static str> {
+        let action = self.action(key)?;
+        let i = self.actions.iter().position(|a| std::ptr::eq(a, action)).unwrap_or(0);
+        let (kind, id) = super::apple_watch_keep::keepable(action).ok_or(CANT_KEEP)?;
+        Ok(super::apple_watch_keep::Kept { kind, id, title: self.titles.get(i).cloned().unwrap_or_default() })
+    }
+
     fn add(&mut self, item: CarItem) -> Option<Row> {
         let action = playable(item.action)?;
         let key = format!("{}.{}", self.rev, self.actions.len());
+        let keep = super::apple_watch_keep::keepable(&action).is_some();
         self.actions.push(action);
-        Some(Row { title: item.title, subtitle: item.subtitle, key })
+        self.titles.push(item.title.clone());
+        Some(Row { title: item.title, subtitle: item.subtitle, key, keep })
     }
 
     fn section(&mut self, title: Option<&str>, items: impl IntoIterator<Item = CarItem>, max: usize) {
@@ -400,6 +444,32 @@ mod tests {
         assert_eq!(Request::Next.button(), Some(2));
         assert_eq!(Request::Previous.button(), Some(3));
         assert_eq!(Request::Like.button(), None);
+        assert_eq!(Request::parse(r#"{"op":"keep","key":"3.1"}"#), Ok(Request::Keep { key: "3.1".into() }));
+        assert_eq!(
+            Request::parse(r#"{"op":"unkeep","kind":"playlist","id":"9"}"#),
+            Ok(Request::Unkeep { kind: ItemKind::Playlist, id: "9".into() })
+        );
+        assert_eq!(Request::parse(r#"{"op":"have"}"#), Ok(Request::Have { ids: Vec::new(), rev: 0 }));
+        assert_eq!(
+            Request::parse(r#"{"op":"played","plays":[{"id":"5","startedAt":1000,"listenedMs":200000,"completed":true}]}"#),
+            Ok(Request::Played { plays: vec![WatchPlay { id: "5".into(), started_at: 1000, listened_ms: 200_000, completed: true }] })
+        );
+        assert_eq!(Request::parse(r#"{"op":"setLike","id":"5","liked":true}"#), Ok(Request::SetLike { id: "5".into(), liked: true }));
+    }
+
+    #[test]
+    fn only_keepable_rows_offer_keep_and_their_key_gives_the_item() {
+        let album = CarAction::Play(PlayContext { kind: ContextKind::Album, id: Some("a1".into()), track_ids: None });
+        let lib = Library {
+            rev: 2,
+            sections: Vec::new(),
+            actions: vec![CarAction::ShuffleLibrary, album],
+            titles: vec!["Shuffle my library".into(), "Slow Harbour".into()],
+        };
+        assert_eq!(lib.keep("2.0"), Err(CANT_KEEP));
+        let k = lib.keep("2.1").unwrap();
+        assert_eq!((k.kind, k.id.as_str(), k.title.as_str()), (ItemKind::Album, "a1", "Slow Harbour"));
+        assert_eq!(lib.keep("1.1"), Err(OLD_KEY));
     }
 
     #[test]
@@ -485,6 +555,7 @@ mod tests {
             rev: 4,
             sections: Vec::new(),
             actions: vec![CarAction::ShuffleLibrary],
+            titles: vec!["Shuffle my library".into()],
         };
         assert_eq!(lib.action("4.0"), Ok(&CarAction::ShuffleLibrary));
         for old in ["3.0", "4.1", "4", "x.0", "", "4.-1"] {
@@ -557,6 +628,9 @@ mod tests {
         assert!(matches!(liked, CarAction::Play(PlayContext { kind: ContextKind::Liked, .. })));
         let json: serde_json::Value = serde_json::from_str(&library_json(&lib)).unwrap();
         assert!(json["sections"][0]["rows"][0]["key"].as_str().is_some_and(|k| k.starts_with("7.")));
+        assert!(json["sections"][0]["rows"][0].get("keep").is_none(), "Shuffle my library can't be kept");
+        assert_eq!(json["sections"][0]["rows"][1]["keep"], true, "Liked songs can");
+        assert_eq!(lib.keep(&lib.sections[0].rows[1].key).map(|k| k.kind), Ok(ItemKind::Liked));
     }
 
     #[tokio::test]
